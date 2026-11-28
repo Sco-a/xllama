@@ -73,23 +73,17 @@ uint xld16(uint a) {
 // Packed signed int8 dot products. The SM 6.4 dot4add_i8packed intrinsic is
 // not accepted by the Xbox One S (GCN2) shader compiler, so this is the
 // portable SM 6.0 expansion: sign-extend each byte and multiply.
+int sbyte_at(uint v, uint shift) {
+    return int(((v >> shift) & 0xFFu) ^ 0x80u) - 128;
+}
+
 int dot4(uint a, uint b) {
-    int sum = 0;
-    [unroll]
-    for (uint i = 0u; i < 4u; ++i) {
-        const int x = (int((a >> (8u * i)) & 0xFFu) << 24) >> 24;
-        const int y = (int((b >> (8u * i)) & 0xFFu) << 24) >> 24;
-        sum += x * y;
-    }
-    return sum;
+    return sbyte_at(a, 0u) * sbyte_at(b, 0u) + sbyte_at(a, 8u) * sbyte_at(b, 8u) +
+           sbyte_at(a, 16u) * sbyte_at(b, 16u) + sbyte_at(a, 24u) * sbyte_at(b, 24u);
 }
 
 int sum4(uint b) {
-    int sum = 0;
-    [unroll]
-    for (uint i = 0u; i < 4u; ++i)
-        sum += (int((b >> (8u * i)) & 0xFFu) << 24) >> 24;
-    return sum;
+    return sbyte_at(b, 0u) + sbyte_at(b, 8u) + sbyte_at(b, 16u) + sbyte_at(b, 24u);
 }
 
 // Sum each row's 64 partials and store; rows past n are skipped, never early-exit.
