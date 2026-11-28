@@ -70,14 +70,26 @@ uint xld16(uint a) {
     return (a & 2u) != 0u ? (v >> 16) : (v & 0xffffu);
 }
 
-// Packed signed int8 dot products (SM 6.4). Weight lanes (nibbles 0..15, Q6_K
-// values 0..63) are valid non-negative int8.
+// Packed signed int8 dot products. The SM 6.4 dot4add_i8packed intrinsic is
+// not accepted by the Xbox One S (GCN2) shader compiler, so this is the
+// portable SM 6.0 expansion: sign-extend each byte and multiply.
 int dot4(uint a, uint b) {
-    return dot4add_i8packed(a, b, 0);
+    int sum = 0;
+    [unroll]
+    for (uint i = 0u; i < 4u; ++i) {
+        const int x = (int((a >> (8u * i)) & 0xFFu) << 24) >> 24;
+        const int y = (int((b >> (8u * i)) & 0xFFu) << 24) >> 24;
+        sum += x * y;
+    }
+    return sum;
 }
 
 int sum4(uint b) {
-    return dot4add_i8packed(b, 0x01010101u, 0);
+    int sum = 0;
+    [unroll]
+    for (uint i = 0u; i < 4u; ++i)
+        sum += (int((b >> (8u * i)) & 0xFFu) << 24) >> 24;
+    return sum;
 }
 
 // Sum each row's 64 partials and store; rows past n are skipped, never early-exit.
