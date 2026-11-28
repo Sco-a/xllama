@@ -922,6 +922,31 @@ bool init_gpu(Gpu& g) {
     g.device = d3d12c::create_device(&err);
     if (!g.device)
         return false;
+    {
+        D3D12_FEATURE_DATA_SHADER_MODEL sm = {};
+        sm.HighestShaderModel = D3D_SHADER_MODEL_6_0;
+        if (SUCCEEDED(g.device->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &sm,
+                                                    sizeof(sm)))) {
+            char buf[64];
+            snprintf(buf, sizeof(buf), "[xllama] d3d12: max shader model 0x%04X\n",
+                     static_cast<unsigned>(sm.HighestShaderModel));
+            log_output(buf);
+        } else {
+            log_output("[xllama] d3d12: shader model query failed\n");
+        }
+        D3D12_FEATURE_DATA_D3D12_OPTIONS opts = {};
+        if (SUCCEEDED(g.device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &opts,
+                                                    sizeof(opts)))) {
+            char buf[160];
+            snprintf(buf, sizeof(buf),
+                     "[xllama] d3d12: binding_tier=%u tiled=%u rovs=%u uma=%u\n",
+                     static_cast<unsigned>(opts.ResourceBindingTier),
+                     static_cast<unsigned>(opts.TiledResourcesTier),
+                     static_cast<unsigned>(opts.ROVsSupported),
+                     static_cast<unsigned>(opts.ResourceHeapTier));
+            log_output(buf);
+        }
+    }
     D3D12_FEATURE_DATA_ARCHITECTURE1 arch = {};
     if (FAILED(g.device->CheckFeatureSupport(D3D12_FEATURE_ARCHITECTURE1, &arch, sizeof(arch))) ||
         !arch.CacheCoherentUMA) {
@@ -985,6 +1010,9 @@ bool init_gpu(Gpu& g) {
             hr = g.device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&g.pso[i][wd]));
             if (FAILED(hr)) {
                 if (i < kPsoRequiredCount) {
+                    log_output("[xllama] d3d12: required PSO " + std::string(pso_names[i]) +
+                               (wd ? " t128" : " t64") + " failed: " +
+                               d3d12c::hr_message("CreateComputePipelineState", hr) + "\n");
                     err = d3d12c::hr_message("CreateComputePipelineState", hr);
                     return false;
                 }
