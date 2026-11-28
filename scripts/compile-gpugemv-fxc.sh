@@ -45,7 +45,7 @@ compile_one() {
 	shift 4
 	local tmp
 	tmp="$(mktemp)"
-	xvfb-run -a wine "$FXC" /nologo /T cs_5_1 /E CSMain /O3 /I "$(w "$ROOT/shaders")" \
+	xvfb-run -a wine "$FXC" /nologo /T cs_5_1 /E CSMain /O2 /I "$(w "$ROOT/shaders")" \
 		"$@" /Fo "$(w "$tmp")" "$(w "$hlsl")"
 	emit_header "$tmp" "$out_h" "$source_rel" "$symbol"
 	rm -f "$tmp"
