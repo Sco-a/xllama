@@ -2,9 +2,9 @@
 # compile-gpugemv-fxc.sh — compile the D3D12 compute shaders as DXBC (cs_5_1)
 # with Microsoft's fxc, for consoles that report shader model 5.1 (Xbox One S).
 #
-# fxc's optimizer hits "internal error: failed to emit instruction" on the
-# matmul kernels, so /Od is mandatory here. Output headers keep the same
-# symbol names as the dxc path.
+# fxc's optimizer crashes on an unrolled strided reduction in reduce_store;
+# the shared header leaves that loop rolled, which lets /O3 compile. Output
+# headers keep the same symbol names as the dxc path.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 FXC="${FXC:-fxc.exe}"
@@ -45,7 +45,7 @@ compile_one() {
 	shift 4
 	local tmp
 	tmp="$(mktemp)"
-	xvfb-run -a wine "$FXC" /nologo /T cs_5_1 /E CSMain /Od /I "$(w "$ROOT/shaders")" \
+	xvfb-run -a wine "$FXC" /nologo /T cs_5_1 /E CSMain /O3 /I "$(w "$ROOT/shaders")" \
 		"$@" /Fo "$(w "$tmp")" "$(w "$hlsl")"
 	emit_header "$tmp" "$out_h" "$source_rel" "$symbol"
 	rm -f "$tmp"

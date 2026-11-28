@@ -92,7 +92,6 @@ void reduce_store(float acc[NUM_ROWS], uint tid, uint row0, uint col) {
     for (uint r = 0; r < NUM_ROWS; ++r)
         red[r][tid] = acc[r];
     GroupMemoryBarrierWithGroupSync();
-    [unroll]
     for (uint stride = NUM_THREADS / 2u; stride > 0u; stride >>= 1u) {
         if (tid < stride) {
             [unroll]
