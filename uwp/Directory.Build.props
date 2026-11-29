@@ -11,4 +11,15 @@
       <DebugInformationFormat>OldStyle</DebugInformationFormat>
     </ClCompile>
   </ItemDefinitionGroup>
+
+  <!-- sccache treats /FU (a WinRT .winmd reference) as a non-cacheable input:
+       379/379 TUs were skipped in CI. The projects set CompileAsWinRT=false and
+       use C++/WinRT, which does not need the C++/CX /FU reference, so drop it
+       before the compile. If a TU ever needs C++/CX, remove this target instead
+       of weakening the cache. -->
+  <Target Name="XllamaDropWinMdForcedUsing" BeforeTargets="ClCompile">
+    <ItemGroup>
+      <ForcedUsing Remove="@(ForcedUsing)" />
+    </ItemGroup>
+  </Target>
 </Project>
