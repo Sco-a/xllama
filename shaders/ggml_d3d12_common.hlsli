@@ -86,20 +86,21 @@ int sum4(uint b) {
     return sbyte_at(b, 0u) + sbyte_at(b, 8u) + sbyte_at(b, 16u) + sbyte_at(b, 24u);
 }
 
-// Sum each row's 64 partials and store; rows past n are skipped, never early-exit.
+// Sum each row's partials and store; rows past n are skipped, never early-exit.
+// One thread per row sums the row sequentially. fxc's optimizer miscompiles
+// (or refuses) the equivalent tree reduction at /O2 and /O3 on Xbox One S;
+// this form is cheap next to the matmul and keeps the optimizer.
 void reduce_store(float acc[NUM_ROWS], uint tid, uint row0, uint col) {
     [unroll]
     for (uint r = 0; r < NUM_ROWS; ++r)
         red[r][tid] = acc[r];
     GroupMemoryBarrierWithGroupSync();
-    for (uint stride = NUM_THREADS / 2u; stride > 0u; stride >>= 1u) {
-        if (tid < stride) {
-            [unroll]
-            for (uint r = 0; r < NUM_ROWS; ++r)
-                red[r][tid] += red[r][tid + stride];
-        }
-        GroupMemoryBarrierWithGroupSync();
+    if (tid < NUM_ROWS) {
+        float sum = 0.0;
+        [loop]
+        for (uint i = 0; i < NUM_THREADS; ++i)
+            sum += red[tid][i];
+        if (row0 + tid < n)
+            Y[col * y_stride + row0 + tid] = sum;
     }
-    if (tid < NUM_ROWS && row0 + tid < n)
-        Y[col * y_stride + row0 + tid] = red[tid][0];
 }
