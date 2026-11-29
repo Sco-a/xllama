@@ -74,7 +74,8 @@ uint xld16(uint a) {
 // not accepted by the Xbox One S (GCN2) shader compiler, so this is the
 // portable SM 6.0 expansion: sign-extend each byte and multiply.
 int sbyte_at(uint v, uint shift) {
-    return int(((v >> shift) & 0xFFu) ^ 0x80u) - 128;
+    const int x = int((v >> shift) & 0xFFu);
+    return x >= 128 ? x - 256 : x;
 }
 
 int dot4(uint a, uint b) {

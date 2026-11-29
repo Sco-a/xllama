@@ -69,7 +69,7 @@ function Compile-One {
 
     $tmp = [System.IO.Path]::GetTempFileName()
     try {
-        $fxcArgs = @("/nologo", "/T", "cs_5_1", "/E", "CSMain", "/Od",
+        $fxcArgs = @("/nologo", "/T", "cs_5_1", "/E", "CSMain", "/O2",
                      "/I", $Shaders) + $Defines + @("/Fo", $tmp, $Hlsl)
         & $Fxc @fxcArgs
         if ($LASTEXITCODE -ne 0) {
