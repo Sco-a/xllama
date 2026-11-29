@@ -109,6 +109,7 @@ int pithos_gpu_submit(PithosGpu* gpu);
 
 /* Last submit failure: 0 = none, HRESULT, or 0xD0000000|reason on device removed. */
 uint32_t pithos_gpu_last_error(PithosGpu* gpu);
+uint32_t pithos_gpu_last_stage(PithosGpu* gpu);
 
 /* Convenience readback: copy src -> readback arena, submit, memcpy to dst. */
 int pithos_gpu_read(PithosGpu* gpu, const PithosGpuBuffer* src, size_t src_offset, void* dst,

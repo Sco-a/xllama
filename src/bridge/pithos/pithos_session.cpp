@@ -288,8 +288,9 @@ int gpu_forward(void* dev, const PithosForwardPlan* plan, const float* x, const 
             return 0;
         if (!pithos_gpu_submit(g)) {
             char msg[96];
-            std::snprintf(msg, sizeof(msg), "[xllama] pithos: readback submit failed err=0x%08x\n",
-                          pithos_gpu_last_error(g));
+            std::snprintf(msg, sizeof(msg),
+                          "[xllama] pithos: readback submit failed err=0x%08x stage=%u\n",
+                          pithos_gpu_last_error(g), pithos_gpu_last_stage(g));
             log_output(msg);
             s->broken = true;
             return 0;
