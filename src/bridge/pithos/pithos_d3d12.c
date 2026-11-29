@@ -110,6 +110,11 @@ uint32_t pithos_gpu_last_stage(PithosGpu* gpu) {
     return 0;
 }
 
+const char* pithos_gpu_last_msg(PithosGpu* gpu) {
+    (void)gpu;
+    return "";
+}
+
 int pithos_gpu_read(PithosGpu* gpu, const PithosGpuBuffer* src, size_t src_offset, void* dst,
                     size_t bytes) {
     (void)gpu;
@@ -200,6 +205,7 @@ struct PithosGpu {
     int broken;
     uint32_t last_error;
     uint32_t last_stage;
+    char last_msg[512];
 };
 
 /* An app container has no LoadLibrary, but kernelbase exports LoadLibraryExW. */
@@ -222,17 +228,31 @@ static void debug_messages(PithosGpu* g) {
     static const GUID iid_info = {
         0x0742a90b, 0xc387, 0x483f, {0xb9, 0x46, 0x30, 0xa7, 0xe4, 0xe6, 0x14, 0x58}};
     ID3D12InfoQueue* q = NULL;
-    if (!getenv("PITHOS_DX_DEBUG") ||
-        FAILED(ID3D12Device_QueryInterface(g->dev, &iid_info, (void**)&q)))
+    if (FAILED(ID3D12Device_QueryInterface(g->dev, &iid_info, (void**)&q)))
         return;
     const UINT64 n = q->lpVtbl->GetNumStoredMessages(q);
+    const bool print = getenv("PITHOS_DX_DEBUG") != NULL;
     for (UINT64 i = 0; i < n && i < 20; i++) {
         SIZE_T len = 0;
         q->lpVtbl->GetMessage(q, i, NULL, &len);
         D3D12_MESSAGE* msg = (D3D12_MESSAGE*)malloc(len);
-        if (msg && SUCCEEDED(q->lpVtbl->GetMessage(q, i, msg, &len)))
-            fprintf(stderr, "  d3d12 debug: %.*s\n", (int)msg->DescriptionByteLength,
-                    msg->pDescription);
+        if (msg && SUCCEEDED(q->lpVtbl->GetMessage(q, i, msg, &len))) {
+            if (print)
+                fprintf(stderr, "  d3d12 debug: %.*s\n", (int)msg->DescriptionByteLength,
+                        msg->pDescription);
+            // Keep the most recent message so the adapter can put it in
+            // xllama.log (stderr is not captured in the UWP package).
+            if (i + 1 == n) {
+                const int copy = (int)msg->DescriptionByteLength < (int)sizeof(g->last_msg) - 1
+                                     ? (int)msg->DescriptionByteLength
+                                     : (int)sizeof(g->last_msg) - 1;
+                memcpy(g->last_msg, msg->pDescription, (size_t)copy);
+                g->last_msg[copy] = 0;
+                for (int k = 0; k < copy; ++k)
+                    if (g->last_msg[k] == '\r' || g->last_msg[k] == '\n')
+                        g->last_msg[k] = ' ';
+            }
+        }
         free(msg);
     }
     q->lpVtbl->ClearStoredMessages(q);
@@ -808,6 +828,10 @@ uint32_t pithos_gpu_last_error(PithosGpu* g) {
 
 uint32_t pithos_gpu_last_stage(PithosGpu* g) {
     return g ? g->last_stage : 0;
+}
+
+const char* pithos_gpu_last_msg(PithosGpu* g) {
+    return g ? g->last_msg : "";
 }
 
 #endif /* _WIN32 */

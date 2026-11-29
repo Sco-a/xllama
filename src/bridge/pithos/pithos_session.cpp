@@ -16,6 +16,7 @@
 #include <cctype>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <memory>
@@ -289,8 +290,9 @@ int gpu_forward(void* dev, const PithosForwardPlan* plan, const float* x, const 
         if (!pithos_gpu_submit(g)) {
             char msg[96];
             std::snprintf(msg, sizeof(msg),
-                          "[xllama] pithos: readback submit failed err=0x%08x stage=%u\n",
-                          pithos_gpu_last_error(g), pithos_gpu_last_stage(g));
+                          "[xllama] pithos: readback submit failed err=0x%08x stage=%u msg=%s\n",
+                          pithos_gpu_last_error(g), pithos_gpu_last_stage(g),
+                          pithos_gpu_last_msg(g));
             log_output(msg);
             s->broken = true;
             return 0;
@@ -416,6 +418,13 @@ class ForwardAdapter final : public pithos::Forward {
             shaders[i].bytecode = si->code;
             shaders[i].size = si->bytes;
         }
+        // The Pithos D3D12 device enables its debug layer only when this env
+        // var is present. The LocalState knob lets a console run capture the
+        // Close()/submit reason without a debugger.
+        if (read_local_text("pithos-dx-debug.txt"))
+#ifdef _WIN32
+            _putenv_s("PITHOS_DX_DEBUG", "1");
+#endif
         auto state = std::make_unique<GpuState>();
         PithosGpuConfig cfg{};
         cfg.adapter = -1;
