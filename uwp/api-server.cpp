@@ -55,6 +55,7 @@
     #include "xllama/tool_template.h"
     #include "xllama/tool_transcript.h"
     #include "xllama/utf8_utils.h"
+    #include "xllama/vision_bridge.h"
 
     #include <algorithm>
     #include <cctype>
@@ -62,6 +63,7 @@
     #include <chrono>
     #include <climits>
     #include <cmath>
+    #include <cstdint>
     #include <cstdio>
     #include <cstdlib>
     #include <ctime>
@@ -977,6 +979,95 @@ std::unique_ptr<ChatStream> open_chat_stream(StreamSocket const& socket, const s
 }
 
 // ---------------------------------------------------------------------------
+// OpenAI multimodal content (image_url). Text-only bodies stay on the plain
+// chat path below; one image part switches the request to vision_generate.
+// ---------------------------------------------------------------------------
+
+// Content decoding lives in tool_request.cpp: parse_plain_chat,
+// parse_tool_request and this vision route all call read_chat_content.
+constexpr size_t kMaxVisionTextChars = 32 * 1024;
+
+struct VisionInput {
+    bool present = false;
+    std::string error;
+    std::string system;
+    std::vector<::xllama::ChatTurn> history;
+    std::string user;
+    std::vector<uint8_t> image;
+};
+
+// messages[] folded exactly like parse_plain_chat, except that one image_url
+// part in a user message is decoded and replaced by the mtmd marker in place.
+// Unknown parts, a second image or an image outside a user turn are errors:
+// never silently dropped, because the caller would answer a different question.
+VisionInput read_vision_input(JsonObject const& root) {
+    VisionInput out;
+    if (!root.HasKey(L"messages") ||
+        root.GetNamedValue(L"messages").ValueType() != JsonValueType::Array)
+        return out; // not a vision request; parse_plain_chat reports the error
+    bool have_user = false;
+    std::string cur_user;
+    for (auto&& item : root.GetNamedArray(L"messages")) {
+        if (item.ValueType() != JsonValueType::Object) {
+            out.error = "unknown message role";
+            return out;
+        }
+        const auto msg = item.GetObject();
+        const std::string role = winrt::to_string(msg.GetNamedString(L"role", L""));
+        const bool system = role == "system" || role == "developer";
+        const bool user = role == "user";
+        const bool assistant = role == "assistant";
+        if (!system && !user && !assistant)
+            continue; // plain chat skips tool / unknown roles too
+        if (!msg.HasKey(L"content"))
+            continue;
+        std::string text;
+        ::xllama::ChatImageData decoded;
+        bool image_here = false;
+        if (!::xllama::read_chat_content(
+                winrt::to_string(msg.GetNamedValue(L"content").Stringify()),
+                ::xllama::kChatImageMarker, text, decoded, image_here, out.error))
+            return out;
+        if (image_here) {
+            if (out.present) {
+                out.error = "only one image per request is supported";
+                return out;
+            }
+            if (!user) {
+                out.error = "image_url is only accepted in a user message";
+                return out;
+            }
+        }
+        if (text.size() > kMaxVisionTextChars) {
+            out.error = "prompt too long";
+            return out;
+        }
+        if (image_here) {
+            out.image = std::move(decoded.bytes);
+            out.present = true;
+        }
+        if (system) {
+            if (!out.system.empty())
+                out.system += "\n";
+            out.system += text;
+        } else if (user) {
+            if (have_user)
+                out.history.push_back({cur_user, ""});
+            cur_user = std::move(text);
+            have_user = true;
+        } else if (have_user) {
+            out.history.push_back({cur_user, std::move(text)});
+            have_user = false;
+        }
+    }
+    if (have_user)
+        out.user = std::move(cur_user);
+    if (out.present && out.user.empty())
+        out.user = ::xllama::kChatImageMarker; // image-only turn still needs a marker
+    return out;
+}
+
+// ---------------------------------------------------------------------------
 // OpenAI /v1/chat/completions
 // ---------------------------------------------------------------------------
 
@@ -1025,6 +1116,20 @@ bool model_servable_locked(const std::string& model) {
         return true;
     if (::xllama::session_hub().model == model)
         return true;
+    // A bundled GGUF has no LocalState copy: resolve_model_path returns the
+    // InstalledPath directory read-only. Accept that layout here so the API
+    // does not answer 404 for a model the app can actually load.
+    try {
+        auto pkg = winrt::Windows::ApplicationModel::Package::Current();
+        const std::filesystem::path bundled = std::filesystem::path(pkg.InstalledPath().c_str()) /
+                                              L"models" / ::xllama::utf8_to_wstring(model);
+        std::error_code bundle_ec;
+        for (const auto& f : std::filesystem::directory_iterator(bundled, bundle_ec)) {
+            if (f.is_regular_file(bundle_ec) && f.path().extension() == L".gguf")
+                return true;
+        }
+    } catch (...) {
+    }
     std::error_code ec;
     const std::filesystem::path dir =
         std::filesystem::path(::xllama::resolve_local_path("models")) / model;
@@ -1394,6 +1499,24 @@ std::string handle_chat_locked(JsonObject const& root, const std::string& body, 
                                ::xllama::ApiActivity::Ticket& ticket, StreamSocket const& socket,
                                bool stream, ChatResponse& response,
                                const ::xllama::OllamaRequest* native, bool thinking) {
+    // Detect images before the tool parser: it rejects any non-text part with
+    // "unsupported message content", which would hide the real limitation.
+    VisionInput vision = read_vision_input(root);
+    if (!vision.error.empty()) {
+        status = "400 Bad Request";
+        return error_json(vision.error);
+    }
+    const auto has_schema = [&root](const wchar_t* key) {
+        if (!root.HasKey(key))
+            return false;
+        const auto value = root.GetNamedValue(key);
+        return value.ValueType() == JsonValueType::Array && value.GetArray().Size() > 0;
+    };
+    if (vision.present && (native || has_schema(L"tools") || has_schema(L"functions"))) {
+        status = "400 Bad Request";
+        return error_json("images are not supported with tool calls or the native Ollama wire; "
+                          "send the image on /v1/chat/completions without tools");
+    }
     // A tool proposal is parsed here and executed by the client. This process
     // does not run tools. Plain chat (no schema, empty tools, tool_choice none)
     // stays on ChatFormat below. A native transcript that replays tool calls
@@ -1434,6 +1557,87 @@ std::string handle_chat_locked(JsonObject const& root, const std::string& body, 
         status = "200 OK";
         return winrt::to_string(
             ollama_chat_json(response, model, JsonObject{}, L"unload").Stringify());
+    }
+
+    // OpenAI multimodal: one image_url part moves this request off the text
+    // Session and onto the mtmd bridge. No image: the path below is unchanged.
+    if (vision.present) {
+        const auto catalogue = ::xllama::LoadModelManifest();
+        const auto* entry =
+            ::xllama::FindManifestEntry(catalogue, ::xllama::utf8_to_wstring(model));
+        if (!entry || ::xllama::role_is_embedding(::xllama::wstring_to_utf8(entry->role))) {
+            status = "400 Bad Request";
+            return error_json("model '" + model + "' has no vision projector");
+        }
+        const std::wstring mmproj_rel = ::xllama::manifest_mmproj_file(*entry);
+        const std::string model_dir = ::xllama::resolve_model_path(model);
+        const std::string gguf = ::xllama::first_gguf_in_dir(model_dir);
+        if (mmproj_rel.empty() || gguf.empty()) {
+            status = "400 Bad Request";
+            return error_json("model '" + model + "' has no mmproj sidecar");
+        }
+        const std::string mmproj = (std::filesystem::path(model_dir) / mmproj_rel).string();
+        std::error_code mmproj_ec;
+        if (!std::filesystem::is_regular_file(mmproj, mmproj_ec)) {
+            status = "400 Bad Request";
+            return error_json("mmproj not provisioned for '" + model +
+                              "'; download or bundle it first");
+        }
+        const ::xllama::ApiTokenLimit limit =
+            read_max_tokens(root, ::xllama::CatalogueSessionParams(model).n_ctx);
+        if (!limit.error.empty()) {
+            status = "400 Bad Request";
+            return error_json(limit.error);
+        }
+
+        // The bridge owns its own model. Release the text Session so the
+        // console never holds two models inside the 5 GB budget.
+        hub.reset_locked();
+        // vision_load is a no-op when the same gguf/mmproj pair is already
+        // resident, and reloads when the client switched models.
+        std::string load_error;
+        if (!::xllama::vision_load(gguf, mmproj, &load_error)) {
+            status = "500 Internal Server Error";
+            return error_json("vision model load failed: " + load_error);
+        }
+        ::xllama::VisionRequest vreq;
+        const ::xllama::ChatFormat vfmt = ::xllama::chat_format_for(model, thinking);
+        vreq.prompt = vfmt.render_prompt(
+            vision.system.empty() ? std::string(::xllama::kDefaultSystemPrompt) : vision.system,
+            vision.history, vision.user);
+        vreq.image = std::move(vision.image);
+        vreq.max_tokens = limit.value;
+        ::xllama::VisionResult vres;
+        if (!::xllama::vision_generate(vreq, &vres)) {
+            status = "500 Internal Server Error";
+            return error_json("vision generation failed: " + vres.error);
+        }
+        // The bridge returns text, not llama tokens. These counts are the same
+        // chars-per-token estimate routing_policy uses elsewhere; they are
+        // reported as usage, never used to trim the prompt or the reply.
+        ChatUsage usage;
+        usage.prompt = ::xllama::estimate_tokens_from_chars(vreq.prompt.size());
+        usage.completion = ::xllama::estimate_tokens_from_chars(vres.text.size());
+        const wchar_t* finish_reason = usage.completion >= limit.value ? L"length" : L"stop";
+        JsonObject message;
+        message.Insert(L"role", JsonValue::CreateStringValue(L"assistant"));
+        message.Insert(L"content", JsonValue::CreateStringValue(winrt::to_hstring(vres.text)));
+        ::xllama::InferenceResult vr;
+        vr.success = true;
+        vr.n_prompt = usage.prompt;
+        vr.n_eval = usage.completion;
+        if (stream) {
+            std::string failed_body;
+            const std::unique_ptr<ChatStream> sse =
+                open_chat_stream(socket, model, nullptr, root, response, status, failed_body);
+            if (!sse)
+                return failed_body;
+            sse->write_delta(vres.text);
+            sse->finish(finish_reason, vr, 0);
+            status = "200 OK";
+            return std::string(); // the stream owns the socket
+        }
+        return completion_json(model, message, finish_reason, usage, status);
     }
 
     // Roles and content parts follow the tool parser's rules (tool_request.h).

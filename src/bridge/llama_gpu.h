@@ -33,8 +33,8 @@ inline void llama_bridge_log(ggml_log_level level, const char* text, void*) noex
         return;
     const bool keep = level == GGML_LOG_LEVEL_WARN || level == GGML_LOG_LEVEL_ERROR ||
                       std::strstr(text, "buffer size") || std::strstr(text, "offload") ||
-                      std::strstr(text, "graph splits") || std::strstr(text, "D3D12") ||
-                      std::strstr(text, "Flash Attention");
+                      std::strstr(text, "graph splits") || std::strstr(text, "splits =") ||
+                      std::strstr(text, "D3D12") || std::strstr(text, "Flash Attention");
     if (!keep)
         return;
     try {
@@ -176,11 +176,12 @@ inline uint32_t gguf_gpu_outputs_max(bool embeddings, bool prompt_lookup) {
 // beside the KV cache), and any mismatch turns FA off. The CPU supports FA and
 // the CPU-only path resolves AUTO to enabled, so the GPU path asks for it
 // explicitly and keeps the same attention (#310).
-// n_outputs_max also sizes the compute reserve: llama.cpp
-// reserves the prefill graph for that many logits rows (n_ubatch by default:
-// 512 x 151936 x 4 B = 297 MiB on Coder-3B), and on the GPU path the reserve
-// is a committed D3D12_Host buffer, where the CPU's malloc'd one only counts
-// the pages it touches (#309).
+// n_outputs_max sizes only the logits/sampling ROW reserve (llama-context.cpp
+// output_reserve), not the prefill graph's COLUMN count: sched_reserve reserves
+// the graph for n_ubatch tokens. At 1, text pays one logits row (~0.6 MiB on
+// Coder-3B) instead of n_batch rows (~1.2 GiB), and the matmuls still see all
+// n_ubatch columns. On the GPU path the output buffer is a committed
+// D3D12_Host allocation, so that saving is real working set (#309).
 inline void apply_gguf_gpu_context(int applied_layers, llama_context_params& cparams,
                                    uint32_t outputs_max) {
     if (applied_layers > 0) {

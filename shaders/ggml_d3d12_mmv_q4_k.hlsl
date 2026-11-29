@@ -6,6 +6,29 @@
 
 #include "ggml_d3d12_common.hlsli"
 
+// FXC_O2_SAFE: build both the j<4 and j>=4 results for every byte and blend
+// them with a mask. The original nested branches are folded differently by
+// fxc /O2 inside the unrolled row loop, which is the suspected source of the
+// wrong scales in q4_k. Byte selection is still exact for i = 0..11.
+#ifdef FXC_O2_SAFE
+uint scale_byte(uint i, uint4 hdr) {
+    uint w = (i & 8u) != 0u ? hdr.w : ((i & 4u) != 0u ? hdr.z : hdr.y);
+    return (w >> ((i & 3u) * 8u)) & 0xffu;
+}
+
+void get_scale_min_k4(uint j, uint4 hdr, out uint d, out uint m) {
+    const uint qj = scale_byte(j, hdr);
+    const uint qj4 = scale_byte(j + 4u, hdr);
+    const uint qjm4 = scale_byte(j - 4u, hdr);
+    const uint lo = 0u - (uint)(j < 4u); // 0xffffffff for the j<4 branch
+    const uint d_lo = qj & 63u;
+    const uint d_hi = (qj4 & 0xFu) | ((qjm4 >> 6) << 4);
+    const uint m_lo = qj4 & 63u;
+    const uint m_hi = (qj4 >> 4) | ((qj >> 6) << 4);
+    d = (d_lo & lo) | (d_hi & ~lo);
+    m = (m_lo & lo) | (m_hi & ~lo);
+}
+#else
 uint scale_byte(uint i, uint4 hdr) {
     uint w = (i < 4u) ? hdr.y : ((i < 8u) ? hdr.z : hdr.w);
     return (w >> ((i & 3u) * 8u)) & 0xffu;
@@ -23,6 +46,7 @@ void get_scale_min_k4(uint j, uint4 hdr, out uint d, out uint m) {
         m = (a >> 4) | ((c >> 6) << 4);
     }
 }
+#endif
 
 [numthreads(NUM_THREADS, 1, 1)]
 void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {

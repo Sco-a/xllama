@@ -491,8 +491,14 @@ llama_context_params make_context_params(int n_ctx, int n_threads, int n_batch, 
     cparams.n_threads_batch = n_threads;
     if (n_batch > 0)
         cparams.n_batch = static_cast<uint32_t>(n_batch);
-    if (n_ubatch > 0)
+    if (n_ubatch > 0) {
         cparams.n_ubatch = static_cast<uint32_t>(n_ubatch);
+    } else if (gpu_layers > 0) {
+        // The published D3D12 prefill rate was measured at 512 physical
+        // columns (#172). Pin it explicitly so the value cannot drift with a
+        // llama.cpp default change; llama.cpp clamps it to n_batch if smaller.
+        cparams.n_ubatch = 512;
+    }
     apply_gguf_gpu_context(gpu_layers, cparams, gguf_gpu_outputs_max(for_embedding, prompt_lookup));
     if (for_embedding) {
         // Non-causal embedding graphs cannot split a sequence into physical
@@ -693,6 +699,13 @@ class LlamaSession final : public Session {
                     *err = "failed to create context";
                 log_output("[xllama] session: failed to create context\n");
                 return false;
+            }
+            {
+                char cb[160];
+                snprintf(cb, sizeof(cb),
+                         "[xllama] session: prefill batch n_batch=%u n_ubatch=%u columns\n",
+                         llama_n_batch(m_ctx.get()), llama_n_ubatch(m_ctx.get()));
+                log_output(cb);
             }
             const bool is_hybrid = llama_model_is_hybrid(m_model.get());
             const bool is_recurrent = llama_model_is_recurrent(m_model.get());

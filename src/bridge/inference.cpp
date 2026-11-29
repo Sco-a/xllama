@@ -656,8 +656,13 @@ InferenceResult run_inference_llama(const InferenceParams& params) {
     cparams.n_threads_batch = n_threads;
     if (params.n_batch > 0)
         cparams.n_batch = static_cast<uint32_t>(params.n_batch);
-    if (params.n_ubatch > 0)
+    if (params.n_ubatch > 0) {
         cparams.n_ubatch = static_cast<uint32_t>(params.n_ubatch);
+    } else if (gpu_layers > 0) {
+        // Same visible column count as the Session path (#172): 512 physical
+        // tokens per matmul. llama.cpp clamps it to n_batch when smaller.
+        cparams.n_ubatch = 512;
+    }
     uint32_t outputs_max = gguf_gpu_outputs_max(false, params.prompt_lookup);
     if (params.dump_logits_stride > 0 && !params.dump_logits_path.empty()) {
         // A per-position dump asks for many logits rows per ubatch; the GPU
@@ -728,6 +733,12 @@ InferenceResult run_inference_llama(const InferenceParams& params) {
     }
     LlamaContextPtr ctx(raw_ctx);
     log_gguf_ws("after context");
+    {
+        char cb[160];
+        snprintf(cb, sizeof(cb), "[xllama] prefill batch n_batch=%u n_ubatch=%u columns\n",
+                 llama_n_batch(ctx.get()), llama_n_ubatch(ctx.get()));
+        log_output(cb);
+    }
     cpu_pools.attach(gpu_layers, ctx.get(), static_cast<int>(cparams.n_threads),
                      static_cast<int>(cparams.n_threads_batch));
 

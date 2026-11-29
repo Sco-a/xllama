@@ -793,6 +793,9 @@ std::vector<ManifestEntry> parse_manifest(winrt::hstring const& text) {
         e.kind = obj.GetNamedString(L"kind", L"ort-genai");
         e.hf_base_url = obj.GetNamedString(L"hf_base_url", L"");
         e.lora = obj.GetNamedString(L"lora", L"");
+        // Vision projector, relative to the model dir. files[].role "mmproj"
+        // is the equivalent when this field is absent (manifest_mmproj_file).
+        e.mmproj = obj.GetNamedString(L"mmproj", L"");
         e.lora_scale = obj.GetNamedNumber(L"lora_scale", 1.0);
         // 0 / absent → shipping default at session open (resolve_n_ctx).
         e.n_ctx = static_cast<int>(obj.GetNamedNumber(L"n_ctx", 0));
@@ -938,12 +941,19 @@ bool IsModelProvisioned(std::wstring const& model_name,
     if (dir_provisioned(std::filesystem::path(local_dir), expected_files))
         return true;
 
+    // Bundled in the MSIX: resolve_model_path returns a bundled GGUF dir
+    // read-only instead of copying it into the 3 GB LocalState, so the bundle
+    // is usable as-is. Expected mode also sees a projector in a subdir because
+    // list_relative_files is recursive.
     try {
         auto pkg = winrt::Windows::ApplicationModel::Package::Current();
         std::wstring installed =
             std::wstring(pkg.InstalledPath().c_str()) + L"\\models\\" + model_name;
-        if (dir_provisioned(std::filesystem::path(installed), expected_files))
+        if (dir_provisioned(std::filesystem::path(installed), expected_files)) {
+            log_output("[xllama] provisioned from bundled InstalledPath\\models\\" +
+                       wstring_to_utf8(model_name) + "\n");
             return true;
+        }
     } catch (...) {
     }
 

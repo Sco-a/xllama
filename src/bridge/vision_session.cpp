@@ -1,0 +1,349 @@
+// Copyright (c) 2024 Gianluca Mazza
+// SPDX-License-Identifier: MIT
+//
+// xllama::VisionBridge implementation. Built as safe stubs unless the build
+// defines XLLAMA_USE_MTMD. mtmd's helper state (and its output embedding
+// buffer) is not thread-safe, so every operation takes the same mutex.
+
+#include "xllama/vision_bridge.h"
+
+#include "xllama/platform.h"
+
+#ifdef XLLAMA_USE_MTMD
+
+    #include "llama.h"
+    #include "llama_gpu.h"
+    #include "mtmd-helper.h"
+    #include "mtmd.h"
+    #include "stb/stb_image.h"
+    #include "xllama/llama_raii.h"
+    #include "xllama/memory_admission.h"
+
+    #include <algorithm>
+    #include <atomic>
+    #include <climits>
+    #include <cstddef>
+    #include <cstring>
+    #include <mutex>
+    #include <optional>
+    #include <string>
+    #include <utility>
+    #include <vector>
+
+namespace xllama {
+
+// Defined in session.cpp (XLLAMA_USE_LLAMA). Declared here instead of a shared
+// header so the vision TU does not become part of Session's public surface.
+std::optional<SessionMemory> estimate_session_memory(const std::string& path,
+                                                     const llama_model_params& mparams,
+                                                     const llama_context_params& cparams,
+                                                     bool weights_resident = false);
+MemoryVerdict admit_memory(const std::optional<SessionMemory>& need, int n_ctx);
+
+namespace {
+
+// llama-context.cpp:252 forces n_outputs_max = n_batch for encoder models, so
+// the logits reserve scales with the batch. Keep both small and bounded even
+// when the GGUF advertises a 128k context.
+constexpr int kVisionCtxCap = 2048;
+constexpr int kVisionBatchCap = 512;
+// More than any current model's layer count; llama.cpp clamps to n_layer.
+constexpr int kVisionAllLayers = 1024;
+// A tiny compressed PNG can expand to hundreds of MB of RGB in the decoder.
+// LFM2 tiles at 512 px with at most 10 tiles, so 4096 px and 16 MP keep all
+// usable detail and bound the RGB buffer to 48 MB before preprocessing.
+constexpr std::size_t kVisionImageMaxBytes = 6u * 1024u * 1024u;
+constexpr int kVisionImageMaxDim = 4096;
+constexpr std::size_t kVisionImageMaxPixels = 16u * 1024u * 1024u;
+
+bool is_png_or_jpeg(const std::vector<std::uint8_t>& bytes) {
+    static const std::uint8_t kPng[] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'};
+    if (bytes.size() >= sizeof(kPng) && std::memcmp(bytes.data(), kPng, sizeof(kPng)) == 0)
+        return true;
+    return bytes.size() >= 3 && bytes[0] == 0xff && bytes[1] == 0xd8 && bytes[2] == 0xff;
+}
+
+void append_piece(std::string& out, const llama_vocab* vocab, llama_token token) {
+    char small[128];
+    int n = llama_token_to_piece(vocab, token, small, sizeof(small) - 1, 0, false);
+    if (n > 0) {
+        out.append(small, static_cast<size_t>(n));
+        return;
+    }
+    if (n >= 0)
+        return;
+    std::vector<char> large(static_cast<size_t>(-n));
+    n = llama_token_to_piece(vocab, token, large.data(), large.size(), 0, false);
+    if (n > 0)
+        out.append(large.data(), static_cast<size_t>(n));
+}
+
+struct VisionState {
+    // Reverse destruction order: sampler, mctx, ctx, pools, model. mctx and ctx
+    // hold non-owning pointers into model and into the threadpools.
+    GgufCpuThreadpools pools;
+    LlamaModelPtr model;
+    LlamaContextPtr ctx;
+    mtmd::context_ptr mctx;
+    LlamaSamplerPtr sampler;
+    const llama_vocab* vocab = nullptr;
+    int n_ctx = 0;
+    std::string gguf_path;
+    std::string mmproj_path;
+
+    void reset() noexcept {
+        sampler.reset();
+        mctx.reset();
+        ctx.reset();
+        pools.reset();
+        model.reset();
+        vocab = nullptr;
+        n_ctx = 0;
+        gguf_path.clear();
+        mmproj_path.clear();
+    }
+};
+
+struct VisionRuntime {
+    std::mutex mu;
+    std::atomic<bool> ready{false};
+    VisionState state;
+};
+
+VisionRuntime& runtime() {
+    static VisionRuntime r;
+    return r;
+}
+
+void init_backend_once() {
+    static std::once_flag once;
+    std::call_once(once, [] {
+        install_llama_log();
+        mtmd_helper_log_set(llama_bridge_log, nullptr);
+        llama_backend_init();
+    });
+}
+
+} // namespace
+
+bool vision_available() {
+    return runtime().ready.load(std::memory_order_acquire);
+}
+
+bool vision_load(const std::string& gguf_path, const std::string& mmproj_path, std::string* error) {
+    VisionRuntime& r = runtime();
+    std::lock_guard<std::mutex> lock(r.mu);
+    auto fail = [&](const char* msg) {
+        r.ready.store(false, std::memory_order_release);
+        r.state.reset();
+        if (error)
+            *error = msg;
+        return false;
+    };
+    if (gguf_path.empty() || mmproj_path.empty())
+        return fail("vision_load needs both a GGUF and an mmproj path");
+    if (r.state.model && r.state.ctx && r.state.mctx && r.state.gguf_path == gguf_path &&
+        r.state.mmproj_path == mmproj_path) {
+        r.ready.store(true, std::memory_order_release);
+        return true;
+    }
+    r.ready.store(false, std::memory_order_release);
+    r.state.reset();
+
+    try {
+        init_backend_once();
+        llama_model_params mp = llama_model_default_params();
+        // The LLM goes to D3D12 when registered; apply_gguf_gpu_layers leaves
+        // mparams device-free (CPU) elsewhere, including the Linux host.
+        const int applied = apply_gguf_gpu_layers(kVisionAllLayers, mp, gguf_path);
+        int n_ctx = gguf_context_length(gguf_path);
+        if (n_ctx <= 0)
+            n_ctx = kVisionCtxCap;
+        n_ctx = std::min(n_ctx, kVisionCtxCap);
+        llama_context_params cp = llama_context_default_params();
+        cp.n_ctx = static_cast<uint32_t>(n_ctx);
+        cp.n_batch = static_cast<uint32_t>(std::min(kVisionBatchCap, n_ctx));
+        cp.n_ubatch = cp.n_batch;
+        apply_gguf_gpu_context(applied, cp, /*outputs_max=*/1);
+
+        // Admission runs before any real allocation (session.cpp:528-563).
+        // A failed dry run fails closed: never load outside the console budget.
+        const auto need = estimate_session_memory(gguf_path, mp, cp, /*weights_resident=*/false);
+        if (!need)
+            return fail("cannot size the vision model before load");
+        const MemoryVerdict verdict = admit_memory(need, n_ctx);
+        if (!verdict.ok)
+            return fail(verdict.message.c_str());
+
+        llama_model* raw_model = llama_model_load_from_file(gguf_path.c_str(), mp);
+        if (!raw_model)
+            return fail("failed to load vision GGUF");
+        r.state.model.reset(raw_model);
+
+        llama_context* raw_ctx = llama_init_from_model(r.state.model.get(), cp);
+        if (!raw_ctx)
+            return fail("failed to create vision context");
+        r.state.ctx.reset(raw_ctx);
+        r.state.pools.attach(applied, r.state.ctx.get(), static_cast<int>(cp.n_threads),
+                             static_cast<int>(cp.n_threads_batch));
+        r.state.n_ctx = n_ctx;
+        r.state.vocab = llama_model_get_vocab(r.state.model.get());
+        if (!r.state.vocab)
+            return fail("vision GGUF has no vocabulary");
+
+        mtmd_context_params vp = mtmd_context_params_default();
+        vp.use_gpu = false; // encoder stays on CPU; the LLM keeps D3D12 above
+        vp.device = nullptr;
+        vp.print_timings = false;
+        vp.warmup = false;
+        vp.n_threads = detect_threads_llama();
+        vp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_DISABLED;
+        mtmd_context* raw_mctx = mtmd_init_from_file(mmproj_path.c_str(), r.state.model.get(), vp);
+        if (!raw_mctx)
+            return fail("failed to load mmproj");
+        r.state.mctx.reset(raw_mctx);
+        if (!mtmd_support_vision(r.state.mctx.get()))
+            return fail("mmproj does not support vision input");
+
+        r.state.sampler.reset(llama_sampler_init_greedy());
+        if (!r.state.sampler)
+            return fail("failed to create vision sampler");
+        r.state.gguf_path = gguf_path;
+        r.state.mmproj_path = mmproj_path;
+    } catch (...) {
+        return fail("vision load failed (exception)");
+    }
+    r.ready.store(true, std::memory_order_release);
+    return true;
+}
+
+bool vision_generate(const VisionRequest& request, VisionResult* result) {
+    if (!result)
+        return false;
+    auto set_err = [&](const char* msg) {
+        result->ok = false;
+        result->text.clear();
+        result->error = msg;
+        return false;
+    };
+    VisionRuntime& r = runtime();
+    std::lock_guard<std::mutex> lock(r.mu);
+    if (!r.ready.load(std::memory_order_acquire) || !r.state.ctx || !r.state.mctx ||
+        !r.state.sampler)
+        return set_err("vision model is not loaded");
+
+    try {
+        const char* marker = mtmd_get_marker(r.state.mctx.get());
+        if (!marker || !*marker || request.prompt.find(marker) == std::string::npos)
+            return set_err("prompt is missing the media marker");
+        if (!is_png_or_jpeg(request.image))
+            return set_err("image must be PNG or JPEG bytes");
+        if (request.image.size() > kVisionImageMaxBytes)
+            return set_err("image too large: 6 MiB byte limit");
+        // Header-only parse: reject huge dimensions before stb allocates RGB.
+        int nx = 0, ny = 0, nc = 0;
+        if (!stbi_info_from_memory(request.image.data(), static_cast<int>(request.image.size()),
+                                   &nx, &ny, &nc))
+            return set_err("invalid image header");
+        if (nx <= 0 || ny <= 0 || nx > kVisionImageMaxDim || ny > kVisionImageMaxDim ||
+            static_cast<std::size_t>(nx) * static_cast<std::size_t>(ny) > kVisionImageMaxPixels)
+            return set_err("image too large: max 4096x4096 and 16 MP");
+
+        // mtmd-helper.cpp:404 decodes with stb_image (3 channels) and calls
+        // mtmd_bitmap_init(nx, ny, rgb) at line 406; it also sets a SHA-256 id.
+        mtmd_helper_init_opt opt = mtmd_helper_init_opt_default();
+        auto decoded = mtmd_helper_bitmap_init_from_buf(r.state.mctx.get(), request.image.data(),
+                                                        request.image.size(), false, opt);
+        if (!decoded.bitmap)
+            return set_err("failed to decode image bytes");
+        mtmd::bitmap_ptr bitmap(decoded.bitmap);
+
+        mtmd_input_text text{request.prompt.data(), request.prompt.size(), /*add_special=*/true,
+                             /*parse_special=*/true};
+        const mtmd_bitmap* bitmaps[1] = {bitmap.get()};
+        mtmd::input_chunks chunks(mtmd_input_chunks_init());
+        if (!chunks.ptr)
+            return set_err("failed to allocate input chunks");
+        if (mtmd_tokenize(r.state.mctx.get(), chunks.ptr.get(), &text, bitmaps, 1) != 0)
+            return set_err("mtmd_tokenize failed");
+        // eval_chunks requests logits on the last TEXT chunk only. A trailing
+        // image chunk would leave no logits for the first sampled token.
+        const size_t n_chunks = mtmd_input_chunks_size(chunks.ptr.get());
+        if (n_chunks == 0 || mtmd_input_chunk_get_type(mtmd_input_chunks_get(
+                                 chunks.ptr.get(), n_chunks - 1)) != MTMD_INPUT_CHUNK_TYPE_TEXT)
+            return set_err("prompt must end with text after the media marker");
+
+        const llama_pos need = mtmd_helper_get_n_pos(chunks.ptr.get());
+        if (need <= 0 || need >= r.state.n_ctx)
+            return set_err("prompt + image exceeds the vision context budget");
+
+        // One image turn per call: a fresh KV, not a persistent chat session.
+        llama_memory_clear(llama_get_memory(r.state.ctx.get()), true);
+        llama_pos n_past = 0;
+        if (mtmd_helper_eval_chunks(r.state.mctx.get(), r.state.ctx.get(), chunks.ptr.get(), 0, 0,
+                                    static_cast<int32_t>(llama_n_batch(r.state.ctx.get())),
+                                    /*logits_last=*/true, &n_past) != 0)
+            return set_err("failed to evaluate prompt + image");
+
+        const int budget =
+            std::max(1, std::min(request.max_tokens, r.state.n_ctx - static_cast<int>(n_past)));
+        std::string out;
+        for (int i = 0; i < budget; ++i) {
+            llama_token tok = llama_sampler_sample(r.state.sampler.get(), r.state.ctx.get(), -1);
+            llama_sampler_accept(r.state.sampler.get(), tok);
+            if (llama_vocab_is_eog(r.state.vocab, tok))
+                break;
+            append_piece(out, r.state.vocab, tok);
+            if (i + 1 == budget)
+                break;
+            llama_batch batch = llama_batch_get_one(&tok, 1);
+            batch.pos[0] = n_past++;
+            batch.logits[0] = 1;
+            if (llama_decode(r.state.ctx.get(), batch) != 0)
+                return set_err("vision decode failed");
+        }
+        result->text = std::move(out);
+        result->error.clear();
+        result->ok = true;
+        return true;
+    } catch (...) {
+        return set_err("vision generation failed (exception)");
+    }
+}
+
+void vision_unload() {
+    VisionRuntime& r = runtime();
+    std::lock_guard<std::mutex> lock(r.mu);
+    r.ready.store(false, std::memory_order_release);
+    r.state.reset();
+}
+
+} // namespace xllama
+
+#else // !XLLAMA_USE_MTMD
+
+namespace xllama {
+
+bool vision_available() {
+    return false;
+}
+
+bool vision_load(const std::string&, const std::string&, std::string* error) {
+    if (error)
+        *error = "vision support is not compiled in (XLLAMA_USE_MTMD is undefined)";
+    return false;
+}
+
+bool vision_generate(const VisionRequest&, VisionResult* result) {
+    if (result) {
+        result->ok = false;
+        result->error = "vision support is not compiled in (XLLAMA_USE_MTMD is undefined)";
+    }
+    return false;
+}
+
+void vision_unload() {}
+
+} // namespace xllama
+
+#endif

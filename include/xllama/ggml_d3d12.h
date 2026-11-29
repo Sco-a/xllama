@@ -124,7 +124,10 @@ struct D3d12Dispatch {
     bool ok = false;            // within the 65535 group limit
 };
 
-D3d12Dispatch d3d12_mm_dispatch(std::int64_t n, std::int64_t ncols);
+// `cols2` selects the opt-in two-columns-per-group kernel: groups_y becomes
+// ceil(ncols/2) and the shader's pad0 root constant carries ncols. ncols <= 1
+// always uses the single-column geometry.
+D3d12Dispatch d3d12_mm_dispatch(std::int64_t n, std::int64_t ncols, bool cols2 = false);
 
 // Kernel width for a K: 128 threads (8 chunks in flight) once K has at least
 // kD3d12LongKChunks chunks, else 64 — measured both ways in D2a runs 1 and 2.
@@ -427,16 +430,25 @@ bool d3d12_read_dispatch_times(bool requested, bool queries_recorded, std::size_
 struct D3d12PhaseStats {
     std::uint64_t calls = 0;       // graph_compute calls that ran at least one op
     std::uint64_t submissions = 0; // ExecuteCommandLists + fence wait
-    std::uint64_t dispatches = 0;  // MUL_MAT + GET_ROWS
-    std::uint64_t ts_valid = 0;    // submissions with an increasing timestamp pair
-    std::uint64_t ts_missing = 0;  // unsupported, unmapped or non-increasing pair
-    double wall_ms = 0.0;          // whole graph_compute calls
-    double quant_ms = 0.0;         // CPU q8 activation quantization
-    double record_ms = 0.0;        // command-list reset/record/close
-    double exec_wait_ms = 0.0;     // ExecuteCommandLists through fence completion
-    double gpu_ms = 0.0;           // GPU timestamps; see gpu_time_valid()
-    D3d12DispatchProfile dispatch; // per-dispatch timing, empty unless enabled
-    D3d12LayerProfile layer;       // phase × layer × op; empty unless enabled
+    std::uint64_t dispatches = 0;  // MUL_MAT + GET_ROWS + ADD + ROPE
+    // Cheap unconditional counters (#A1): no queries, barriers or allocations.
+    std::uint64_t columns = 0;       // activation columns addressed by dispatches
+    std::uint64_t quant_calls = 0;   // CPU from_float batches actually run
+    std::uint64_t quant_columns = 0; // columns quantized by those batches
+    std::uint64_t quant_bytes = 0;   // bytes written to the q8 scratch
+    std::uint64_t max_ops = 0;       // most ops in a single submission
+    std::uint64_t max_cols = 0;      // most columns in a single submission
+    std::uint64_t ts_valid = 0;      // submissions with an increasing timestamp pair
+    std::uint64_t ts_missing = 0;    // unsupported, unmapped or non-increasing pair
+    double wall_ms = 0.0;            // whole graph_compute calls
+    double quant_ms = 0.0;           // CPU q8 activation quantization
+    double record_ms = 0.0;          // command-list reset/record/close
+    double submit_ms = 0.0;          // ExecuteCommandLists only
+    double fence_ms = 0.0;           // fence signal+wait only; submit+fence ≈ exec_wait
+    double exec_wait_ms = 0.0;       // ExecuteCommandLists through fence completion
+    double gpu_ms = 0.0;             // GPU timestamps; see gpu_time_valid()
+    D3d12DispatchProfile dispatch;   // per-dispatch timing, empty unless enabled
+    D3d12LayerProfile layer;         // phase × layer × op; empty unless enabled
     bool gpu_time_valid() const {
         return submissions > 0 && ts_missing == 0;
     }
@@ -446,6 +458,14 @@ struct D3d12PhaseStats {
 // "[xllama] d3d12-phase phase=prefill calls=2 submissions=2 ... gpu_ms=12.345"
 // gpu_ms is printed as "unavailable" unless gpu_time_valid().
 std::string format_d3d12_phase(const char* phase, const D3d12PhaseStats& s);
+
+// --- Derived backend profile line (#A1), opt-in ---
+// With LocalState\d3d12-backend-profile.txt = "1" when the backend starts,
+// ggml_d3d12_take_stats() logs one "[xllama] d3d12-profile ..." line per phase
+// boundary with per-op/per-column ratios. The counters above are unconditional
+// and cheap; only this extra log line is gated. No query, barrier or scheduler
+// behaviour changes with the knob.
+std::string format_d3d12_backend_profile(const D3d12PhaseStats& s);
 
 // Return the counters accumulated since the previous call and reset them.
 // False (and zeroed stats) when the backend is not available on this
@@ -481,6 +501,13 @@ inline constexpr double kD3d12SelftestRelTol = 1e-5;
 
 const char* d3d12_selftest_csv_header();
 std::string format_d3d12_selftest_row(const D3d12SelftestRow& r, const char* host_label);
+
+// Selector file `d3d12-selftest-cases.txt` (comma/whitespace separated): a bare
+// type selects every shape of that type (`q4_0`, `get_rows`, `rope`, `add`), or
+// `type:n:k:ncols` selects one exact case. An empty file selects all cases.
+// Pure so the host tests can check the grammar without a D3D12 device.
+bool d3d12_selftest_cases_match(std::string_view config, std::string_view type, int n = 0,
+                                int k = 0, int ncols = 0);
 
 // Windows: run every type x shape through the backend and append rows.
 // Non-Windows: one row with d3d12_ran=false.

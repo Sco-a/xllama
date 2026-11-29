@@ -231,7 +231,9 @@ fire_and_forget MainPageController::EnsureModelNamedAsync(std::wstring model_nam
             }
         }
 
-        // Check 2: model bundled in InstalledPath (MSIX)?
+        // Check 2: model bundled in InstalledPath (MSIX)? A bundled GGUF dir is
+        // loaded in place by resolve_model_path (read-only), so it is ready
+        // without the copy into LocalState that ORT bundles still need.
         auto pkg = winrt::Windows::ApplicationModel::Package::Current();
         std::wstring installed_model_dir =
             std::wstring(pkg.InstalledPath().c_str()) + L"\\models\\" + model_name;
@@ -239,6 +241,17 @@ fire_and_forget MainPageController::EnsureModelNamedAsync(std::wstring model_nam
             std::error_code ec;
             bool bundled = std::filesystem::exists(
                 std::filesystem::path(installed_model_dir) / L"genai_config.json", ec);
+            if (!bundled) {
+                for (const auto& f : std::filesystem::directory_iterator(installed_model_dir, ec)) {
+                    if (f.is_regular_file(ec) && f.path().extension() == L".gguf") {
+                        log_output("[xllama] EnsureModel: bundled GGUF '" +
+                                   ::xllama::wstring_to_utf8(model_name) +
+                                   "' loads in place; no LocalState copy or download\n");
+                        bundled = true;
+                        break;
+                    }
+                }
+            }
             if (!interrupted_usb && bundled) {
                 co_await resume_foreground(dispatcher);
                 if (set_app_ready) {

@@ -5,6 +5,9 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
+#include <cstddef>
+#include <string_view>
 #include <utility>
 
 namespace xllama {
@@ -12,34 +15,169 @@ namespace {
 
 using json = nlohmann::json;
 
-bool read_content(const json& message, std::string& content, std::string& error) {
-    if (!message.contains("content") || message.at("content").is_null()) {
-        content.clear();
-        return true;
+// The LAN body cap is 8 MB of base64, so a decoded image cannot exceed ~6 MB.
+constexpr std::size_t kMaxChatImageBytes = 6ull * 1024 * 1024;
+
+int base64_value(char c) {
+    if (c >= 'A' && c <= 'Z')
+        return c - 'A';
+    if (c >= 'a' && c <= 'z')
+        return c - 'a' + 26;
+    if (c >= '0' && c <= '9')
+        return c - '0' + 52;
+    if (c == '+')
+        return 62;
+    if (c == '/')
+        return 63;
+    return -1;
+}
+
+bool decode_base64(const std::string& in, std::vector<std::uint8_t>& out) {
+    if (in.size() % 4 != 0)
+        return false;
+    out.clear();
+    out.reserve(in.size() / 4 * 3);
+    for (std::size_t i = 0; i < in.size(); i += 4) {
+        int quad[4];
+        for (std::size_t j = 0; j < 4; ++j) {
+            quad[j] = in[i + j] == '=' ? 0 : base64_value(in[i + j]);
+            if (quad[j] < 0)
+                return false;
+        }
+        const bool pad2 = in[i + 2] == '=';
+        const bool pad3 = in[i + 3] == '=';
+        if (pad2 && !pad3)
+            return false; // '=' in the third slot needs a fourth '='
+        if (pad3 && i + 4 != in.size())
+            return false; // padding only in the final quad
+        out.push_back(static_cast<std::uint8_t>((quad[0] << 2) | (quad[1] >> 4)));
+        if (!pad2)
+            out.push_back(static_cast<std::uint8_t>((quad[1] << 4) | (quad[2] >> 2)));
+        if (!pad3)
+            out.push_back(static_cast<std::uint8_t>((quad[2] << 6) | quad[3]));
     }
-    const json& value = message.at("content");
+    return true;
+}
+
+bool decode_chat_image_url_impl(const std::string& url, ChatImageData& out, std::string& error) {
+    error.clear();
+    if (url.compare(0, 5, "data:") != 0) {
+        error = "image_url must be a data: URL (http(s) and file URLs are refused)";
+        return false;
+    }
+    const std::size_t semi = url.find(';');
+    const std::size_t comma = url.find(',', 5);
+    if (semi == std::string::npos || comma == std::string::npos || semi >= comma) {
+        error = "malformed image data URL";
+        return false;
+    }
+    out.mime = url.substr(5, semi - 5);
+    if (out.mime != "image/png" && out.mime != "image/jpeg" && out.mime != "image/jpg") {
+        error = "unsupported image format; use PNG or JPEG";
+        return false;
+    }
+    if (comma < 7 || url.compare(comma - 7, 7, ";base64") != 0) {
+        error = "image data URL must use base64";
+        return false;
+    }
+    const std::string b64 = url.substr(comma + 1);
+    if (b64.empty() || b64.size() > (kMaxChatImageBytes / 3 + 1) * 4 ||
+        !decode_base64(b64, out.bytes)) {
+        error = "invalid or oversized base64 image data";
+        return false;
+    }
+    if (out.bytes.empty() || out.bytes.size() > kMaxChatImageBytes) {
+        error = "image is empty or too large";
+        return false;
+    }
+    // Magic bytes as well as the MIME label: a mislabelled payload never
+    // reaches the native image decoder.
+    if (out.mime == "image/png") {
+        static constexpr std::uint8_t png[] = {0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a};
+        if (out.bytes.size() < sizeof(png) ||
+            !std::equal(png, png + sizeof(png), out.bytes.begin())) {
+            error = "image is not a PNG";
+            return false;
+        }
+    } else if (out.bytes.size() < 3 || out.bytes[0] != 0xff || out.bytes[1] != 0xd8 ||
+               out.bytes[2] != 0xff) {
+        error = "image is not a JPEG";
+        return false;
+    }
+    return true;
+}
+
+// The one content reader. |detail| carries a specific error for the LAN
+// vision route; the chat parsers collapse it to their documented contract.
+bool read_content_value(const json& value, const std::string& marker, std::string& text,
+                        ChatImageData& image, bool& has_image, std::string& detail) {
+    text.clear();
+    has_image = false;
+    if (value.is_null())
+        return true;
     if (value.is_string()) {
-        content = value.get<std::string>();
+        text = value.get<std::string>();
         return true;
     }
     if (!value.is_array()) {
-        error = "unsupported message content";
+        detail = "unsupported message content";
         return false;
     }
-    content.clear();
     for (const json& part : value) {
-        if (!part.is_object() || !part.contains("type") || !part.at("type").is_string() ||
-            part.at("type") != "text") {
-            error = "unsupported message content";
+        if (!part.is_object() || !part.contains("type") || !part.at("type").is_string()) {
+            detail = "unsupported message content";
             return false;
         }
-        if (!part.contains("text") || part.at("text").is_null())
-            continue;
-        if (!part.at("text").is_string()) {
-            error = "unsupported message content";
+        const std::string type = part.at("type").get<std::string>();
+        if (type == "text") {
+            if (!part.contains("text") || part.at("text").is_null())
+                continue;
+            if (!part.at("text").is_string()) {
+                detail = "unsupported message content";
+                return false;
+            }
+            text += part.at("text").get<std::string>();
+        } else if (type == "image_url") {
+            if (has_image) {
+                detail = "only one image per request is supported";
+                return false;
+            }
+            std::string url;
+            if (part.contains("image_url")) {
+                const json& spec = part.at("image_url");
+                if (spec.is_string())
+                    url = spec.get<std::string>();
+                else if (spec.is_object() && spec.contains("url") && spec.at("url").is_string())
+                    url = spec.at("url").get<std::string>();
+            }
+            if (!decode_chat_image_url_impl(url, image, detail))
+                return false;
+            has_image = true;
+            // mtmd needs text after the marker to derive the first logits.
+            text += marker;
+            text += ' ';
+        } else {
+            detail = "unsupported message content";
             return false;
         }
-        content += part.at("text").get<std::string>();
+    }
+    return true;
+}
+
+bool read_content(const json& message, std::string& content, std::string& error) {
+    if (!message.contains("content")) {
+        content.clear();
+        return true;
+    }
+    ChatImageData ignored;
+    bool has_image = false;
+    std::string detail;
+    if (!read_content_value(message.at("content"), kChatImageMarker, content, ignored, has_image,
+                            detail)) {
+        // Keep the host-tested contract for the text parsers; the LAN vision
+        // route calls read_chat_content directly and gets the specific detail.
+        error = "unsupported message content";
+        return false;
     }
     return true;
 }
@@ -223,6 +361,29 @@ bool read_tool_array(const json& array, std::vector<ToolSpec>& tools, std::strin
 }
 
 } // namespace
+
+bool decode_chat_image_url(const std::string& url, ChatImageData& out, std::string& error) {
+    return decode_chat_image_url_impl(url, out, error);
+}
+
+bool read_chat_content(const std::string& message_json, const std::string& marker,
+                       std::string& text, ChatImageData& image, bool& has_image,
+                       std::string& error) {
+    json message;
+    try {
+        message = json::parse(message_json);
+    } catch (const std::exception&) {
+        error = "invalid message object";
+        return false;
+    }
+    if (!message.is_object()) {
+        error = "invalid message object";
+        return false;
+    }
+    if (!message.contains("content"))
+        return read_content_value(json(), marker, text, image, has_image, error);
+    return read_content_value(message.at("content"), marker, text, image, has_image, error);
+}
 
 ToolRequest parse_tool_request(const std::string& body, bool replay_without_tools) {
     ToolRequest out;

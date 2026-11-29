@@ -84,8 +84,9 @@ class ScopedPrefillAbort {
 // batch larger than n_batch, it trips GGML_ASSERT(n_tokens_all <= n_batch) and
 // aborts — in Release too. n_batch defaults to min(n_ctx, 2048) while a 4096-token
 // coding session's trimmer ceiling is 3846, so a long paste used to kill the
-// process. This is the LOGICAL batch only; the physical ubatch stays at the #172
-// optimum of 512, which is what every published prefill rate was measured on.
+// process. This is the LOGICAL batch only; the physical ubatch is pinned at 512
+// on the D3D12 path (make_context_params / run_inference_llama, #172), which is
+// what every published prefill rate was measured on.
 // |done_base| is how many prompt tokens of this prefill were already decoded by
 // an earlier call (hybrid checkpoint split, #601), so the watchdog's prompt progress
 // stays absolute and monotonic across calls.

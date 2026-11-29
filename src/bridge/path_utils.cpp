@@ -134,8 +134,21 @@ std::string resolve_model_path(const std::string& filename) {
             wfn.pop_back();
         installed_dir += wfn; // InstalledPath\models\<name>
 
+        // Bundled GGUF (vision/KV models shipped in the package): use the
+        // InstalledPath directory in place, read-only. Copying 1.3 GB into the
+        // ~3 GB LocalState would fail the free-space preflight. The finder is
+        // non-recursive, so a projector in models\<name>\mmproj\ is not mistaken
+        // for the main LLM by first_gguf_in_dir.
+        if (dir_contains_any_gguf(installed_dir)) {
+            // No LocalState copy: a 1.28 GB bundle runs with only ~616 MB free
+            // there. Downloads still go through DownloadAsync's space preflight,
+            // which reports both numbers instead of failing mid-transfer.
+            log_output("[xllama] bundled GGUF '" + filename +
+                       "' loaded read-only from InstalledPath (no LocalState copy)\n");
+            return wstring_to_utf8(installed_dir);
+        }
+
         // Verify bundle exists — only for legacy ORT GenAI bundles (genai_config.json).
-        // GGUF catalogue entries are never bundled this way; they come via download.
         DWORD a = GetFileAttributesW((installed_dir + L"\\genai_config.json").c_str());
         if (a == INVALID_FILE_ATTRIBUTES || (a & FILE_ATTRIBUTE_DIRECTORY))
             return primary; // no bundled (ORT) model to copy

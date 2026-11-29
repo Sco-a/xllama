@@ -7,11 +7,16 @@
     The D3D12 backend embeds DXBC bytecode arrays under shaders/generated.
     fxc under Wine miscompiles (or refuses) optimized builds, so the Windows
     build regenerates them natively before MSBuild. Output symbols and header
-    shape match scripts/compile-gpugemv-fxc.sh.
+    shape match scripts/compile-gpugemv-fxc.sh. The default /Od blobs are the
+    coherent baseline; -Optimization /O2 enables the branchless FXC_O2_SAFE
+    helpers and must be validated for text coherence on the console first.
 #>
 
 param(
-    [string]$Fxc = ""
+    [string]$Fxc = "",
+    [ValidateSet("/Od", "/O1", "/O2", "/O3")]
+    [string]$Optimization = "/Od",
+    [switch]$Cols2
 )
 
 $ErrorActionPreference = "Stop"
@@ -69,8 +74,12 @@ function Compile-One {
 
     $tmp = [System.IO.Path]::GetTempFileName()
     try {
-        $fxcArgs = @("/nologo", "/T", "cs_5_1", "/E", "CSMain", "/Od",
-                     "/I", $Shaders) + $Defines + @("/Fo", $tmp, $Hlsl)
+        $safeDefines = @()
+        if ($Optimization -eq "/O2" -or $Optimization -eq "/O3") {
+            $safeDefines = @("/D", "FXC_O2_SAFE=1")
+        }
+        $fxcArgs = @("/nologo", "/T", "cs_5_1", "/E", "CSMain", $Optimization,
+                     "/I", $Shaders) + $safeDefines + $Defines + @("/Fo", $tmp, $Hlsl)
         & $Fxc @fxcArgs
         if ($LASTEXITCODE -ne 0) {
             throw "fxc failed for $Hlsl"
@@ -107,5 +116,21 @@ Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_add_bias_f32.hlsl") `
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_rope_f32.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_rope_f32_dxil.h") `
     -Source "shaders/ggml_d3d12_rope_f32.hlsl" -Symbol "kGgmlD3d12RopeF32Dxil"
+
+if ($Cols2) {
+    function Compile-MmvCols2 {
+        param([string]$Type, [int]$Threads)
+        $name = ($Type -split "_" | ForEach-Object { $_.Substring(0,1).ToUpper() + $_.Substring(1) }) -join ""
+        $symbol = "kGgmlD3d12Mmv${name}Cols2T${Threads}Dxil"
+        $hlsl = Join-Path $Shaders "ggml_d3d12_mmv_$Type`_cols2.hlsl"
+        $out = Join-Path $Generated "ggml_d3d12_mmv_${Type}_cols2_t${Threads}_dxil.h"
+        Compile-One -Hlsl $hlsl -Out $out -Source "shaders/ggml_d3d12_mmv_$Type`_cols2.hlsl -D NUM_THREADS=$Threads" `
+            -Symbol $symbol -Defines @("/D", "NUM_THREADS=$Threads")
+    }
+    foreach ($type in @("q4_0", "q4_k", "q6_k")) {
+        Compile-MmvCols2 -Type $type -Threads 64
+        Compile-MmvCols2 -Type $type -Threads 128
+    }
+}
 
 Write-Host "D3D12 shader headers regenerated"

@@ -43,6 +43,38 @@ groupshared float red[NUM_ROWS][NUM_THREADS];
 
 // Q4_0 (18 B) and Q6_K (210 B) blocks sit on 2-byte boundaries. ByteAddressBuffer
 // loads need 4-byte alignment, so read the aligned dwords and shift.
+// FXC_O2_SAFE: fxc's /O2 register allocator mis-compiles the early-return form
+// of the unaligned loads in the K kernels (q4_k/q6_k). Always load the two
+// aligned dwords and blend them with a mask: no divergent branch, no return in
+// the middle of an unrolled body. The /Od baseline is left untouched.
+#ifdef FXC_O2_SAFE
+uint ld32(uint a) {
+    const uint b = a & ~3u;
+    const uint lo = W.Load(b);
+    const uint hi = W.Load(b + 4u);
+    const uint sh = (a & 3u) * 8u;
+    const uint mask = 0u - (uint)(sh != 0u);
+    return (lo >> sh) | ((hi << ((32u - sh) & 31u)) & mask);
+}
+
+uint ld16(uint a) {
+    return (W.Load(a & ~3u) >> ((a & 2u) * 8u)) & 0xffffu;
+}
+
+// X reads: block_q8_0 is 34 B, so q8_0 columns sit on 2-byte boundaries too.
+uint xld32(uint a) {
+    const uint b = a & ~3u;
+    const uint lo = X.Load(b);
+    const uint hi = X.Load(b + 4u);
+    const uint sh = (a & 3u) * 8u;
+    const uint mask = 0u - (uint)(sh != 0u);
+    return (lo >> sh) | ((hi << ((32u - sh) & 31u)) & mask);
+}
+
+uint xld16(uint a) {
+    return (X.Load(a & ~3u) >> ((a & 2u) * 8u)) & 0xffffu;
+}
+#else
 uint ld32(uint a) {
     const uint b = a & ~3u;
     const uint lo = W.Load(b);
@@ -69,6 +101,7 @@ uint xld16(uint a) {
     const uint v = X.Load(a & ~3u);
     return (a & 2u) != 0u ? (v >> 16) : (v & 0xffffu);
 }
+#endif
 
 // Packed signed int8 dot products. The SM 6.4 dot4add_i8packed intrinsic is
 // not accepted by the Xbox One S (GCN2) shader compiler, so this is the
