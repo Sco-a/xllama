@@ -219,7 +219,9 @@ bool d3d12_add_supported(const D3d12AddDesc& d);
 // (rope_yarn, ggml_rope_cache_init) and read by the shader: sinf/cosf/powf on
 // the GPU are not bit-exact against libm, the table costs n_dims/2 pairs per token.
 
-inline constexpr int kD3d12RopeThreads = 128; // threads per group of the ROPE kernel
+inline constexpr int kD3d12RopeThreads = 128;    // threads per group of the ROPE kernel
+inline constexpr int kD3d12RmsNormThreads = 128; // A2 F32 RMSNorm kernel
+inline constexpr int kD3d12ElemThreads = 64;     // A2 F32 SiLU / elementwise ADD kernels
 inline constexpr int kD3d12RopeModeNormal = 0;
 inline constexpr int kD3d12RopeModeNeox = 2;
 static_assert(kD3d12RopeModeNormal == GGML_ROPE_TYPE_NORMAL &&

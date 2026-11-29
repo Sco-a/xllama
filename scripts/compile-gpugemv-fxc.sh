@@ -84,6 +84,15 @@ compile_one "$ROOT/shaders/ggml_d3d12_add_bias_f32.hlsl" \
 compile_one "$ROOT/shaders/ggml_d3d12_rope_f32.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_rope_f32_dxil.h" \
 	"shaders/ggml_d3d12_rope_f32.hlsl" "kGgmlD3d12RopeF32Dxil"
+compile_one "$ROOT/shaders/ggml_d3d12_rmsnorm_f32.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_rmsnorm_f32_dxil.h" \
+	"shaders/ggml_d3d12_rmsnorm_f32.hlsl" "kGgmlD3d12RmsNormF32Dxil"
+compile_one "$ROOT/shaders/ggml_d3d12_silu_f32.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_silu_f32_dxil.h" \
+	"shaders/ggml_d3d12_silu_f32.hlsl" "kGgmlD3d12SiluF32Dxil"
+compile_one "$ROOT/shaders/ggml_d3d12_add_f32.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_add_f32_dxil.h" \
+	"shaders/ggml_d3d12_add_f32.hlsl" "kGgmlD3d12AddF32Dxil"
 
 # Opt-in 2-column kernels. They reuse the weight loads across two activation
 # columns, but require the backend to dispatch groups_y = ceil(ncols/2) and to
