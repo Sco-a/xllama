@@ -3776,6 +3776,12 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
             ggml_get_unary_op(op) == GGML_UNARY_OP_GELU && gpu().vision && gpu().gelu_ready;
         if ((!silu && !gelu) || !f32_host(op->src[0]))
             return false;
+        // The GELU shader is 128-threaded; Dispatch() is limited to 65535
+        // groups per axis, so a 12M-element tensor (SmolVLM ffn_up) would
+        // overflow it. elem_total_ok() assumes the 256-thread elementwise
+        // kernels; keep the GELU on the CPU past that limit instead.
+        if (gelu && ggml_nelements(op) > static_cast<std::int64_t>(kD3d12MaxGroups) * 128)
+            return false;
         return op->type == GGML_TYPE_F32 && ggml_are_same_shape(op->src[0], op) &&
                ggml_is_contiguous(op) && op->nb[0] == sizeof(float) && elem_total_ok(op);
     }
