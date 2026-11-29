@@ -59,15 +59,24 @@ TEST_CASE("KvStore::prune keeps the newest snapshots within both caps") {
     // Set them explicitly instead of sleeping: the CI container's filesystem
     // can expose coarse timestamps, which would turn the tie-break (key order)
     // into the eviction order and make the test flaky.
+    const auto base = std::filesystem::file_time_type::clock::now() - std::chrono::hours(6);
     int slot = 0;
     for (const char* id : {"old", "mid", "new"}) {
         write_bytes(store.path_for(id), 1024);
         std::error_code time_ec;
-        std::filesystem::last_write_time(store.path_for(id),
-                                         std::filesystem::file_time_type::clock::now() +
-                                             std::chrono::hours(1 + slot++));
+        std::filesystem::last_write_time(store.path_for(id), base + std::chrono::hours(slot++));
         CHECK_FALSE(time_ec);
     }
+    // Read the stamps back: a filesystem that clamps timestamps would make the
+    // eviction order fall back to the key tie-break and this test would fail
+    // later with a confusing survivor.
+    std::error_code read_ec;
+    const auto t_old = std::filesystem::last_write_time(store.path_for("old"), read_ec);
+    const auto t_mid = std::filesystem::last_write_time(store.path_for("mid"), read_ec);
+    const auto t_new = std::filesystem::last_write_time(store.path_for("new"), read_ec);
+    CHECK_FALSE(read_ec);
+    CHECK(t_old < t_mid);
+    CHECK(t_mid < t_new);
     // An interrupted save leaves a .tmp behind; pruning must clear it.
     write_bytes(dir / "leftover.kv.tmp", 4096);
 
