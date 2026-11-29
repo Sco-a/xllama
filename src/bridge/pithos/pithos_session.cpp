@@ -267,11 +267,15 @@ int gpu_forward(void* dev, const PithosForwardPlan* plan, const float* x, const 
             log_output("[xllama] pithos: readback alloc failed\n");
             return 0;
         }
-        if (!pithos_gpu_barrier(g, &s->scratch, PITHOS_GPU_UAV, PITHOS_GPU_COPY_SOURCE)) {
+        // The scratch lives in COMMON and is UAV-promoted on every write; a
+        // COMMON buffer is likewise promoted to COPY_SOURCE for this copy.
+        // The explicit UAV->COPY_SOURCE transition was the command that made
+        // Close() return E_INVALIDARG (bisection: all 180 ops submitted fine).
+        if (!pithos_gpu_uav_barrier(g)) {
             log_output("[xllama] pithos: readback barrier failed\n");
             return 0;
         }
-        s->scratch_copy_source = true;
+        s->scratch_copy_source = false;
         if (!pithos_gpu_copy(g, &rb, 0, &s->scratch, plan->o_logits, vocab_bytes)) {
             char msg[160];
             std::snprintf(msg, sizeof(msg),
