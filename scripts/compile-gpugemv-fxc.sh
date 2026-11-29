@@ -123,6 +123,9 @@ for w in 64 128; do
 		"shaders/ggml_d3d12_mmv_q4_0_f32x.hlsl -D NUM_THREADS=${w}" \
 		"kGgmlD3d12MmvQ4_0F32xT${w}Dxil" /D "NUM_THREADS=${w}"
 done
+compile_one "$ROOT/shaders/ggml_d3d12_swiglu_f32.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_swiglu_f32_dxil.h" \
+	"shaders/ggml_d3d12_swiglu_f32.hlsl" "kGgmlD3d12SwigluF32Dxil"
 
 # Opt-in 2-column kernels. They reuse the weight loads across two activation
 # columns, but require the backend to dispatch groups_y = ceil(ncols/2) and to

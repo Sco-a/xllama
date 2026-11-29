@@ -157,6 +157,9 @@ foreach ($threads in @(64, 128)) {
         -Symbol "kGgmlD3d12MmvQ4_0F32xT${threads}Dxil" `
         -Defines @("/D", "NUM_THREADS=$threads")
 }
+Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_swiglu_f32.hlsl") `
+    -Out (Join-Path $Generated "ggml_d3d12_swiglu_f32_dxil.h") `
+    -Source "shaders/ggml_d3d12_swiglu_f32.hlsl" -Symbol "kGgmlD3d12SwigluF32Dxil"
 
 if ($Cols2) {
     function Compile-MmvCols2 {

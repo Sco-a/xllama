@@ -226,6 +226,7 @@ inline constexpr int kD3d12SsmConvThreads = 128; // A2 F32 SSM_CONV kernel
 inline constexpr int kD3d12GemmThreads = 256;    // A2 tiled Q4_K GEMM
 inline constexpr int kD3d12GemmTile = 64;        // rows / columns per GEMM group
 inline constexpr int kD3d12SoftmaxThreads = 128; // A2 F32 SOFT_MAX kernel
+inline constexpr int kD3d12SwigluThreads = 64;   // A2 F32 fused SWIGLU kernel
 inline constexpr int kD3d12RopeModeNormal = 0;
 inline constexpr int kD3d12RopeModeNeox = 2;
 static_assert(kD3d12RopeModeNormal == GGML_ROPE_TYPE_NORMAL &&
