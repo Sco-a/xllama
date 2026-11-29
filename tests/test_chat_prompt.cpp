@@ -657,6 +657,9 @@ TEST_CASE("smolvlm detection and chat template") {
           "a1<end_of_utterance>\nUser: u2<end_of_utterance>\nAssistant:");
     // The #169 pin stays the exact head of the cold prompt.
     CHECK(f.render_prompt("sys", history, "u2").rfind(f.render_system_prefix("sys"), 0) == 0);
+    // KV reuse: after a stop token the delta drops the closer and reopens a
+    // bare generation header, byte-identical to the cold prompt's tail.
+    CHECK(f.render_delta("u3", true) == "\nUser: u3<end_of_utterance>\nAssistant:");
     CHECK(f.stop_sequences == std::vector<std::string>{"<end_of_utterance>"});
 }
 

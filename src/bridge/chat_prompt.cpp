@@ -299,7 +299,7 @@ ChatFormat chat_format_for(const std::string& model_id, bool thinking) {
         f.turn_close = "<end_of_utterance>\n";
         f.role_sep = "";
         f.user_tag = "User: ";
-        f.assistant_tag = "Assistant: ";
+        f.assistant_tag = "Assistant:";
         f.system_tag = "";
         f.system_sep = "";
         f.system_style = SystemStyle::DedicatedTurn;
