@@ -100,6 +100,11 @@ int pithos_gpu_submit(PithosGpu* gpu) {
     return 0;
 }
 
+uint32_t pithos_gpu_last_error(PithosGpu* gpu) {
+    (void)gpu;
+    return 0;
+}
+
 int pithos_gpu_read(PithosGpu* gpu, const PithosGpuBuffer* src, size_t src_offset, void* dst,
                     size_t bytes) {
     (void)gpu;
@@ -188,6 +193,7 @@ struct PithosGpu {
     int nowned;
     int owned_cap;
     int broken;
+    uint32_t last_error;
 };
 
 /* An app container has no LoadLibrary, but kernelbase exports LoadLibraryExW. */
@@ -321,13 +327,16 @@ static int submit(PithosGpu* g) {
     HRESULT hr = ID3D12GraphicsCommandList_Close(g->cl);
     debug_messages(g);
     if (FAILED(hr)) {
+        g->last_error = (uint32_t)hr;
         g->broken = 1;
         return 0;
     }
     ID3D12CommandList* lists[1] = {(ID3D12CommandList*)g->cl};
     ID3D12CommandQueue_ExecuteCommandLists(g->queue, 1, lists);
     const UINT64 v = ++g->fence_val;
-    if (FAILED(ID3D12CommandQueue_Signal(g->queue, g->fence, v))) {
+    const HRESULT shr = ID3D12CommandQueue_Signal(g->queue, g->fence, v);
+    if (FAILED(shr)) {
+        g->last_error = (uint32_t)shr;
         g->broken = 1;
         return 0;
     }
@@ -337,20 +346,23 @@ static int submit(PithosGpu* g) {
         YieldProcessor();
     if (ID3D12Fence_GetCompletedValue(g->fence) < v) {
         if (FAILED(ID3D12Fence_SetEventOnCompletion(g->fence, v, g->event))) {
+            g->last_error = 0xE0000001u;
             g->broken = 1;
             return 0;
         }
         WaitForSingleObjectEx(g->event, INFINITE, FALSE);
     }
     if (ID3D12Fence_GetCompletedValue(g->fence) == UINT64_MAX) {
+        const HRESULT rr = ID3D12Device_GetDeviceRemovedReason(g->dev);
+        g->last_error = 0xD0000000u | ((uint32_t)rr & 0x0FFFFFFFu);
         debug_messages(g);
-        fprintf(stderr, "Direct3D 12: device removed (0x%08lx)\n",
-                (unsigned long)ID3D12Device_GetDeviceRemovedReason(g->dev));
+        fprintf(stderr, "Direct3D 12: device removed (0x%08lx)\n", (unsigned long)rr);
         g->broken = 1;
         return 0;
     }
     if (FAILED(ID3D12CommandAllocator_Reset(g->alloc)) ||
         FAILED(ID3D12GraphicsCommandList_Reset(g->cl, g->alloc, NULL))) {
+        g->last_error = 0xE0000002u;
         g->broken = 1;
         return 0;
     }
@@ -777,6 +789,10 @@ void* pithos_gpu_pso(PithosGpu* g, int index) {
     if (!g || index < 0 || index >= g->nshaders)
         return NULL;
     return g->pso[index];
+}
+
+uint32_t pithos_gpu_last_error(PithosGpu* g) {
+    return g ? g->last_error : 0;
 }
 
 #endif /* _WIN32 */

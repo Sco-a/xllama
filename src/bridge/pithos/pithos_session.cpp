@@ -48,6 +48,7 @@ struct GpuState {
     int D = 0, hd = 0, kvd = 0, n_attn = 0, n_ctx = 0;
     std::size_t o_x = 0, o_logits = 0;
     bool scratch_copy_source = false;
+    bool states_ready = false;
     bool logged_first_forward = false;
     bool logged_first_forward_ops_done = false;
     bool logged_dispatch_failure = false;
@@ -181,6 +182,18 @@ int gpu_forward(void* dev, const PithosForwardPlan* plan, const float* x, const 
         !pithos_gpu_barrier(g, &s->scratch, PITHOS_GPU_COPY_SOURCE, PITHOS_GPU_UAV))
         return 0;
     s->scratch_copy_source = false;
+    if (!s->states_ready) {
+        // Buffers uploaded in COMMON: every RW buffer needs an explicit UAV
+        // transition before the first dispatch. The per-op uav_barrier() then
+        // keeps the scratch in UAV for the rest of the forward.
+        if (!pithos_gpu_barrier(g, &s->scratch, PITHOS_GPU_COMMON, PITHOS_GPU_UAV) ||
+            !pithos_gpu_barrier(g, &s->kv, PITHOS_GPU_COMMON, PITHOS_GPU_UAV) ||
+            !pithos_gpu_barrier(g, &s->cs, PITHOS_GPU_COMMON, PITHOS_GPU_UAV)) {
+            log_output("[xllama] pithos: initial UAV barrier failed\n");
+            return 0;
+        }
+        s->states_ready = true;
+    }
     const std::size_t n = static_cast<std::size_t>(plan->n);
     if (!s->logged_first_forward) {
         s->logged_first_forward = true;
@@ -274,7 +287,10 @@ int gpu_forward(void* dev, const PithosForwardPlan* plan, const float* x, const 
                              s->D * sizeof(float)))
             return 0;
         if (!pithos_gpu_submit(g)) {
-            log_output("[xllama] pithos: readback submit failed\n");
+            char msg[96];
+            std::snprintf(msg, sizeof(msg), "[xllama] pithos: readback submit failed err=0x%08x\n",
+                          pithos_gpu_last_error(g));
+            log_output(msg);
             s->broken = true;
             return 0;
         }
