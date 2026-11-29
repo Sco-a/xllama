@@ -51,35 +51,35 @@ static void sw_layout(const PithosModel* m, size_t* len, unsigned offs[17][4], f
     size_t n = 0;
     for (int l = 0; l < m->n_layer && l < 16; l++) {
         const PithosLayer* L = &m->layers[l];
-        offs[l][0] = arr ? (unsigned)(n * 4) : 0;
+        offs[l][0] = (unsigned)(n * 4);
         n += align64f((size_t)m->dim);
         if (arr && L->attn_norm)
             memcpy(*arr + n - align64f((size_t)m->dim), L->attn_norm, (size_t)m->dim * 4);
-        offs[l][1] = arr ? (unsigned)(n * 4) : 0;
+        offs[l][1] = (unsigned)(n * 4);
         n += align64f((size_t)m->dim);
         if (arr && L->ffn_norm)
             memcpy(*arr + n - align64f((size_t)m->dim), L->ffn_norm, (size_t)m->dim * 4);
         if (L->is_attn) {
-            offs[l][2] = arr ? (unsigned)(n * 4) : 0;
+            offs[l][2] = (unsigned)(n * 4);
             n += align64f((size_t)m->head_dim);
             if (arr && L->q_norm)
                 memcpy(*arr + n - align64f((size_t)m->head_dim), L->q_norm,
                        (size_t)m->head_dim * 4);
-            offs[l][3] = arr ? (unsigned)(n * 4) : 0;
+            offs[l][3] = (unsigned)(n * 4);
             n += align64f((size_t)m->head_dim);
             if (arr && L->k_norm)
                 memcpy(*arr + n - align64f((size_t)m->head_dim), L->k_norm,
                        (size_t)m->head_dim * 4);
         } else {
-            offs[l][2] = arr ? (unsigned)(n * 4) : 0;
+            offs[l][2] = (unsigned)(n * 4);
             n += align64f((size_t)m->dim * (size_t)m->l_cache);
             if (arr && L->conv_w)
                 memcpy(*arr + n - align64f((size_t)m->dim * (size_t)m->l_cache), L->conv_w,
                        (size_t)m->dim * (size_t)m->l_cache * 4);
+            offs[l][3] = 0xffffffffu;
         }
-        offs[l][3] = arr ? 0xffffffffu : 0;
     }
-    offs[16][0] = arr ? (unsigned)(n * 4) : 0;
+    offs[16][0] = (unsigned)(n * 4);
     n += align64f((size_t)m->dim);
     if (arr && m->final_norm)
         memcpy(*arr + n - align64f((size_t)m->dim), m->final_norm, (size_t)m->dim * 4);
