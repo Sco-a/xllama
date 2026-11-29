@@ -213,6 +213,11 @@ if ($StoreSku) {
     Write-Host "Store SKU: XLLAMA_STORE_SKU=1, manifest=$ManifestName"
 }
 
+if ($Backend -ne "ort") {
+    # Native fxc: Wine's fxc miscompiles the optimized DXBC bytecode.
+    & (Join-Path $RepoRoot "scripts\compile-gpugemv-fxc.ps1")
+}
+
 # ---------------------------------------------------------------------------
 # Build + sign
 # ---------------------------------------------------------------------------
