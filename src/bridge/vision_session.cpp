@@ -237,6 +237,7 @@ bool vision_generate(const VisionRequest& request, VisionResult* result) {
         return set_err("vision model is not loaded");
 
     try {
+        log_output("[xllama] vision: generate begin\n");
         const char* marker = mtmd_get_marker(r.state.mctx.get());
         if (!marker || !*marker || request.prompt.find(marker) == std::string::npos)
             return set_err("prompt is missing the media marker");
@@ -256,6 +257,7 @@ bool vision_generate(const VisionRequest& request, VisionResult* result) {
         // mtmd-helper.cpp:404 decodes with stb_image (3 channels) and calls
         // mtmd_bitmap_init(nx, ny, rgb) at line 406; it also sets a SHA-256 id.
         mtmd_helper_init_opt opt = mtmd_helper_init_opt_default();
+        log_output("[xllama] vision: decode image\n");
         auto decoded = mtmd_helper_bitmap_init_from_buf(r.state.mctx.get(), request.image.data(),
                                                         request.image.size(), false, opt);
         if (!decoded.bitmap)
@@ -268,6 +270,7 @@ bool vision_generate(const VisionRequest& request, VisionResult* result) {
         mtmd::input_chunks chunks(mtmd_input_chunks_init());
         if (!chunks.ptr)
             return set_err("failed to allocate input chunks");
+        log_output("[xllama] vision: tokenize\n");
         if (mtmd_tokenize(r.state.mctx.get(), chunks.ptr.get(), &text, bitmaps, 1) != 0)
             return set_err("mtmd_tokenize failed");
         // eval_chunks requests logits on the last TEXT chunk only. A trailing
@@ -284,6 +287,7 @@ bool vision_generate(const VisionRequest& request, VisionResult* result) {
         // One image turn per call: a fresh KV, not a persistent chat session.
         llama_memory_clear(llama_get_memory(r.state.ctx.get()), true);
         llama_pos n_past = 0;
+        log_output("[xllama] vision: eval chunks\n");
         if (mtmd_helper_eval_chunks(r.state.mctx.get(), r.state.ctx.get(), chunks.ptr.get(), 0, 0,
                                     static_cast<int32_t>(llama_n_batch(r.state.ctx.get())),
                                     /*logits_last=*/true, &n_past) != 0)
@@ -292,6 +296,7 @@ bool vision_generate(const VisionRequest& request, VisionResult* result) {
         const int budget =
             std::max(1, std::min(request.max_tokens, r.state.n_ctx - static_cast<int>(n_past)));
         std::string out;
+        log_output("[xllama] vision: sample\n");
         for (int i = 0; i < budget; ++i) {
             llama_token tok = llama_sampler_sample(r.state.sampler.get(), r.state.ctx.get(), -1);
             llama_sampler_accept(r.state.sampler.get(), tok);
