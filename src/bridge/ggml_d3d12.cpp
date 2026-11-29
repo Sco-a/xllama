@@ -934,27 +934,37 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
             #define XLLAMA_D3D12_HAS_FA 1
             #include "ggml_d3d12_flash_attn_f16_dxil.h"
         #endif
-        #if __has_include("ggml_d3d12_set_rows_f32_f16_dxil.h") &&                 \
-                    __has_include("ggml_d3d12_copy_strided_f32_dxil.h") &&       \
-                    __has_include("ggml_d3d12_concat_f32_dxil.h")
+        #if __has_include("ggml_d3d12_set_rows_f32_f16_dxil.h") &&               \
+                          __has_include("ggml_d3d12_copy_strided_f32_dxil.h") && \
+                                        __has_include("ggml_d3d12_concat_f32_dxil.h")
             #define XLLAMA_D3D12_HAS_KV_OPS 1
-            #include "ggml_d3d12_set_rows_f32_f16_dxil.h"
-            #include "ggml_d3d12_copy_strided_f32_dxil.h"
             #include "ggml_d3d12_concat_f32_dxil.h"
+            #include "ggml_d3d12_copy_strided_f32_dxil.h"
+            #include "ggml_d3d12_set_rows_f32_f16_dxil.h"
         #endif
         #if __has_include("ggml_d3d12_shortconv_fused_f32_dxil.h") && \
-                    __has_include("ggml_d3d12_shortconv_state_f32_dxil.h")
+                          __has_include("ggml_d3d12_shortconv_state_f32_dxil.h")
             #define XLLAMA_D3D12_HAS_SHORTCONV_FUSED 1
             #include "ggml_d3d12_shortconv_fused_f32_dxil.h"
             #include "ggml_d3d12_shortconv_state_f32_dxil.h"
         #endif
-        #if __has_include("ggml_d3d12_gemm_q4_0_f32x_dxil.h") &&                  \
-                          __has_include("ggml_d3d12_mmv_q4_0_f32x_t64_dxil.h") && \
-                                        __has_include("ggml_d3d12_mmv_q4_0_f32x_t128_dxil.h")
+        #if __has_include("ggml_d3d12_gemm_q4_0_f32x_dxil.h") &&                    \
+                          __has_include(                                            \
+                              "ggml_d3d12_mmv_q4_0_f32x_t64_dxil.h") &&             \
+                              __has_include(                                        \
+                                  "ggml_d3d12_mmv_q4_0_f32x_t128_dxil.h") &&        \
+                                  __has_include(                                    \
+                                      "ggml_d3d12_gemm_q4_k_f32x_dxil.h") &&        \
+                                      __has_include(                                \
+                                          "ggml_d3d12_mmv_q4_k_f32x_t64_dxil.h") && \
+                                          __has_include("ggml_d3d12_mmv_q4_k_f32x_t128_dxil.h")
             #define XLLAMA_D3D12_HAS_F32X 1
             #include "ggml_d3d12_gemm_q4_0_f32x_dxil.h"
+            #include "ggml_d3d12_gemm_q4_k_f32x_dxil.h"
             #include "ggml_d3d12_mmv_q4_0_f32x_t128_dxil.h"
             #include "ggml_d3d12_mmv_q4_0_f32x_t64_dxil.h"
+            #include "ggml_d3d12_mmv_q4_k_f32x_t128_dxil.h"
+            #include "ggml_d3d12_mmv_q4_k_f32x_t64_dxil.h"
         #endif
         #include "xllama/d3d12_dyn.h"
         #include "xllama/local_knob.h"
@@ -1011,8 +1021,11 @@ struct Gpu {
     bool gemm = false, gemm_ready = false;
     // Q4_0 F32X: X is read as raw F32 from u1; no CPU q8 quantization.
     ComPtr<ID3D12PipelineState> pso_gemm_q40_f32x, pso_mmv_q40_f32x[2];
+    ComPtr<ID3D12PipelineState> pso_gemm_q4k_f32x, pso_mmv_q4k_f32x[2];
     bool f32x = false, f32x_gemm_ready = false;
     bool f32x_mmv_ready[2] = {false, false};
+    bool f32x_gemm_q4k_ready = false;
+    bool f32x_mmv_q4k_ready[2] = {false, false};
     unsigned optional_mmv = 0;                // kD3d12OptionalMmv* bits that created
     ComPtr<ID3D12PipelineState> pso_get_rows; // Q6_K
     ComPtr<ID3D12PipelineState> pso_add_bias; // F32 bias ADD
@@ -1093,14 +1106,22 @@ constexpr UINT64 kStagingBytes = 8ull << 20;
 // Q4_0 F32X reads raw F32 activations; the chosen kernel must exist before
 // the graph collector skips q8 quantization for a matmul.
 bool f32x_available(const Gpu& g, const ggml_tensor* node) {
-    if (!g.f32x || node->op != GGML_OP_MUL_MAT || !node->src[0] ||
-        node->src[0]->type != GGML_TYPE_Q4_0)
+    if (!g.f32x || node->op != GGML_OP_MUL_MAT || !node->src[0])
+        return false;
+    const ggml_type wt = node->src[0]->type;
+    if (wt != GGML_TYPE_Q4_0 && wt != GGML_TYPE_Q4_K)
         return false;
     const std::uint32_t k = static_cast<std::uint32_t>(node->src[0]->ne[0]);
+    const bool q4k = wt == GGML_TYPE_Q4_K;
+    // The q4_K shaders walk 256-element chunks (c[6]=K/256); a K that is not a
+    // multiple would silently drop the tail. The mm gate already rejects it,
+    // but keep the F32X choice honest if that gate ever loosens.
+    if (q4k && k % kD3d12Chunk != 0)
+        return false;
     if (node->ne[1] >= kD3d12GemmTile)
-        return g.f32x_gemm_ready;
+        return q4k ? g.f32x_gemm_q4k_ready : g.f32x_gemm_ready;
     const int wide = d3d12_mm_threads(k) == kD3d12MmvThreadsLong ? 1 : 0;
-    return g.f32x_mmv_ready[wide];
+    return q4k ? g.f32x_mmv_q4k_ready[wide] : g.f32x_mmv_ready[wide];
 }
 
 bool f32x_gemm(const Gpu& g, const ggml_tensor* node) {
@@ -1179,8 +1200,7 @@ bool init_gpu(Gpu& g) {
     {
         D3D12_FEATURE_DATA_SHADER_MODEL sm = {};
         sm.HighestShaderModel = D3D_SHADER_MODEL_6_0;
-        if (SUCCEEDED(g.device->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &sm,
-                                                    sizeof(sm)))) {
+        if (SUCCEEDED(g.device->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &sm, sizeof(sm)))) {
             char buf[64];
             snprintf(buf, sizeof(buf), "[xllama] d3d12: max shader model 0x%04X\n",
                      static_cast<unsigned>(sm.HighestShaderModel));
@@ -1189,11 +1209,10 @@ bool init_gpu(Gpu& g) {
             log_output("[xllama] d3d12: shader model query failed\n");
         }
         D3D12_FEATURE_DATA_D3D12_OPTIONS opts = {};
-        if (SUCCEEDED(g.device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &opts,
-                                                    sizeof(opts)))) {
+        if (SUCCEEDED(
+                g.device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &opts, sizeof(opts)))) {
             char buf[160];
-            snprintf(buf, sizeof(buf),
-                     "[xllama] d3d12: binding_tier=%u tiled=%u rovs=%u uma=%u\n",
+            snprintf(buf, sizeof(buf), "[xllama] d3d12: binding_tier=%u tiled=%u rovs=%u uma=%u\n",
                      static_cast<unsigned>(opts.ResourceBindingTier),
                      static_cast<unsigned>(opts.TiledResourcesTier),
                      static_cast<unsigned>(opts.ROVsSupported),
@@ -1251,8 +1270,7 @@ bool init_gpu(Gpu& g) {
     g.softmax = d3d12_flag_enabled(read_local_text("d3d12-softmax.txt"));
     g.swiglu = d3d12_flag_enabled(read_local_text("d3d12-swiglu.txt"));
         #endif
-    const bool need_t1 =
-        g.elementwise || g.ssmconv || g.softmax || g.flash_attn || g.kv_ops;
+    const bool need_t1 = g.elementwise || g.ssmconv || g.softmax || g.flash_attn || g.kv_ops;
     g.root = make_root_sig(g.device.Get(), g.rope, need_t1, g.flash_attn, &err);
     if (!g.root && need_t1) {
         // Lose the optional SRVs before losing the backend altogether.
@@ -1420,6 +1438,30 @@ bool init_gpu(Gpu& g) {
         g.f32x_gemm_ready = make_f32x(0, g.pso_gemm_q40_f32x);
         g.f32x_mmv_ready[0] = make_f32x(1, g.pso_mmv_q40_f32x[0]);
         g.f32x_mmv_ready[1] = make_f32x(2, g.pso_mmv_q40_f32x[1]);
+        const void* qk_blobs[3] = {kGgmlD3d12GemmQ4KF32xDxil, kGgmlD3d12MmvQ4KF32xT64Dxil,
+                                   kGgmlD3d12MmvQ4KF32xT128Dxil};
+        const std::size_t qk_sizes[3] = {kGgmlD3d12GemmQ4KF32xDxilSize,
+                                         kGgmlD3d12MmvQ4KF32xT64DxilSize,
+                                         kGgmlD3d12MmvQ4KF32xT128DxilSize};
+        const char* qk_names[3] = {"gemm_q4_k_f32x", "mmv_q4_k_f32x_t64", "mmv_q4_k_f32x_t128"};
+        const auto make_qk = [&](int i, ComPtr<ID3D12PipelineState>& out) {
+            D3D12_COMPUTE_PIPELINE_STATE_DESC pd = {};
+            pd.pRootSignature = g.root.Get();
+            pd.CS.pShaderBytecode = qk_blobs[i];
+            pd.CS.BytecodeLength = qk_sizes[i];
+            const HRESULT xhr = g.device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&out));
+            if (FAILED(xhr)) {
+                log_output(std::string("[xllama] d3d12: F32X PSO ") + qk_names[i] +
+                           " unavailable: " +
+                           d3d12c::hr_message("CreateComputePipelineState", xhr) + "\n");
+                out.Reset();
+                return false;
+            }
+            return true;
+        };
+        g.f32x_gemm_q4k_ready = make_qk(0, g.pso_gemm_q4k_f32x);
+        g.f32x_mmv_q4k_ready[0] = make_qk(1, g.pso_mmv_q4k_f32x[0]);
+        g.f32x_mmv_q4k_ready[1] = make_qk(2, g.pso_mmv_q4k_f32x[1]);
     }
         #else
     if (g.f32x)
@@ -1428,7 +1470,10 @@ bool init_gpu(Gpu& g) {
         #endif
     log_output(std::string("[xllama] d3d12: f32x=") + (g.f32x ? "1" : "0") + " gemm=" +
                (g.f32x_gemm_ready ? "1" : "0") + " mmv64=" + (g.f32x_mmv_ready[0] ? "1" : "0") +
-               " mmv128=" + (g.f32x_mmv_ready[1] ? "1" : "0") + "\n");
+               " mmv128=" + (g.f32x_mmv_ready[1] ? "1" : "0") +
+               " q4k_gemm=" + (g.f32x_gemm_q4k_ready ? "1" : "0") +
+               " q4k_mmv64=" + (g.f32x_mmv_q4k_ready[0] ? "1" : "0") +
+               " q4k_mmv128=" + (g.f32x_mmv_q4k_ready[1] ? "1" : "0") + "\n");
         #ifdef XLLAMA_D3D12_HAS_FA
     if (g.flash_attn) {
         D3D12_COMPUTE_PIPELINE_STATE_DESC pd = {};
@@ -1468,11 +1513,10 @@ bool init_gpu(Gpu& g) {
             }
             return true;
         };
-        const bool sr = make_kv_pso(kGgmlD3d12SetRowsF32F16Dxil,
-                                    kGgmlD3d12SetRowsF32F16DxilSize, "set_rows", g.pso_set_rows);
-        const bool cp =
-            make_kv_pso(kGgmlD3d12CopyStridedF32Dxil, kGgmlD3d12CopyStridedF32DxilSize,
-                        "copy_strided", g.pso_copy_strided);
+        const bool sr = make_kv_pso(kGgmlD3d12SetRowsF32F16Dxil, kGgmlD3d12SetRowsF32F16DxilSize,
+                                    "set_rows", g.pso_set_rows);
+        const bool cp = make_kv_pso(kGgmlD3d12CopyStridedF32Dxil, kGgmlD3d12CopyStridedF32DxilSize,
+                                    "copy_strided", g.pso_copy_strided);
         const bool cc = make_kv_pso(kGgmlD3d12ConcatF32Dxil, kGgmlD3d12ConcatF32DxilSize, "concat",
                                     g.pso_concat);
         g.kv_ops_ready = sr && cp && cc;
@@ -1494,20 +1538,19 @@ bool init_gpu(Gpu& g) {
             pd.CS.BytecodeLength = size;
             const HRESULT shr = g.device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&out));
             if (FAILED(shr)) {
-                log_output(std::string("[xllama] d3d12: shortconv PSO ") + name +
-                           " unavailable: " +
+                log_output(std::string("[xllama] d3d12: shortconv PSO ") + name + " unavailable: " +
                            d3d12c::hr_message("CreateComputePipelineState", shr) + "\n");
                 out.Reset();
                 return false;
             }
             return true;
         };
-        const bool fc = make_sc_pso(kGgmlD3d12ShortconvFusedF32Dxil,
-                                    kGgmlD3d12ShortconvFusedF32DxilSize, "fused",
-                                    g.pso_shortconv_fused);
-        const bool st = make_sc_pso(kGgmlD3d12ShortconvStateF32Dxil,
-                                    kGgmlD3d12ShortconvStateF32DxilSize, "state",
-                                    g.pso_shortconv_state);
+        const bool fc =
+            make_sc_pso(kGgmlD3d12ShortconvFusedF32Dxil, kGgmlD3d12ShortconvFusedF32DxilSize,
+                        "fused", g.pso_shortconv_fused);
+        const bool st =
+            make_sc_pso(kGgmlD3d12ShortconvStateF32Dxil, kGgmlD3d12ShortconvStateF32DxilSize,
+                        "state", g.pso_shortconv_state);
         g.shortconv_fused_ready = fc && st;
     } else if (g.shortconv_fused) {
         log_output("[xllama] d3d12: shortconv fuse needs d3d12-kv-ops.txt=1 and "
@@ -1519,9 +1562,8 @@ bool init_gpu(Gpu& g) {
         log_output("[xllama] d3d12: shortconv blobs absent; knob ignored\n");
     g.shortconv_fused = false;
         #endif
-    log_output(std::string("[xllama] d3d12: shortconv_fused=") +
-               (g.shortconv_fused ? "1" : "0") + " ready=" +
-               (g.shortconv_fused_ready ? "1" : "0") + "\n");
+    log_output(std::string("[xllama] d3d12: shortconv_fused=") + (g.shortconv_fused ? "1" : "0") +
+               " ready=" + (g.shortconv_fused_ready ? "1" : "0") + "\n");
     {
         D3D12_COMPUTE_PIPELINE_STATE_DESC pd = {};
         pd.pRootSignature = g.root.Get();
@@ -2132,13 +2174,13 @@ D3d12DispatchKind dispatch_kind(const ggml_tensor* node, bool cols2 = false, boo
     k.type = ggml_type_name(w->type);
     k.cols = d3d12_cols_class(dispatch_columns(node));
     if (fx_gemm) {
-        k.op = "gemm_q40_f32x";
+        k.op = w->type == GGML_TYPE_Q4_K ? "gemm_q4k_f32x" : "gemm_q40_f32x";
         k.threads = kD3d12GemmThreads;
     } else if (gemm) {
         k.op = "gemm_q4k";
         k.threads = kD3d12GemmThreads;
     } else if (fx) {
-        k.op = "mul_mat_f32x";
+        k.op = w->type == GGML_TYPE_Q4_K ? "mul_mat_q4k_f32x" : "mul_mat_f32x";
         k.threads = d3d12_mm_threads(w->ne[0]);
     } else if (node->op == GGML_OP_ADD) {
         k.op = is_elem_add(node) ? "add_elem" : "add";
@@ -2285,13 +2327,13 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                                    : 0u;
                     } else if (op.elem == 12 || op.elem == 13) {
                         // C8 fused shortconv: shape, bx/weight/state strides.
-                        c[0] = op.sc_d;     // n_embd
-                        c[1] = op.sc_e;     // n_tokens
-                        c[2] = op.sc_t;     // taps
-                        c[3] = op.sc_s;     // bx token stride (floats)
-                        c[4] = op.eps_bits; // bx channel stride (floats)
+                        c[0] = op.sc_d;           // n_embd
+                        c[1] = op.sc_e;           // n_tokens
+                        c[2] = op.sc_t;           // taps
+                        c[3] = op.sc_s;           // bx token stride (floats)
+                        c[4] = op.eps_bits;       // bx channel stride (floats)
                         c[5] = op.fa_mask_stride; // weight channel stride
-                        c[6] = op.fa_dk;    // state channel stride (floats)
+                        c[6] = op.fa_dk;          // state channel stride (floats)
                     } else if (op.elem >= 9) {
                         // C8 KV/state kernels: total, shape, two strides.
                         c[0] = op.total;
@@ -2338,9 +2380,8 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         cl->SetPipelineState(g.pso_elem_add.Get());
                     cl->SetComputeRoot32BitConstants(0, 8, c, 0);
                     const D3D12_GPU_VIRTUAL_ADDRESS src0_va =
-                        op.fused_bx_va
-                            ? op.fused_bx_va
-                            : (op.staged ? xq_va + op.xq_off : tensor_va(node->src[0]));
+                        op.fused_bx_va ? op.fused_bx_va
+                                       : (op.staged ? xq_va + op.xq_off : tensor_va(node->src[0]));
                     cl->SetComputeRootShaderResourceView(1, src0_va);
                     if (op.elem == 3 || op.elem == 4 || op.elem == 5 || op.elem == 6 ||
                         op.elem >= 9) {
@@ -2519,15 +2560,19 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                                            : (cols2 ? static_cast<std::uint32_t>(node->ne[1])
                                                     : 0), // pad0 = ncols for cols2
                                       0};
+                const bool fx_q4k = fx && w->type == GGML_TYPE_Q4_K;
                 if (fx) {
-                    // F32X: x_stride is bytes. The MMV loops 256-element
-                    // chunks and indexes their eight 32-weight Q4_0 blocks;
-                    // the GEMM walks K directly and only reports the block
-                    // count in pad0.
+                    // F32X: x_stride is bytes. The q4_0 MMV loops 256-element
+                    // chunks and indexes their eight 32-weight blocks; the q4_K
+                    // shaders use c[6]=K/256 for both MMV and GEMM (their own
+                    // block layout), and its GEMM uses c[2]=ncols.
                     c[2] = fx_gemm ? static_cast<std::uint32_t>(node->ne[1])
                                    : static_cast<std::uint32_t>(w->ne[0] / kD3d12Chunk);
                     c[4] = op.xq_row;
-                    c[6] = fx_gemm ? static_cast<std::uint32_t>(w->ne[0] / 32) : 0;
+                    if (fx_q4k)
+                        c[6] = static_cast<std::uint32_t>(w->ne[0] / kD3d12Chunk);
+                    else
+                        c[6] = fx_gemm ? static_cast<std::uint32_t>(w->ne[0] / 32) : 0;
                 }
                 const int wide = d3d12_mm_threads(w->ne[0]) == kD3d12MmvThreadsLong ? 1 : 0;
                 const int pi = pso_for(w->type);
@@ -2535,10 +2580,14 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                     missing_pso = true;
                     return;
                 }
-                if (fx)
-                    cl->SetPipelineState(fx_gemm ? g.pso_gemm_q40_f32x.Get()
-                                                 : g.pso_mmv_q40_f32x[wide].Get());
-                else if (gemm)
+                if (fx) {
+                    if (fx_q4k)
+                        cl->SetPipelineState(fx_gemm ? g.pso_gemm_q4k_f32x.Get()
+                                                     : g.pso_mmv_q4k_f32x[wide].Get());
+                    else
+                        cl->SetPipelineState(fx_gemm ? g.pso_gemm_q40_f32x.Get()
+                                                     : g.pso_mmv_q40_f32x[wide].Get());
+                } else if (gemm)
                     cl->SetPipelineState(g.pso_gemm_q4k.Get());
                 else
                     cl->SetPipelineState(cols2 ? g.pso_cols2[pi][wide].Get()
@@ -2721,8 +2770,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 bx->buffer->buft != &kHostBuft || !weight)
                 continue;
             if (node->src[0]->ne[0] != 2 || weight->ne[0] != 3 || node->ne[2] != 1 ||
-                ssm->ne[2] != 1 || ssm->ne[0] <= 0 || ssm->ne[0] % 256 != 0 ||
-                ssm->ne[1] <= 0)
+                ssm->ne[2] != 1 || ssm->ne[0] <= 0 || ssm->ne[0] % 256 != 0 || ssm->ne[1] <= 0)
                 continue;
             // Only slot 0 (default n_rs_seq=0) may be written; rollback slots
             // still need the real CPY and are left on the existing path.
@@ -2738,8 +2786,8 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             if (!fuse_logged) {
                 fuse_logged = true;
                 char msg[128];
-                std::snprintf(msg, sizeof(msg),
-                              "[xllama] d3d12: shortconv_fused layers=%zu\n", sc_fuse.size());
+                std::snprintf(msg, sizeof(msg), "[xllama] d3d12: shortconv_fused layers=%zu\n",
+                              sc_fuse.size());
                 log_output(msg);
             }
         }
@@ -2823,8 +2871,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             done.clear();
             continue;
         }
-        if (node->op == GGML_OP_SET_ROWS || node->op == GGML_OP_CPY ||
-            node->op == GGML_OP_CONCAT) {
+        if (node->op == GGML_OP_SET_ROWS || node->op == GGML_OP_CPY || node->op == GGML_OP_CONCAT) {
             // C8: KV writes and shortconv state snapshots/copies. The sources
             // are D3D12_Host views in production (offload_kqv=true); the index
             // vector of SET_ROWS may come from a CPU host buffer and is staged.
@@ -3564,9 +3611,8 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
             op->type == GGML_TYPE_F32 && ggml_is_contiguous(op) &&
             view_host(q, GGML_TYPE_F32, sizeof(float)) && q->ne[0] == 64 && q->ne[2] == 32 &&
             q->ne[3] == 1 && n_tokens >= 32 && n_kv > 0 && n_kv <= 2048 && k->ne[1] == n_kv &&
-            view_host(k, GGML_TYPE_F16, sizeof(std::uint16_t)) && k->ne[0] == 64 &&
-            k->ne[2] == 8 && k->ne[3] == 1 &&
-            view_host(v, GGML_TYPE_F16, 0) && v->ne[0] == 64 && v->ne[2] == 8 &&
+            view_host(k, GGML_TYPE_F16, sizeof(std::uint16_t)) && k->ne[0] == 64 && k->ne[2] == 8 &&
+            k->ne[3] == 1 && view_host(v, GGML_TYPE_F16, 0) && v->ne[0] == 64 && v->ne[2] == 8 &&
             v->ne[3] == 1 && v->ne[1] == n_kv &&
             view_host(mask, GGML_TYPE_F16, sizeof(std::uint16_t)) && mask->ne[0] == n_kv &&
             mask->nb[1] == n_kv * sizeof(std::uint16_t) && mask->ne[1] == n_tokens &&
@@ -3640,9 +3686,9 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
         const auto ours = [](const ggml_tensor* t) {
             return !t->buffer || t->buffer->buft == &kHostBuft;
         };
-        return ours(src) && ours(op) && src->nb[0] == sizeof(float) && src->nb[1] % sizeof(float) == 0 &&
-               op->ne[2] <= 1 && op->ne[3] <= 1 && src->ne[0] > 0 && src->ne[1] > 0 &&
-               ggml_nelements(src) == ggml_nelements(op) &&
+        return ours(src) && ours(op) && src->nb[0] == sizeof(float) &&
+               src->nb[1] % sizeof(float) == 0 && op->ne[2] <= 1 && op->ne[3] <= 1 &&
+               src->ne[0] > 0 && src->ne[1] > 0 && ggml_nelements(src) == ggml_nelements(op) &&
                src->ne[0] * src->ne[1] <=
                    static_cast<std::int64_t>(kD3d12MaxGroups) * kD3d12CopyThreads;
     }
@@ -3661,9 +3707,8 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
         return ours(a) && ours(b) && ours(op) && a->nb[0] == sizeof(float) &&
                a->nb[1] % sizeof(float) == 0 && b->nb[0] % sizeof(float) == 0 &&
                b->nb[1] % sizeof(float) == 0 && a->ne[0] > 0 && b->ne[0] > 0 &&
-               a->ne[1] == b->ne[1] && a->ne[1] == op->ne[1] && a->ne[2] <= 1 &&
-               b->ne[2] <= 1 && op->ne[2] <= 1 && op->ne[3] <= 1 &&
-               a->ne[0] + b->ne[0] == op->ne[0] &&
+               a->ne[1] == b->ne[1] && a->ne[1] == op->ne[1] && a->ne[2] <= 1 && b->ne[2] <= 1 &&
+               op->ne[2] <= 1 && op->ne[3] <= 1 && a->ne[0] + b->ne[0] == op->ne[0] &&
                op->ne[0] * op->ne[1] <=
                    static_cast<std::int64_t>(kD3d12MaxGroups) * kD3d12CopyThreads;
     }
