@@ -50,6 +50,7 @@ struct GpuState {
     bool scratch_copy_source = false;
     bool logged_first_forward = false;
     bool logged_first_forward_ops_done = false;
+    bool logged_dispatch_failure = false;
     bool broken = false;
 };
 
@@ -227,8 +228,19 @@ int gpu_forward(void* dev, const PithosForwardPlan* plan, const float* x, const 
             d.uav[1] = &s->kv;
             d.uav[2] = &s->cs;
         }
-        if (!pithos_gpu_dispatch(g, &d))
+        if (!pithos_gpu_dispatch(g, &d)) {
+            if (!s->logged_dispatch_failure) {
+                s->logged_dispatch_failure = true;
+                char msg[224];
+                std::snprintf(msg, sizeof(msg),
+                              "[xllama] pithos: dispatch failed i=%d kind=%u kernel=%u shader=%u "
+                              "w0=%u x_off=%u out_off=%u broken=%d\n",
+                              i, op.kind, op.kernel, d.shader, op.w0, op.x_off, op.out_off,
+                              g->broken ? 1 : 0);
+                log_output(msg);
+            }
             return 0;
+        }
         uav_barrier(g, &s->scratch);
     }
     if (!s->logged_first_forward_ops_done) {
