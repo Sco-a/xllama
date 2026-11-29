@@ -1053,6 +1053,7 @@ struct Gpu {
     ComPtr<ID3D12PipelineState> pso_gemm_f16_f32x, pso_mmv_f16_f32x[2];
     bool vision = false;
     bool vision_oplog = false;
+    bool vision_submit_each = false;
     bool f32x_gemm_q80_ready = false, f32x_mmv_q80_ready[2] = {false, false};
     bool f32x_gemm_f16_ready = false, f32x_mmv_f16_ready[2] = {false, false};
     bool f32x = false, f32x_gemm_ready = false;
@@ -1316,6 +1317,7 @@ bool init_gpu(Gpu& g) {
         #endif
     g.vision = d3d12_flag_enabled(read_local_text("d3d12-vision.txt"));
     g.vision_oplog = !read_local_text("d3d12-vision-oplog.txt").empty();
+    g.vision_submit_each = !read_local_text("d3d12-vision-submit-each.txt").empty();
     const bool need_t1 =
         g.elementwise || g.ssmconv || g.softmax || g.flash_attn || g.kv_ops || g.vision;
     g.root = make_root_sig(g.device.Get(), g.rope, need_t1, g.flash_attn, &err);
@@ -2396,6 +2398,16 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
     // does not say which dispatch hung. The last batch line is the suspect.
     if (g.vision && g.vision_oplog)
         log_output("[xllama] d3d12 vision batch " + vision_batch() + "\n");
+    // Bring-up switch: one fence per dispatch. The last one-op batch line in
+    // the log is the dispatch that hung, instead of a 21-op window.
+    if (g.vision && g.vision_submit_each && ops.size() > 1) {
+        for (const Op& o : ops) {
+            const std::vector<Op> one{o};
+            if (!submit_ops(g, one))
+                return false;
+        }
+        return true;
+    }
     const bool ts = g.ts && g.ts_rb;
     const bool dt = ts && g.dispatch_timing && ensure_dts(g, static_cast<UINT>(ops.size() + 1));
     // A UAV barrier before each timestamp waits for the dispatch to finish, so
