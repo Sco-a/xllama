@@ -55,28 +55,21 @@ TEST_CASE("KvStore::prune keeps the newest snapshots within both caps") {
     const auto dir = fresh_dir("xllama-kvstore-prune");
     const xllama::KvStore store{dir.string()};
 
-    // Distinct mtimes: the eviction order is least-recently-modified first.
-    // Set them explicitly instead of sleeping: the CI container's filesystem
-    // can expose coarse timestamps, which would turn the tie-break (key order)
-    // into the eviction order and make the test flaky.
-    const auto base = std::filesystem::file_time_type::clock::now() - std::chrono::hours(6);
-    int slot = 0;
+    // The sidecar LRU is the ordering source (mtime is only the fallback for a
+    // snapshot written by an older build). Set explicit last_used_us values:
+    // filesystem timestamps can be coarse or clamped in CI containers, which
+    // would silently turn the key tie-break into the eviction order.
+    int used = 100;
     for (const char* id : {"old", "mid", "new"}) {
         write_bytes(store.path_for(id), 1024);
-        std::error_code time_ec;
-        std::filesystem::last_write_time(store.path_for(id), base + std::chrono::hours(slot++));
-        CHECK_FALSE(time_ec);
+        xllama::KvStore::Manifest m;
+        m.key = id;
+        m.state_bytes = 1024;
+        m.n_tokens = 8;
+        m.last_used_us = static_cast<uint64_t>(used);
+        used += 100;
+        REQUIRE(store.write_manifest(id, m, nullptr));
     }
-    // Read the stamps back: a filesystem that clamps timestamps would make the
-    // eviction order fall back to the key tie-break and this test would fail
-    // later with a confusing survivor.
-    std::error_code read_ec;
-    const auto t_old = std::filesystem::last_write_time(store.path_for("old"), read_ec);
-    const auto t_mid = std::filesystem::last_write_time(store.path_for("mid"), read_ec);
-    const auto t_new = std::filesystem::last_write_time(store.path_for("new"), read_ec);
-    CHECK_FALSE(read_ec);
-    CHECK(t_old < t_mid);
-    CHECK(t_mid < t_new);
     // An interrupted save leaves a .tmp behind; pruning must clear it.
     write_bytes(dir / "leftover.kv.tmp", 4096);
 
