@@ -102,7 +102,7 @@ function Compile-Mmv {
         -Symbol $symbol -Defines @("/D", "NUM_THREADS=$Threads")
 }
 
-foreach ($type in @("q4_0", "q4_k", "q6_k", "q5_k", "iq4_xs", "iq3_xxs")) {
+foreach ($type in @("q4_0", "q4_k", "q6_k", "q5_k", "iq4_xs", "iq3_xxs", "q8_0", "f16")) {
     Compile-Mmv -Type $type -Threads 64
     Compile-Mmv -Type $type -Threads 128
 }
@@ -157,6 +157,28 @@ foreach ($threads in @(64, 128)) {
         -Symbol "kGgmlD3d12MmvQ4_0F32xT${threads}Dxil" `
         -Defines @("/D", "NUM_THREADS=$threads")
 }
+Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q8_0.hlsl") `
+    -Out (Join-Path $Generated "ggml_d3d12_gemm_q8_0_dxil.h") `
+    -Source "shaders/ggml_d3d12_gemm_q8_0.hlsl" -Symbol "kGgmlD3d12GemmQ80Dxil"
+Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_f16.hlsl") `
+    -Out (Join-Path $Generated "ggml_d3d12_gemm_f16_dxil.h") `
+    -Source "shaders/ggml_d3d12_gemm_f16.hlsl" -Symbol "kGgmlD3d12GemmF16Dxil"
+Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_layernorm_f32.hlsl") `
+    -Out (Join-Path $Generated "ggml_d3d12_layernorm_f32_dxil.h") `
+    -Source "shaders/ggml_d3d12_layernorm_f32.hlsl" -Symbol "kGgmlD3d12LayerNormF32Dxil"
+Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gelu_f32.hlsl") `
+    -Out (Join-Path $Generated "ggml_d3d12_gelu_f32_dxil.h") `
+    -Source "shaders/ggml_d3d12_gelu_f32.hlsl" -Symbol "kGgmlD3d12GeluF32Dxil"
+Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gelu_f32.hlsl") `
+    -Out (Join-Path $Generated "ggml_d3d12_gelu_quick_f32_dxil.h") `
+    -Source "shaders/ggml_d3d12_gelu_f32.hlsl -D GELU_QUICK=1" `
+    -Symbol "kGgmlD3d12GeluQuickF32Dxil" -Defines @("/D", "GELU_QUICK=1")
+Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_mul_broadcast_f32.hlsl") `
+    -Out (Join-Path $Generated "ggml_d3d12_mul_broadcast_f32_dxil.h") `
+    -Source "shaders/ggml_d3d12_mul_broadcast_f32.hlsl" -Symbol "kGgmlD3d12MulBcastF32Dxil"
+Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_copy_strided3d_f32.hlsl") `
+    -Out (Join-Path $Generated "ggml_d3d12_copy_strided3d_f32_dxil.h") `
+    -Source "shaders/ggml_d3d12_copy_strided3d_f32.hlsl" -Symbol "kGgmlD3d12CopyStrided3dF32Dxil"
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_swiglu_f32.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_swiglu_f32_dxil.h") `
     -Source "shaders/ggml_d3d12_swiglu_f32.hlsl" -Symbol "kGgmlD3d12SwigluF32Dxil"

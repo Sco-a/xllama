@@ -1,6 +1,6 @@
 // Tiled F16 x F32 GEMM for prefill: reuse each weight block across 64
 // activation columns. W is a plain ggml_fp16_t array (no blocks, no padding);
-// f16tof32 is exact, so the math stays F32 end to end - no half/min16float
+// f16tof32 is exact, so the math stays F32 end to end - no 16-bit arithmetic
 // anywhere. The activation is read directly as F32 from X (u1, host-visible),
 // so c[4]=x_stride is BYTES (k_dim*4): no CPU quantization/fence.
 // One group covers 64 rows x 64 columns; 256 threads, tx = tid%16,
@@ -67,14 +67,13 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
         const bool kin = (k0 + klocal) < k_dim; // K=4304: qi=2,3 in the last tile
 
         if (kin) {
-            // --- W tile: 8 f16 weights, 16 B contiguous ----------------------
+            // --- W tile: 8 f16 weights = 16 B = one Load4 --------------------
             const uint row = min(row0 + row_l, n - 1u);
             const uint bb = row * w_row_bytes + (k0 + klocal) * 2u;
-            const uint4 wv0 = W.Load4(bb);
-            const uint4 wv1 = W.Load4(bb + 16u);
-            const uint words[8] = {wv0.x, wv0.y, wv0.z, wv0.w, wv1.x, wv1.y, wv1.z, wv1.w};
+            const uint4 wv = W.Load4(bb);
+            const uint words[4] = {wv.x, wv.y, wv.z, wv.w};
             [unroll]
-            for (uint j = 0u; j < 8u; ++j) {
+            for (uint j = 0u; j < 4u; ++j) {
                 sW[row_l][klocal + 2u * j] = f16tof32(words[j] & 0xffffu);
                 sW[row_l][klocal + 2u * j + 1u] = f16tof32(words[j] >> 16u);
             }

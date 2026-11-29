@@ -948,6 +948,20 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
             #include "ggml_d3d12_shortconv_fused_f32_dxil.h"
             #include "ggml_d3d12_shortconv_state_f32_dxil.h"
         #endif
+        #if __has_include("ggml_d3d12_mmv_q8_0_t64_dxil.h") &&                      \
+                          __has_include("ggml_d3d12_mmv_q8_0_t128_dxil.h") &&          \
+                          __has_include("ggml_d3d12_gemm_q8_0_dxil.h") &&              \
+                          __has_include("ggml_d3d12_mmv_f16_t64_dxil.h") &&             \
+                          __has_include("ggml_d3d12_mmv_f16_t128_dxil.h") &&            \
+                          __has_include("ggml_d3d12_gemm_f16_dxil.h")
+            #define XLLAMA_D3D12_HAS_VISION_MM 1
+            #include "ggml_d3d12_mmv_q8_0_t64_dxil.h"
+            #include "ggml_d3d12_mmv_q8_0_t128_dxil.h"
+            #include "ggml_d3d12_gemm_q8_0_dxil.h"
+            #include "ggml_d3d12_mmv_f16_t64_dxil.h"
+            #include "ggml_d3d12_mmv_f16_t128_dxil.h"
+            #include "ggml_d3d12_gemm_f16_dxil.h"
+        #endif
         #if __has_include("ggml_d3d12_gemm_q4_0_f32x_dxil.h") &&                    \
                           __has_include(                                            \
                               "ggml_d3d12_mmv_q4_0_f32x_t64_dxil.h") &&             \
@@ -1022,6 +1036,11 @@ struct Gpu {
     // Q4_0 F32X: X is read as raw F32 from u1; no CPU q8 quantization.
     ComPtr<ID3D12PipelineState> pso_gemm_q40_f32x, pso_mmv_q40_f32x[2];
     ComPtr<ID3D12PipelineState> pso_gemm_q4k_f32x, pso_mmv_q4k_f32x[2];
+    ComPtr<ID3D12PipelineState> pso_gemm_q80_f32x, pso_mmv_q80_f32x[2];
+    ComPtr<ID3D12PipelineState> pso_gemm_f16_f32x, pso_mmv_f16_f32x[2];
+    bool vision = false;
+    bool f32x_gemm_q80_ready = false, f32x_mmv_q80_ready[2] = {false, false};
+    bool f32x_gemm_f16_ready = false, f32x_mmv_f16_ready[2] = {false, false};
     bool f32x = false, f32x_gemm_ready = false;
     bool f32x_mmv_ready[2] = {false, false};
     bool f32x_gemm_q4k_ready = false;
@@ -1109,6 +1128,18 @@ bool f32x_available(const Gpu& g, const ggml_tensor* node) {
     if (!g.f32x || node->op != GGML_OP_MUL_MAT || !node->src[0])
         return false;
     const ggml_type wt = node->src[0]->type;
+    if (wt == GGML_TYPE_Q8_0 || wt == GGML_TYPE_F16) {
+        if (!g.vision)
+            return false;
+        const std::uint32_t kv = static_cast<std::uint32_t>(node->src[0]->ne[0]);
+        if (wt == GGML_TYPE_Q8_0 ? (kv % 32 != 0) : (kv % 16 != 0))
+            return false;
+        if (node->ne[1] >= kD3d12GemmTile)
+            return wt == GGML_TYPE_Q8_0 ? g.f32x_gemm_q80_ready : g.f32x_gemm_f16_ready;
+        const int wide_v = d3d12_mm_threads(kv) == kD3d12MmvThreadsLong ? 1 : 0;
+        return wt == GGML_TYPE_Q8_0 ? g.f32x_mmv_q80_ready[wide_v]
+                                    : g.f32x_mmv_f16_ready[wide_v];
+    }
     if (wt != GGML_TYPE_Q4_0 && wt != GGML_TYPE_Q4_K)
         return false;
     const std::uint32_t k = static_cast<std::uint32_t>(node->src[0]->ne[0]);
@@ -1411,6 +1442,7 @@ bool init_gpu(Gpu& g) {
     }
     log_output(std::string("[xllama] d3d12: gemm=") + (g.gemm ? "1" : "0") +
                " gemm_ready=" + (g.gemm_ready ? "1" : "0") + "\n");
+    g.vision = d3d12_flag_enabled(read_local_text("d3d12-vision.txt"));
     g.f32x = d3d12_flag_enabled(read_local_text("d3d12-f32x.txt"));
         #ifdef XLLAMA_D3D12_HAS_F32X
     if (g.f32x) {
@@ -1462,13 +1494,65 @@ bool init_gpu(Gpu& g) {
         g.f32x_gemm_q4k_ready = make_qk(0, g.pso_gemm_q4k_f32x);
         g.f32x_mmv_q4k_ready[0] = make_qk(1, g.pso_mmv_q4k_f32x[0]);
         g.f32x_mmv_q4k_ready[1] = make_qk(2, g.pso_mmv_q4k_f32x[1]);
+        #ifdef XLLAMA_D3D12_HAS_VISION_MM
+        if (g.vision) {
+            struct VisionSet {
+                const void* blob[3];
+                std::size_t size[3];
+                const char* name[3];
+                ComPtr<ID3D12PipelineState>* gemm;
+                ComPtr<ID3D12PipelineState>* mmv;
+                bool* gemm_ready;
+                bool* mmv_ready;
+            };
+            const VisionSet sets[2] = {
+                {{kGgmlD3d12GemmQ80Dxil, kGgmlD3d12MmvQ80T64Dxil, kGgmlD3d12MmvQ80T128Dxil},
+                 {kGgmlD3d12GemmQ80DxilSize, kGgmlD3d12MmvQ80T64DxilSize,
+                  kGgmlD3d12MmvQ80T128DxilSize},
+                 {"gemm_q8_0", "mmv_q8_0_t64", "mmv_q8_0_t128"},
+                 &g.pso_gemm_q80_f32x,
+                 g.pso_mmv_q80_f32x,
+                 &g.f32x_gemm_q80_ready,
+                 g.f32x_mmv_q80_ready},
+                {{kGgmlD3d12GemmF16Dxil, kGgmlD3d12MmvF16T64Dxil, kGgmlD3d12MmvF16T128Dxil},
+                 {kGgmlD3d12GemmF16DxilSize, kGgmlD3d12MmvF16T64DxilSize,
+                  kGgmlD3d12MmvF16T128DxilSize},
+                 {"gemm_f16", "mmv_f16_t64", "mmv_f16_t128"},
+                 &g.pso_gemm_f16_f32x,
+                 g.pso_mmv_f16_f32x,
+                 &g.f32x_gemm_f16_ready,
+                 g.f32x_mmv_f16_ready}};
+            for (const VisionSet& set : sets) {
+                const auto make = [&](int i, ComPtr<ID3D12PipelineState>& out) {
+                    D3D12_COMPUTE_PIPELINE_STATE_DESC pd = {};
+                    pd.pRootSignature = g.root.Get();
+                    pd.CS.pShaderBytecode = set.blob[i];
+                    pd.CS.BytecodeLength = set.size[i];
+                    const HRESULT xhr =
+                        g.device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&out));
+                    if (FAILED(xhr)) {
+                        log_output(std::string("[xllama] d3d12: vision PSO ") + set.name[i] +
+                                   " unavailable: " +
+                                   d3d12c::hr_message("CreateComputePipelineState", xhr) + "\n");
+                        out.Reset();
+                        return false;
+                    }
+                    return true;
+                };
+                *set.gemm_ready = make(0, *set.gemm);
+                set.mmv_ready[0] = make(1, set.mmv[0]);
+                set.mmv_ready[1] = make(2, set.mmv[1]);
+            }
+        }
+        #endif
     }
         #else
     if (g.f32x)
         log_output("[xllama] d3d12: F32X blobs absent; knob ignored\n");
     g.f32x = false;
         #endif
-    log_output(std::string("[xllama] d3d12: f32x=") + (g.f32x ? "1" : "0") + " gemm=" +
+    log_output(std::string("[xllama] d3d12: vision=") + (g.vision ? "1" : "0") + " f32x=" +
+               (g.f32x ? "1" : "0") + " gemm=" +
                (g.f32x_gemm_ready ? "1" : "0") + " mmv64=" + (g.f32x_mmv_ready[0] ? "1" : "0") +
                " mmv128=" + (g.f32x_mmv_ready[1] ? "1" : "0") +
                " q4k_gemm=" + (g.f32x_gemm_q4k_ready ? "1" : "0") +
@@ -2569,14 +2653,18 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                     c[2] = fx_gemm ? static_cast<std::uint32_t>(node->ne[1])
                                    : static_cast<std::uint32_t>(w->ne[0] / kD3d12Chunk);
                     c[4] = op.xq_row;
+                    const bool fx_vision =
+                        w->type == GGML_TYPE_Q8_0 || w->type == GGML_TYPE_F16;
                     if (fx_q4k)
                         c[6] = static_cast<std::uint32_t>(w->ne[0] / kD3d12Chunk);
+                    else if (fx_vision)
+                        c[6] = 0; // reserved; the q8_0/f16 shaders derive it
                     else
                         c[6] = fx_gemm ? static_cast<std::uint32_t>(w->ne[0] / 32) : 0;
                 }
                 const int wide = d3d12_mm_threads(w->ne[0]) == kD3d12MmvThreadsLong ? 1 : 0;
-                const int pi = pso_for(w->type);
-                if (pi < 0 || !g.pso[pi][wide]) {
+                const int pi = fx ? -1 : pso_for(w->type);
+                if (!fx && (pi < 0 || !g.pso[pi][wide])) {
                     missing_pso = true;
                     return;
                 }
@@ -2584,6 +2672,12 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                     if (fx_q4k)
                         cl->SetPipelineState(fx_gemm ? g.pso_gemm_q4k_f32x.Get()
                                                      : g.pso_mmv_q4k_f32x[wide].Get());
+                    else if (w->type == GGML_TYPE_Q8_0)
+                        cl->SetPipelineState(fx_gemm ? g.pso_gemm_q80_f32x.Get()
+                                                     : g.pso_mmv_q80_f32x[wide].Get());
+                    else if (w->type == GGML_TYPE_F16)
+                        cl->SetPipelineState(fx_gemm ? g.pso_gemm_f16_f32x.Get()
+                                                     : g.pso_mmv_f16_f32x[wide].Get());
                     else
                         cl->SetPipelineState(fx_gemm ? g.pso_gemm_q40_f32x.Get()
                                                      : g.pso_mmv_q40_f32x[wide].Get());
@@ -3447,6 +3541,19 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
         d.src0_contiguous = ggml_is_contiguous(w);
         d.src1_contiguous = ggml_is_contiguous(x);
         d.src0_in_weight_buffer = w->buffer && w->buffer->buft == &kWeightsBuft;
+        if (w->type == GGML_TYPE_Q8_0 || w->type == GGML_TYPE_F16) {
+            // Vision mmproj weights live in the Host buffer type (clip.cpp
+            // allocates with the backend default), and K is 1152/4304, so the
+            // q4_K gate does not apply. The F32X kernels read X raw and the
+            // weights through a root SRV, so the only requirements are the
+            // shapes, the F32 activation and the PSOs.
+            const bool shape_ok =
+                x->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F32 &&
+                ggml_is_contiguous(w) && ggml_is_contiguous(x) && w->ne[2] == 1 &&
+                w->ne[3] == 1 && x->ne[2] == 1 && x->ne[3] == 1 &&
+                w->ne[0] == x->ne[0] && w->ne[0] % (w->type == GGML_TYPE_Q8_0 ? 32 : 16) == 0;
+            return gpu().vision && shape_ok && f32x_available(gpu(), op);
+        }
         const bool ok = d3d12_mm_supported(d, gpu().optional_mmv);
         // A refused matmul whose weight already sits in D3D12_Weights means a
         // placement the backend then cannot run — log the first few (D2b #309).

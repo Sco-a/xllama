@@ -1,6 +1,6 @@
 // ggml backend d3d12: F16 x F32 matmul (decode and per-column prefill).
 // W is a plain ggml_fp16_t array (no blocks, no padding); f16tof32 is exact, so
-// the math stays F32 end to end - no half/min16float anywhere. X is raw F32
+// the math stays F32 end to end - no 16-bit arithmetic anywhere. X is raw F32
 // from u1 (host-visible), so c[4]=x_stride is BYTES (K*4): the vision path
 // never quantizes the activation on the CPU (f32x contract).
 // Thread itid owns 16 contiguous activations of the 256-element chunk, i.e.
