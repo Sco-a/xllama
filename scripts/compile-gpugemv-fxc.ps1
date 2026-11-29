@@ -125,6 +125,15 @@ Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_silu_f32.hlsl") `
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_add_f32.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_add_f32_dxil.h") `
     -Source "shaders/ggml_d3d12_add_f32.hlsl" -Symbol "kGgmlD3d12AddF32Dxil"
+Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_mul_f32.hlsl") `
+    -Out (Join-Path $Generated "ggml_d3d12_mul_f32_dxil.h") `
+    -Source "shaders/ggml_d3d12_mul_f32.hlsl" -Symbol "kGgmlD3d12MulF32Dxil"
+Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_ssm_conv_f32.hlsl") `
+    -Out (Join-Path $Generated "ggml_d3d12_ssm_conv_f32_dxil.h") `
+    -Source "shaders/ggml_d3d12_ssm_conv_f32.hlsl" -Symbol "kGgmlD3d12SsmConvF32Dxil"
+Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q4_k.hlsl") `
+    -Out (Join-Path $Generated "ggml_d3d12_gemm_q4_k_dxil.h") `
+    -Source "shaders/ggml_d3d12_gemm_q4_k.hlsl" -Symbol "kGgmlD3d12GemmQ4KDxil"
 
 if ($Cols2) {
     function Compile-MmvCols2 {

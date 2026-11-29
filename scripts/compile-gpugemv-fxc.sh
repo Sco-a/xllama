@@ -93,6 +93,15 @@ compile_one "$ROOT/shaders/ggml_d3d12_silu_f32.hlsl" \
 compile_one "$ROOT/shaders/ggml_d3d12_add_f32.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_add_f32_dxil.h" \
 	"shaders/ggml_d3d12_add_f32.hlsl" "kGgmlD3d12AddF32Dxil"
+compile_one "$ROOT/shaders/ggml_d3d12_mul_f32.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_mul_f32_dxil.h" \
+	"shaders/ggml_d3d12_mul_f32.hlsl" "kGgmlD3d12MulF32Dxil"
+compile_one "$ROOT/shaders/ggml_d3d12_ssm_conv_f32.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_ssm_conv_f32_dxil.h" \
+	"shaders/ggml_d3d12_ssm_conv_f32.hlsl" "kGgmlD3d12SsmConvF32Dxil"
+compile_one "$ROOT/shaders/ggml_d3d12_gemm_q4_k.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_gemm_q4_k_dxil.h" \
+	"shaders/ggml_d3d12_gemm_q4_k.hlsl" "kGgmlD3d12GemmQ4KDxil"
 
 # Opt-in 2-column kernels. They reuse the weight loads across two activation
 # columns, but require the backend to dispatch groups_y = ceil(ncols/2) and to
