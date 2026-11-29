@@ -76,6 +76,21 @@ class Reader {
         reject(key);
     }
 
+    // 0 is the documented "auto" value for the context/batch knobs: the writer
+    // always emits the keys (0 included, keep them stable in the file), so the
+    // parser must accept 0 instead of rejecting it as an unlisted choice.
+    void choice_auto(const char* key, int& out, const int* choices, std::size_t count) {
+        const json* v = find(key);
+        if (!v)
+            return;
+        const std::optional<long long> n = whole(*v);
+        if (n && *n == 0) {
+            out = 0;
+            return;
+        }
+        choice(key, out, choices, count);
+    }
+
     template <typename T> void maybe(const char* key, std::optional<T>& out, T lo, T hi) {
         T value{};
         const std::size_t before = rejected_.size();
@@ -181,10 +196,11 @@ AppSettingsLoad parse_app_settings(std::string_view text) {
     // fallback for files without the object.
     const auto read_context = [&](const json& obj, const char* prefix) {
         Reader r(obj, prefix, out.rejected);
-        r.choice("n_ctx", s.n_ctx, lim::kCtxChoices, sizeof(lim::kCtxChoices) / sizeof(int));
-        r.choice("n_batch", s.n_batch, lim::kBatchChoices, sizeof(lim::kBatchChoices) / sizeof(int));
-        r.choice("n_ubatch", s.n_ubatch, lim::kBatchChoices,
-                 sizeof(lim::kBatchChoices) / sizeof(int));
+        r.choice_auto("n_ctx", s.n_ctx, lim::kCtxChoices, sizeof(lim::kCtxChoices) / sizeof(int));
+        r.choice_auto("n_batch", s.n_batch, lim::kBatchChoices,
+                      sizeof(lim::kBatchChoices) / sizeof(int));
+        r.choice_auto("n_ubatch", s.n_ubatch, lim::kBatchChoices,
+                      sizeof(lim::kBatchChoices) / sizeof(int));
     };
     if (const json* context = top.object("context"))
         read_context(*context, "context.");

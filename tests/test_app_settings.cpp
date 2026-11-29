@@ -82,7 +82,8 @@ TEST_CASE("app settings: the writer stores only the user's sampling values") {
     AppSettings s;
     s.sampling.top_k = 64;
     const std::string text = format_app_settings(s);
-    CHECK(text.find("\"schema\": 2") != std::string::npos);
+    CHECK(text.find("\"schema\": " + std::to_string(xllama::kAppSettingsSchema)) !=
+          std::string::npos);
     CHECK(text.find("\"top_k\": 64") != std::string::npos);
     CHECK(text.find("temperature") == std::string::npos);
     CHECK(text.find("repetition_penalty") == std::string::npos);

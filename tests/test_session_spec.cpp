@@ -96,8 +96,15 @@ TEST_CASE("same_load: an adapter, context or GPU split is a different model in R
     auto other = base;
     CHECK(same_load(base, other));
     other.n_threads = 6; // a tuning knob, not the load
-    other.n_batch = 256;
     CHECK(same_load(base, other));
+    // C4: the batch sizes allocate the KV/compute buffers, so they are part of
+    // the load identity; reusing the resident session would ignore them.
+    auto batch = base;
+    batch.n_batch = 256;
+    CHECK_FALSE(same_load(base, batch));
+    auto ubatch = base;
+    ubatch.n_ubatch = 128;
+    CHECK_FALSE(same_load(base, ubatch));
     CHECK(base.prefix_snapshots);
     auto no_snap = base;
     no_snap.prefix_snapshots = false;

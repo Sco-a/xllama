@@ -56,9 +56,17 @@ TEST_CASE("KvStore::prune keeps the newest snapshots within both caps") {
     const xllama::KvStore store{dir.string()};
 
     // Distinct mtimes: the eviction order is least-recently-modified first.
+    // Set them explicitly instead of sleeping: the CI container's filesystem
+    // can expose coarse timestamps, which would turn the tie-break (key order)
+    // into the eviction order and make the test flaky.
+    int slot = 0;
     for (const char* id : {"old", "mid", "new"}) {
         write_bytes(store.path_for(id), 1024);
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        std::error_code time_ec;
+        std::filesystem::last_write_time(store.path_for(id),
+                                         std::filesystem::file_time_type::clock::now() +
+                                             std::chrono::hours(1 + slot++));
+        CHECK_FALSE(time_ec);
     }
     // An interrupted save leaves a .tmp behind; pruning must clear it.
     write_bytes(dir / "leftover.kv.tmp", 4096);
