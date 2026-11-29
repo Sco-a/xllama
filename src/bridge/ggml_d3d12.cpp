@@ -2456,9 +2456,14 @@ ggml_backend_buffer_type_t dev_buffer_type(ggml_backend_dev_t) {
 }
 
 bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
+    // The scheduler asks supports_op before it assigns output buffers, and an
+    // activation may still be unallocated. Accept null buffers here; a tensor
+    // already living in a device-only buffer is refused because the elementwise
+    // path expects host-visible data (it stages CPU-host tensors itself).
     const auto f32_host = [](const ggml_tensor* t) {
-        return t && t->type == GGML_TYPE_F32 && ggml_is_contiguous(t) && t->buffer &&
-               (t->buffer->buft == &kHostBuft || ggml_backend_buffer_is_host(t->buffer));
+        return t && t->type == GGML_TYPE_F32 && ggml_is_contiguous(t) &&
+               (!t->buffer || t->buffer->buft == &kHostBuft ||
+                ggml_backend_buffer_is_host(t->buffer));
     };
     switch (op->op) {
     case GGML_OP_NONE:
@@ -2561,16 +2566,15 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
         return op->type == GGML_TYPE_F32 && ggml_are_same_shape(a, op) && ggml_is_contiguous(op) &&
                a->nb[0] == sizeof(float) && op->nb[0] == sizeof(float) && a->ne[0] > 0 &&
                a->ne[0] <= std::numeric_limits<std::uint32_t>::max() && a->ne[1] > 0 &&
-               a->ne[1] <= kD3d12MaxGroups && a->ne[2] == 1 && a->ne[3] == 1 && op->buffer &&
-               is_ours(op->buffer->buft) && eps >= 0.0f;
+               a->ne[1] <= kD3d12MaxGroups && a->ne[2] == 1 && a->ne[3] == 1 &&
+               eps >= 0.0f;
     }
     case GGML_OP_UNARY: {
         if (!gpu().silu_ready || ggml_get_unary_op(op) != GGML_UNARY_OP_SILU ||
             !f32_host(op->src[0]))
             return false;
         return op->type == GGML_TYPE_F32 && ggml_are_same_shape(op->src[0], op) &&
-               ggml_is_contiguous(op) && op->nb[0] == sizeof(float) && elem_total_ok(op) &&
-               op->buffer && is_ours(op->buffer->buft);
+               ggml_is_contiguous(op) && op->nb[0] == sizeof(float) && elem_total_ok(op);
     }
     case GGML_OP_ADD: {
         const ggml_tensor* a = op->src[0];
@@ -2578,8 +2582,7 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
         if (is_elem_add(op)) {
             if (!gpu().elem_add_ready || !f32_host(a) || !f32_host(b) ||
                 op->type != GGML_TYPE_F32 || !ggml_is_contiguous(op) ||
-                op->nb[0] != sizeof(float) || !elem_total_ok(op) || !op->buffer ||
-                !is_ours(op->buffer->buft))
+                op->nb[0] != sizeof(float) || !elem_total_ok(op))
                 return false;
             return true;
         }
