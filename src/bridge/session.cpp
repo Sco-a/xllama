@@ -2273,7 +2273,21 @@ std::optional<LlamaLoadPlan> plan_llama_load(const SessionParams& sp, std::strin
         return std::nullopt;
     }
     plan.mparams = llama_model_default_params();
-    plan.gpu_layers = apply_gguf_gpu_layers(sp.n_gpu_layers, plan.mparams, plan.path);
+    // The console rejects a second D3D12 device while the base llama model owns
+    // one (Pithos init fails with DXGI_ERROR_DEVICE_RESET). When the Pithos
+    // forward is going to load, the base session is only the tokenizer/sampler,
+    // so keep its weights on the CPU and let Pithos own the GPU.
+    int base_layers = sp.n_gpu_layers;
+    {
+        const detail::PithosFlag flag = detail::pithos_flag();
+        std::string preason;
+        if ((flag.requested || sp.pithos_backend) &&
+            detail::pithos_model_supported(plan.path, &preason)) {
+            base_layers = 0;
+            log_output("[xllama] Session: Pithos forward enabled; base model on CPU\n");
+        }
+    }
+    plan.gpu_layers = apply_gguf_gpu_layers(base_layers, plan.mparams, plan.path);
     plan.n_threads = sp.n_threads > 0 ? sp.n_threads : detect_threads_llama();
     // #570: the model's trained context bounds n_ctx; memory is the
     // admission's decision (admit_memory, below in create_llama).
