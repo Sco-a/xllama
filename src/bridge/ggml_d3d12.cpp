@@ -1896,9 +1896,7 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                     }
                     cl->SetComputeRootUnorderedAccessView(2, tensor_va(node));
                     if (op.elem == 1)
-                        cl->Dispatch(static_cast<UINT>((node->ne[0] + kD3d12RmsNormThreads - 1) /
-                                                       kD3d12RmsNormThreads),
-                                     op.rows, 1);
+                        cl->Dispatch(1, op.rows, 1); // one group per row, any n
                     else
                         cl->Dispatch(static_cast<UINT>((op.total + kD3d12ElemThreads - 1) /
                                                        kD3d12ElemThreads),
@@ -2553,8 +2551,8 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
         return d3d12_rope_supported(d);
     }
     case GGML_OP_RMS_NORM: {
-        // The A2 shader reduces one 128-element group per row only. Refuse
-        // wider rows instead of using a per-group scale as if it were global.
+        // One group per row; each thread strides over the whole row, so n is
+        // not limited by the group width. Only the group count is bounded.
         if (!gpu().rmsnorm_ready || !f32_host(op->src[0]))
             return false;
         const ggml_tensor* a = op->src[0];
@@ -2562,9 +2560,9 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
         std::memcpy(&eps, op->op_params, sizeof(eps));
         return op->type == GGML_TYPE_F32 && ggml_are_same_shape(a, op) && ggml_is_contiguous(op) &&
                a->nb[0] == sizeof(float) && op->nb[0] == sizeof(float) && a->ne[0] > 0 &&
-               a->ne[0] <= kD3d12RmsNormThreads && a->ne[1] > 0 && a->ne[1] <= kD3d12MaxGroups &&
-               a->ne[2] == 1 && a->ne[3] == 1 && op->buffer && is_ours(op->buffer->buft) &&
-               eps >= 0.0f;
+               a->ne[0] <= std::numeric_limits<std::uint32_t>::max() && a->ne[1] > 0 &&
+               a->ne[1] <= kD3d12MaxGroups && a->ne[2] == 1 && a->ne[3] == 1 && op->buffer &&
+               is_ours(op->buffer->buft) && eps >= 0.0f;
     }
     case GGML_OP_UNARY: {
         if (!gpu().silu_ready || ggml_get_unary_op(op) != GGML_UNARY_OP_SILU ||
