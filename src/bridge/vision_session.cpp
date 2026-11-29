@@ -200,8 +200,17 @@ bool vision_load(const std::string& gguf_path, const std::string& mmproj_path, s
             return fail("vision GGUF has no vocabulary");
 
         mtmd_context_params vp = mtmd_context_params_default();
-        vp.use_gpu = false; // encoder stays on CPU; the LLM keeps D3D12 above
+        // P6: opt-in encoder on the xllama D3D12 backend. The mtmd context
+        // needs the device registered before mtmd_init; apply_gguf_gpu_layers
+        // does that as a side effect, but the vision CPU knob skips it.
+        bool encoder_gpu = d3d12_flag_enabled(read_local_text("d3d12-vision.txt"));
+        if (encoder_gpu && !ggml_d3d12_register()) {
+            encoder_gpu = false;
+            log_output("[xllama] vision: encoder gpu=1 requested but D3D12 register failed\n");
+        }
+        vp.use_gpu = encoder_gpu;
         vp.device = nullptr;
+        log_output(std::string("[xllama] vision: encoder_gpu=") + (encoder_gpu ? "1" : "0") + "\n");
         vp.print_timings = false;
         vp.warmup = false;
         vp.n_threads = detect_threads_llama();
