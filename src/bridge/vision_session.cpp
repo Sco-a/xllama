@@ -304,6 +304,11 @@ bool vision_generate(const VisionRequest& request, VisionResult* result) {
         const int budget =
             std::max(1, std::min(request.max_tokens, r.state.n_ctx - static_cast<int>(n_past)));
         std::string out;
+        llama_batch batch = llama_batch_init(1, 0, 1);
+        if (!batch.token || !batch.pos || !batch.n_seq_id || !batch.seq_id || !batch.logits) {
+            llama_batch_free(batch);
+            return set_err("failed to allocate vision decode batch");
+        }
         log_output("[xllama] vision: sample\n");
         for (int i = 0; i < budget; ++i) {
             llama_token tok = llama_sampler_sample(r.state.sampler.get(), r.state.ctx.get(), -1);
@@ -315,14 +320,21 @@ bool vision_generate(const VisionRequest& request, VisionResult* result) {
             log_output("[xllama] vision: piece\n");
             if (i + 1 == budget)
                 break;
-            llama_batch batch = llama_batch_get_one(&tok, 1);
+            // llama_batch_get_one leaves pos/logits null; this loop needs both.
+            batch.n_tokens = 1;
+            batch.token[0] = tok;
             batch.pos[0] = n_past++;
+            batch.n_seq_id[0] = 1;
+            batch.seq_id[0][0] = 0;
             batch.logits[0] = 1;
             log_output("[xllama] vision: decode token\n");
-            if (llama_decode(r.state.ctx.get(), batch) != 0)
+            if (llama_decode(r.state.ctx.get(), batch) != 0) {
+                llama_batch_free(batch);
                 return set_err("vision decode failed");
+            }
             log_output("[xllama] vision: decoded token\n");
         }
+        llama_batch_free(batch);
         result->text = std::move(out);
         result->error.clear();
         result->ok = true;
