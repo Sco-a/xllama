@@ -15,7 +15,7 @@
 param(
     [string]$Fxc = "",
     [ValidateSet("/Od", "/O1", "/O2", "/O3")]
-    [string]$Optimization = "/O2",
+    [string]$Optimization = "/Od",
     [switch]$Cols2
 )
 

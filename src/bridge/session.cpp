@@ -461,6 +461,7 @@ std::unique_ptr<Session> create_ort(const SessionParams& sp, std::string* err) {
     #include "decode_loop.h" // shared prefill + generation loops; needs llama.h
     #include "llama_gpu.h"
     #include "sampler_chain.h" // shared sampler chain (#125); needs llama.h
+    #include "xllama/ggml_d3d12.h"
     #include "xllama/llama_raii.h"
     #include "xllama/memory_admission.h"
     #include "xllama/session_spec.h"
@@ -472,6 +473,14 @@ std::unique_ptr<Session> create_ort(const SessionParams& sp, std::string* err) {
     #include <vector>
 
 namespace xllama {
+
+// Log the D3D12 counters accumulated by one generation phase. The backend
+// resets them on read, so the prefill call must happen before decode starts.
+static void log_d3d12_generation_phase(const char* phase) {
+    D3d12PhaseStats stats;
+    if (ggml_d3d12_take_stats(&stats) && stats.calls > 0)
+        log_output(format_d3d12_phase(phase, stats));
+}
 
 static_assert(kGgufNThreadsMax == GGML_MAX_N_THREADS,
               "session_spec.h kGgufNThreadsMax must track the llama.cpp pin");
@@ -1140,6 +1149,7 @@ class LlamaSession final : public Session {
                                   std::chrono::steady_clock::now() - t_prefill0)
                                   .count();
             wd.prefill_done(n_prefilled, res.t_p_eval_ms);
+            log_d3d12_generation_phase("prefill");
         }
         res.n_p_eval = n_prefilled;
         res.n_prompt = static_cast<int>(tokens.size());
@@ -1236,6 +1246,7 @@ class LlamaSession final : public Session {
                 .count();
         res.t_first_token_ms =
             dlr.first_token_ms > 0.0 ? res.t_p_eval_ms + dlr.first_token_ms : 0.0;
+        log_d3d12_generation_phase("decode");
         finish_decode(dlr, res, wd);
         // A cancelled verify batch may have advanced the sampler farther
         // than the retained prefix. A partial reply can still be displayed.
