@@ -137,6 +137,16 @@ Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q4_k.hlsl") `
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_softmax_f32.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_softmax_f32_dxil.h") `
     -Source "shaders/ggml_d3d12_softmax_f32.hlsl" -Symbol "kGgmlD3d12SoftmaxF32Dxil"
+foreach ($threads in @(64, 128)) {
+    Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_mmv_q4_k_f32x.hlsl") `
+        -Out (Join-Path $Generated "ggml_d3d12_mmv_q4_k_f32x_t$threads`_dxil.h") `
+        -Source "shaders/ggml_d3d12_mmv_q4_k_f32x.hlsl -D NUM_THREADS=$threads" `
+        -Symbol "kGgmlD3d12MmvQ4KF32xT${threads}Dxil" `
+        -Defines @("/D", "NUM_THREADS=$threads")
+}
+Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q4_k_f32x.hlsl") `
+    -Out (Join-Path $Generated "ggml_d3d12_gemm_q4_k_f32x_dxil.h") `
+    -Source "shaders/ggml_d3d12_gemm_q4_k_f32x.hlsl" -Symbol "kGgmlD3d12GemmQ4KF32xDxil"
 
 if ($Cols2) {
     function Compile-MmvCols2 {

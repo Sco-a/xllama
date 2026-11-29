@@ -2322,13 +2322,11 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                                           b->buffer->buft == &kWeightsBuft));
             if (ggml_nelements(node) == 0)
                 continue;
-            // An input made earlier in this batch must finish before it is read.
-            for (const ggml_tensor* p : produced)
-                if (p == base_of(a) || (b && p == base_of(b))) {
-                    if (!flush())
-                        return GGML_STATUS_FAILED;
-                    break;
-                }
+            // Elementwise and softmax inputs are either D3D12_Host tensors the
+            // GPU already produced in this command list (read in place after
+            // the UAV barrier submit_ops inserts) or CPU host tensors copied
+            // below. Neither needs a fence; flushing here split each op into
+            // its own submission (208 decode submissions/token instead of 72).
             const std::size_t abytes = a->buffer->buft == &kHostBuft ? 0 : ggml_nbytes(a);
             const std::size_t bbytes = b && b->buffer && b->buffer->buft != &kHostBuft &&
                                                ggml_backend_buffer_is_host(b->buffer)

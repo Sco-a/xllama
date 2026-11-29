@@ -530,6 +530,13 @@ llama_context_params make_context_params(int n_ctx, int n_threads, int n_batch, 
         cparams.type_v = GGML_TYPE_Q8_0;
         cparams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
     }
+    // d3d12-no-flash-attn.txt: the fused FLASH_ATTN node has no D3D12 kernel
+    // and runs on the CPU next to the KV cache, which made prompt processing
+    // CPU-bound (docs/08). Disabling it builds QK -> SOFT_MAX -> AV nodes the
+    // backend can offload; q8 V still requires the fused node, so keep FA on
+    // for that combination.
+    if (!kv_q8 && d3d12_flag_enabled(read_local_text("d3d12-no-flash-attn.txt")))
+        cparams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_DISABLED;
     return cparams;
 }
 
