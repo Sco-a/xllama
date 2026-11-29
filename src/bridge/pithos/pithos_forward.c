@@ -330,7 +330,10 @@ int pithos_forward_plan_build(PithosForwardPlan* plan, const PithosModel* m, int
             emit_mm(plan, &L->out_proj, plan->o_hq, plan->o_out, nb, n, D);
         }
         const unsigned next_norm = l + 1 < m->n_layer ? offs[l + 1][0] : offs[16][0];
-        emit_resid(plan, 1, PITHOS_F_NONE_OFF, next_norm, n);
+        // After the operator block the residual is normalized by THIS layer's
+        // ffn_norm (the FFN input); only the post-FFN residual uses the next
+        // layer's attn_norm (or the final norm).
+        emit_resid(plan, 1, PITHOS_F_NONE_OFF, offs[l][1], n);
         const int F = plan->F;
         emit_mm(plan, &L->w_gate, plan->o_hq, plan->o_fg, nb, n, F);
         emit_mm(plan, &L->w_up, plan->o_hq, plan->o_fu, nb, n, F);

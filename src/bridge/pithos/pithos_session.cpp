@@ -53,6 +53,7 @@ struct GpuState {
     bool submit_each = false;
     bool logged_first_forward = false;
     bool logged_first_forward_ops_done = false;
+    bool logged_first_q8 = false;
     bool logged_dispatch_failure = false;
     bool broken = false;
 };
@@ -262,7 +263,9 @@ int gpu_forward(void* dev, const PithosForwardPlan* plan, const float* x, const 
     }
     if (logits) {
         const std::size_t vocab_bytes = static_cast<std::size_t>(plan->vocab) * sizeof(float);
-        const std::size_t rb_bytes = vocab_bytes + (x_last ? s->D * sizeof(float) : 0);
+        const std::size_t q8_bytes = (static_cast<std::size_t>(plan->D) / 256) * PITHOS_F_Q8_BYTES;
+        const std::size_t q8_off = vocab_bytes + (x_last ? s->D * sizeof(float) : 0);
+        const std::size_t rb_bytes = q8_off + q8_bytes;
         PithosGpuBuffer rb{};
         if (!pithos_gpu_alloc(g, PITHOS_GPU_READBACK, rb_bytes, &rb) || !rb.map) {
             log_output("[xllama] pithos: readback alloc failed\n");
@@ -291,6 +294,9 @@ int gpu_forward(void* dev, const PithosForwardPlan* plan, const float* x, const 
                              s->o_x + (n - 1) * static_cast<std::size_t>(s->D) * sizeof(float),
                              s->D * sizeof(float)))
             return 0;
+        if (!pithos_gpu_copy(g, &rb, q8_off, &s->scratch, plan->o_hq + (n - 1) * q8_bytes,
+                             q8_bytes))
+            return 0;
         if (!pithos_gpu_submit(g)) {
             char msg[96];
             std::snprintf(msg, sizeof(msg),
@@ -306,6 +312,21 @@ int gpu_forward(void* dev, const PithosForwardPlan* plan, const float* x, const 
         if (x_last)
             std::memcpy(x_last, static_cast<unsigned char*>(rb.map) + vocab_bytes,
                         s->D * sizeof(float));
+        if (!s->logged_first_q8) {
+            s->logged_first_q8 = true;
+            const unsigned char* q8 = static_cast<const unsigned char*>(rb.map) + q8_off;
+            const signed char* qs = reinterpret_cast<const signed char*>(q8 + 4);
+            float qd = 0.0f;
+            std::memcpy(&qd, q8, sizeof(qd));
+            char msg[256];
+            std::snprintf(msg, sizeof(msg),
+                          "[xllama] pithos: first q8 d=%.6f q=%d %d %d %d %d %d %d %d "
+                          "deq=%.4f %.4f %.4f %.4f\n",
+                          static_cast<double>(qd), qs[0], qs[1], qs[2], qs[3], qs[4], qs[5], qs[6],
+                          qs[7], static_cast<double>(qd * qs[0]), static_cast<double>(qd * qs[1]),
+                          static_cast<double>(qd * qs[2]), static_cast<double>(qd * qs[3]));
+            log_output(msg);
+        }
     } else if (!pithos_gpu_submit(g)) {
         s->broken = true;
         return 0;
@@ -783,6 +804,13 @@ class ForwardAdapter final : public pithos::Forward {
         log_output(msg);
         if (!hid)
             return;
+        std::snprintf(msg, sizeof(msg),
+                      "[xllama] pithos: dbg hidden0=%.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f\n",
+                      static_cast<double>(hid[0]), static_cast<double>(hid[1]),
+                      static_cast<double>(hid[2]), static_cast<double>(hid[3]),
+                      static_cast<double>(hid[4]), static_cast<double>(hid[5]),
+                      static_cast<double>(hid[6]), static_cast<double>(hid[7]));
+        log_output(msg);
         std::string gpu = "[xllama] pithos: dbg gpu";
         char val[32];
         for (int r = 0; r < 4 && r < m_vocab; ++r) {
