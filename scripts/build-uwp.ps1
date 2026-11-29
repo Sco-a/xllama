@@ -246,10 +246,14 @@ $MsBuildArgs = @(
 # VC toolset defines CLToolPath itself and would shadow an env value.
 $CacheArgs = @()
 if ($env:XLLAMA_CCACHE_CL_DIR) {
+    # UseMultiToolTask forces one cl.exe per source file. Without it the CL
+    # task batches every source into a single command line, and sccache treats
+    # that as non-cacheable (24 calls, 0 cacheable in the first CI run).
     $CacheArgs = @(
         "/p:CLToolPath=$($env:XLLAMA_CCACHE_CL_DIR)",
         "/p:CLToolExe=cl.bat",
-        "/p:TrackFileAccess=false"
+        "/p:TrackFileAccess=false",
+        "/p:UseMultiToolTask=true"
     )
     Write-Host "Compiler cache wrapper: $($env:XLLAMA_CCACHE_CL_DIR)\cl.bat"
     $MsBuildArgs += $CacheArgs
