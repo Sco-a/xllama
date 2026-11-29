@@ -139,9 +139,6 @@ class PithosTvView : public std::enable_shared_from_this<PithosTvView> {
     void ResetBubblesTo(RichTextBlock const& body);
     void ScrollChatToEnd();
 
-    static winrt::Windows::UI::Color ColorOf(uint32_t rgb);
-    static winrt::Windows::UI::Xaml::Media::SolidColorBrush BrushOf(uint32_t rgb);
-
     Grid m_root{nullptr};
     TextBlock m_modelText{nullptr};
     TextBlock m_statusText{nullptr};
