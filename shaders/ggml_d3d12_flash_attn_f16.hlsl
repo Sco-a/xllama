@@ -76,11 +76,10 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
 
     float acc0 = 0.0f, acc1 = 0.0f, acc2 = 0.0f, acc3 = 0.0f;
 
+    // No causal skip in v1: the relative-position test is wrong when
+    // n_kv > N (2nd/3rd prefill ubatch). The F16 mask already encodes
+    // causality; masked scores become exp(0) in the online softmax.
     for (uint kv0 = 0u; kv0 < n_kv; kv0 += KVSTEP) {
-        // Causal skip: the whole KV tile is above every query in this tile.
-        if (kv0 > tile * QT + (QT - 1u))
-            break;
-
         // K/V tile: 16 kv x 64 dims, 4 values per thread.
         {
             const uint kv = kv0 + (tid >> 4);

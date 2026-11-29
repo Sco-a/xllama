@@ -2159,6 +2159,9 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         c[4] = op.fa_dk;    // 64
                         c[5] = op.eps_bits; // scale bits
                         c[6] = op.fa_mask_stride;
+                        // Forward-compatible past = n_kv - N. The v1 shader
+                        // ignores c[7]; A2 removes the relative causal skip.
+                        c[7] = static_cast<std::uint32_t>(node->src[1]->ne[1] - node->ne[2]);
                     } else {
                         c[0] = op.elem == 1 ? static_cast<std::uint32_t>(node->ne[0])
                                             : (op.elem == 5 ? op.sc_d : op.total);
@@ -2200,6 +2203,16 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         cl->SetComputeRootShaderResourceView(static_cast<UINT>(g.t1_param), t1);
                     }
                     if (op.elem == 8) {
+                        static bool gate0_logged = false; // guarded by g.mu
+                        if (!gate0_logged) {
+                            gate0_logged = true;
+                            char msg[128];
+                            std::snprintf(msg, sizeof(msg),
+                                          "[xllama] d3d12: flash_attn dispatch N=%lld n_kv=%lld\n",
+                                          static_cast<long long>(node->ne[2]),
+                                          static_cast<long long>(node->src[1]->ne[1]));
+                            log_output(msg);
+                        }
                         if (g.t1_param < 0 || g.fa_k_param < 0 || g.fa_v_param < 0 ||
                             g.fa_mask_param < 0) {
                             missing_pso = true;
@@ -2511,8 +2524,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
     std::vector<RopeTable> tables;
     struct FaMaskTable { // one F16 mask staged per graph, reused by all layers
         const void* data;
-        std::size_t bytes;
-        std::size_t off;
+        std::size_t bytes, stride, off;
     };
     std::vector<FaMaskTable> fa_masks;
     std::size_t used = 0;
@@ -2541,50 +2553,66 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             o.sc_d = static_cast<std::uint32_t>(k->ne[1]);    // n_kv
             o.sc_e = static_cast<std::uint32_t>(node->ne[2]); // N
             o.fa_dk = 64;
-            o.fa_mask_stride = static_cast<std::uint32_t>(mask->nb[1] / sizeof(std::uint16_t));
+            o.fa_mask_stride = static_cast<std::uint32_t>(k->ne[1]); // packed row stride
             o.total = static_cast<std::uint32_t>(32 * node->ne[2]);
             o.rows = static_cast<std::uint32_t>(node->ne[2]);
             float scale = 1.0f;
             std::memcpy(&scale, node->op_params, sizeof(scale));
             std::memcpy(&o.eps_bits, &scale, sizeof(scale));
             const auto aligned = [](std::size_t n) { return (n + 255) & ~std::size_t(255); };
-            const auto input_bytes = [](const ggml_tensor* t) {
-                return t->buffer->buft == &kHostBuft ? 0 : ggml_nbytes(t);
-            };
             const FaMaskTable* cached = nullptr;
             for (const FaMaskTable& m : fa_masks)
-                if (m.data == mask->data && m.bytes == ggml_nbytes(mask)) {
+                if (m.data == mask->data && m.stride == static_cast<std::size_t>(k->ne[1])) {
                     cached = &m;
                     break;
                 }
-            const std::size_t qb = input_bytes(q), kb = input_bytes(k), vb = input_bytes(v);
-            const std::size_t mb = cached ? 0 : ggml_nbytes(mask);
+            const std::size_t n_tokens = static_cast<std::size_t>(node->ne[2]);
+            const std::size_t n_kv = static_cast<std::size_t>(k->ne[1]);
+            const std::size_t qb = 64 * n_tokens * 32 * sizeof(float);
+            const std::size_t kb = 64 * n_kv * 8 * sizeof(std::uint16_t);
+            const std::size_t vb = kb;
+            const std::size_t mb = cached ? 0 : n_kv * n_tokens * sizeof(std::uint16_t);
             const std::size_t need = aligned(qb) + aligned(kb) + aligned(vb) + aligned(mb);
             if (need && used + need > g.xq_bytes && !flush())
                 return GGML_STATUS_FAILED;
             if (need && !ensure_xq(g, used + need))
                 return GGML_STATUS_FAILED;
-            const auto stage = [&](const ggml_tensor* t, std::size_t bytes, std::size_t* off) {
-                if (!bytes)
-                    return;
-                std::memcpy(g.xq_ptr + used, t->data, bytes);
+            // Pack strided views into the shader's head-major compact layout.
+            o.xq_off = used;
+            auto* qd = reinterpret_cast<float*>(g.xq_ptr + used);
+            const auto* qb0 = static_cast<const std::uint8_t*>(q->data);
+            for (std::size_t h = 0; h < 32; ++h)
+                for (std::size_t t = 0; t < n_tokens; ++t)
+                    for (std::size_t d = 0; d < 64; ++d)
+                        qd[(h * n_tokens + t) * 64 + d] = *reinterpret_cast<const float*>(
+                            qb0 + t * q->nb[1] + h * q->nb[2] + d * q->nb[0]);
+            used += aligned(qb);
+            const auto pack_kv = [&](const ggml_tensor* src, std::size_t* off) {
                 *off = used;
-                used += aligned(bytes);
+                auto* dst = reinterpret_cast<std::uint16_t*>(g.xq_ptr + used);
+                const auto* sb = static_cast<const std::uint8_t*>(src->data);
+                for (std::size_t h = 0; h < 8; ++h)
+                    for (std::size_t kv = 0; kv < n_kv; ++kv)
+                        for (std::size_t d = 0; d < 64; ++d)
+                            dst[(h * n_kv + kv) * 64 + d] = *reinterpret_cast<const std::uint16_t*>(
+                                sb + kv * src->nb[1] + h * src->nb[2] + d * src->nb[0]);
+                used += aligned(kb);
             };
-            stage(q, qb, &o.xq_off);
-            stage(k, kb, &o.fa_k_off);
-            stage(v, vb, &o.fa_v_off);
+            pack_kv(k, &o.fa_k_off);
+            pack_kv(v, &o.fa_v_off);
             if (cached) {
                 o.b_off = cached->off;
             } else {
                 o.b_off = used;
-                std::memcpy(g.xq_ptr + used, mask->data, mb);
-                // -inf F16 would give inf-inf; clamp it like r33 §5.
-                auto* half = reinterpret_cast<std::uint16_t*>(g.xq_ptr + used);
-                for (std::size_t i = 0; i < mb / sizeof(std::uint16_t); ++i)
-                    if (half[i] == 0xFC00u)
-                        half[i] = 0xFBFFu;
-                fa_masks.push_back({mask->data, mb, o.b_off});
+                auto* md = reinterpret_cast<std::uint16_t*>(g.xq_ptr + used);
+                const auto* mb0 = static_cast<const std::uint8_t*>(mask->data);
+                for (std::size_t t = 0; t < n_tokens; ++t)
+                    for (std::size_t kv = 0; kv < n_kv; ++kv) {
+                        const std::uint16_t v16 = *reinterpret_cast<const std::uint16_t*>(
+                            mb0 + t * mask->nb[1] + kv * mask->nb[0]);
+                        md[t * n_kv + kv] = v16 == 0xFC00u ? 0xFBFFu : v16;
+                    }
+                fa_masks.push_back({mask->data, mb, n_kv, o.b_off});
                 used += aligned(mb);
             }
             // #753: this op writes a tensor; any q8 copy made earlier in the
@@ -3170,22 +3198,31 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
         std::memcpy(&scale, op->op_params, sizeof(scale));
         std::memcpy(&max_bias, op->op_params + 1, sizeof(max_bias));
         std::memcpy(&softcap, op->op_params + 2, sizeof(softcap));
-        if (max_bias != 0.0f || softcap != 0.0f)
+        if (max_bias != 0.0f || softcap != 0.0f ||
+            op->op_params[3] != static_cast<int32_t>(GGML_PREC_F32))
             return false;
-        const auto f16_host = [](const ggml_tensor* t) {
-            return t && t->type == GGML_TYPE_F16 && ggml_is_contiguous(t) &&
+        // Q/K/V are strided views in production (r47 §1). The host packs them
+        // into a compact staging layout, so contiguity is not required; only
+        // element sizes, shapes and host visibility are checked here.
+        const auto view_host = [](const ggml_tensor* t, ggml_type type, std::size_t elem_bytes) {
+            // elem_bytes == 0 means the dim stride is arbitrary (V is dim-major
+            // in production: nb[0] = kv_size * 2, nb[1] = 2).
+            return t && t->type == type &&
+                   (elem_bytes == 0 || t->nb[0] == static_cast<std::int64_t>(elem_bytes)) &&
                    (!t->buffer || t->buffer->buft == &kHostBuft ||
                     ggml_backend_buffer_is_host(t->buffer));
         };
         const std::int64_t n_tokens = q->ne[1], n_kv = k->ne[1];
-        return q->type == GGML_TYPE_F32 && ggml_is_contiguous(q) && f32_host(q) &&
-               op->type == GGML_TYPE_F32 && ggml_is_contiguous(op) && q->ne[0] == 64 &&
-               q->ne[2] == 32 && q->ne[3] == 1 && n_tokens >= 32 && n_kv > 0 && n_kv <= 2048 &&
-               k->ne[0] == 64 && k->ne[2] == 8 && k->ne[3] == 1 && v->ne[0] == 64 &&
-               v->ne[2] == 8 && v->ne[3] == 1 && v->ne[1] == n_kv && mask->ne[0] == n_kv &&
+        return op->type == GGML_TYPE_F32 && ggml_is_contiguous(op) &&
+               view_host(q, GGML_TYPE_F32, sizeof(float)) && q->ne[0] == 64 && q->ne[2] == 32 &&
+               q->ne[3] == 1 && n_tokens >= 32 && n_kv > 0 && n_kv <= 2048 && k->ne[1] == n_kv &&
+               view_host(k, GGML_TYPE_F16, sizeof(std::uint16_t)) && k->ne[0] == 64 &&
+               k->ne[2] == 8 && k->ne[3] == 1 &&
+               view_host(v, GGML_TYPE_F16, 0) && v->ne[0] == 64 && v->ne[2] == 8 &&
+               v->ne[3] == 1 && v->ne[1] == n_kv &&
+               view_host(mask, GGML_TYPE_F16, sizeof(std::uint16_t)) && mask->ne[0] == n_kv &&
                mask->ne[1] == n_tokens && mask->ne[2] == 1 && mask->ne[3] <= 1 && op->ne[0] == 64 &&
-               op->ne[1] == 32 && op->ne[2] == n_tokens && op->ne[3] == 1 && f16_host(k) &&
-               f16_host(v) && f16_host(mask);
+               op->ne[1] == 32 && op->ne[2] == n_tokens && op->ne[3] == 1;
     }
     case GGML_OP_GLU: {
         if (!gpu().swiglu_ready || ggml_get_glu_op(op) != GGML_GLU_OP_SWIGLU ||
