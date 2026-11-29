@@ -48,6 +48,8 @@ struct GpuState {
     int D = 0, hd = 0, kvd = 0, n_attn = 0, n_ctx = 0;
     std::size_t o_x = 0, o_logits = 0;
     bool scratch_copy_source = false;
+    bool logged_first_forward = false;
+    bool logged_first_forward_ops_done = false;
     bool broken = false;
 };
 
@@ -179,6 +181,14 @@ int gpu_forward(void* dev, const PithosForwardPlan* plan, const float* x, const 
         return 0;
     s->scratch_copy_source = false;
     const std::size_t n = static_cast<std::size_t>(plan->n);
+    if (!s->logged_first_forward) {
+        s->logged_first_forward = true;
+        char msg[160];
+        std::snprintf(msg, sizeof(msg),
+                      "[xllama] pithos: first forward n=%zu nops=%d nweights=%zu\n", n, plan->nops,
+                      s->weights.size());
+        log_output(msg);
+    }
     const std::size_t in_bytes = (n * static_cast<std::size_t>(s->D + s->hd)) * sizeof(float);
     PithosGpuBuffer in{};
     if (!pithos_gpu_alloc(g, PITHOS_GPU_UPLOAD, in_bytes, &in) || !in.map)
@@ -220,6 +230,10 @@ int gpu_forward(void* dev, const PithosForwardPlan* plan, const float* x, const 
         if (!pithos_gpu_dispatch(g, &d))
             return 0;
         uav_barrier(g, &s->scratch);
+    }
+    if (!s->logged_first_forward_ops_done) {
+        s->logged_first_forward_ops_done = true;
+        log_output("[xllama] pithos: first forward ops recorded\n");
     }
     if (logits) {
         const std::size_t vocab_bytes = static_cast<std::size_t>(plan->vocab) * sizeof(float);
@@ -429,6 +443,12 @@ class ForwardAdapter final : public pithos::Forward {
             res.error_msg = "Pithos tokenization failed";
             return res;
         }
+        {
+            char msg[128];
+            std::snprintf(msg, sizeof(msg), "[xllama] pithos: generate tokens=%zu full=%d\n",
+                          tokens.size(), full ? 1 : 0);
+            log_output(msg);
+        }
         const int pos = pithos_forward_pos(m_ctx.get());
         if (pos + static_cast<int>(tokens.size()) > m_n_ctx) {
             res.retry_full_prompt = true;
@@ -438,7 +458,9 @@ class ForwardAdapter final : public pithos::Forward {
             return res;
         }
         const auto t0 = std::chrono::steady_clock::now();
+        log_output("[xllama] pithos: prefill begin\n");
         float* logits = pithos_forward(m_ctx.get(), tokens.data(), static_cast<int>(tokens.size()));
+        log_output(std::string("[xllama] pithos: prefill ") + (logits ? "ok" : "failed") + "\n");
         if (!logits) {
             pithos_forward_reset(m_ctx.get());
             m_tokens.clear();
