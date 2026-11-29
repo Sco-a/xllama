@@ -84,29 +84,12 @@ runs:
         if (-not $scc) { $scc = "sccache.exe" }
         $dir = Join-Path $env:RUNNER_TEMP "sccache-cl"
         New-Item -ItemType Directory -Force -Path $dir | Out-Null
-        # sccache refuses to cache any MSVC compile that carries /FU (the UWP
-        # target adds the WinRT .winmd even with CompileAsWinRT=false). Filter
-        # that one argument here; every other argument is forwarded verbatim.
-        $bat = @(
-            '@echo off',
-            'setlocal EnableExtensions EnableDelayedExpansion',
-            ('set "SCC={0}"' -f $scc),
-            ('set "CL={0}"' -f $cl),
-            'set "OUT="',
-            ':parse',
-            'if "%~1"=="" goto run',
-            'set "A=%~1"',
-            'set "P=!A:~0,3!"',
-            'set P=!P:"=!',
-            'if /I "!P!"=="/FU" goto skip',
-            'set OUT=%OUT% %1',
-            ':skip',
-            'shift',
-            'goto parse',
-            ':run',
-            '"%SCC%" "%CL%" %OUT%'
-        ) -join "`r`n"
-        Set-Content -Path (Join-Path $dir "cl.bat") -Value ($bat + "`r`n") -Encoding ASCII
+        # NOTE: sccache refuses /FU (the UWP target adds the WinRT .winmd even
+        # with CompileAsWinRT=false), so MSVC objects are not cacheable yet. The
+        # NuGet / vendor / DXIL caches still cut the build; revisit the /FU
+        # filter with a wrapper that keeps the compiler path intact.
+        $bat = "@echo off`r`n`"$scc`" `"$cl`" %*`r`n"
+        Set-Content -Path (Join-Path $dir "cl.bat") -Value $bat -Encoding ASCII
         Write-Host "sccache wrapper: $dir\cl.bat -> $cl"
         Write-Host "sccache binary:  $scc"
 
