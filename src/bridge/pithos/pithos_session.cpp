@@ -49,6 +49,7 @@ struct GpuState {
     int D = 0, hd = 0, kvd = 0, n_attn = 0, n_ctx = 0;
     std::size_t o_x = 0, o_logits = 0;
     bool scratch_copy_source = false;
+    bool submit_each = false;
     bool logged_first_forward = false;
     bool logged_first_forward_ops_done = false;
     bool logged_dispatch_failure = false;
@@ -242,6 +243,17 @@ int gpu_forward(void* dev, const PithosForwardPlan* plan, const float* x, const 
             return 0;
         }
         uav_barrier(g, &s->scratch);
+        if (s->submit_each && !pithos_gpu_submit(g)) {
+            char msg[224];
+            std::snprintf(msg, sizeof(msg),
+                          "[xllama] pithos: submit-each failed i=%d kind=%u kernel=%u w0=%u "
+                          "x_off=%u out_off=%u stage=%u\n",
+                          i, op.kind, op.kernel, op.w0, op.x_off, op.out_off,
+                          pithos_gpu_last_stage(g));
+            log_output(msg);
+            s->broken = true;
+            return 0;
+        }
     }
     if (!s->logged_first_forward_ops_done) {
         s->logged_first_forward_ops_done = true;
@@ -413,6 +425,7 @@ class ForwardAdapter final : public pithos::Forward {
             _putenv_s("PITHOS_DX_DEBUG", "1");
 #endif
         auto state = std::make_unique<GpuState>();
+        state->submit_each = !read_local_text("pithos-submit-each.txt").empty();
         PithosGpuConfig cfg{};
         cfg.adapter = -1;
         cfg.shaders = shaders;
