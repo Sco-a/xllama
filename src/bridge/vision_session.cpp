@@ -326,14 +326,14 @@ bool vision_generate(const VisionRequest& request, VisionResult* result) {
         }
         log_output("[xllama] vision: sample\n");
         std::chrono::steady_clock::time_point t_first{};
-        int decoded = 0;
+        int n_out = 0;
         for (int i = 0; i < budget; ++i) {
             llama_token tok = llama_sampler_sample(r.state.sampler.get(), r.state.ctx.get(), -1);
             log_output("[xllama] vision: sampled\n");
             llama_sampler_accept(r.state.sampler.get(), tok);
             if (llama_vocab_is_eog(r.state.vocab, tok))
                 break;
-            if (decoded == 0) {
+            if (n_out == 0) {
                 t_first = std::chrono::steady_clock::now();
                 const double ttft = elapsed_ms(t_begin, t_first);
                 char msg[128];
@@ -341,7 +341,7 @@ bool vision_generate(const VisionRequest& request, VisionResult* result) {
                 log_output(msg);
             }
             append_piece(out, r.state.vocab, tok);
-            ++decoded;
+            ++n_out;
             log_output("[xllama] vision: piece\n");
             if (i + 1 == budget)
                 break;
@@ -362,11 +362,11 @@ bool vision_generate(const VisionRequest& request, VisionResult* result) {
         llama_batch_free(batch);
         {
             const auto t_end = std::chrono::steady_clock::now();
-            const double ms = decoded > 1 ? elapsed_ms(t_first, t_end) : 0.0;
+            const double ms = n_out > 1 ? elapsed_ms(t_first, t_end) : 0.0;
             char msg[160];
             std::snprintf(msg, sizeof(msg),
-                          "[xllama] vision: decode tokens=%d ms=%.0f tok_s=%.2f\n", decoded, ms,
-                          ms > 0.0 ? static_cast<double>(decoded - 1) * 1000.0 / ms : 0.0);
+                          "[xllama] vision: decode tokens=%d ms=%.0f tok_s=%.2f\n", n_out, ms,
+                          ms > 0.0 ? static_cast<double>(n_out - 1) * 1000.0 / ms : 0.0);
             log_output(msg);
         }
         result->text = std::move(out);
