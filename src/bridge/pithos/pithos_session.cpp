@@ -483,6 +483,8 @@ class ForwardAdapter final : public pithos::Forward {
         return true;
     }
 
+    bool m_logged_first_token = false;
+
     InferenceResult generate(const GenerateParams& gp) override {
         InferenceResult res;
         if (!m_ctx || !m_base)
@@ -541,6 +543,18 @@ class ForwardAdapter final : public pithos::Forward {
                 break;
             }
             const int tok = m_base->pithos_sample(gp, logits, m_vocab);
+            if (!m_logged_first_token) {
+                m_logged_first_token = true;
+                int best = 0;
+                for (int t = 1; t < m_vocab; ++t)
+                    if (logits[t] > logits[best])
+                        best = t;
+                char msg[128];
+                std::snprintf(msg, sizeof(msg),
+                              "[xllama] pithos: first token=%d argmax=%d logit=%.3f\n", tok, best,
+                              static_cast<double>(logits[best]));
+                log_output(msg);
+            }
             if (tok < 0 || tok >= m_vocab) {
                 res.error_msg = "Pithos sampling failed";
                 failed = true;

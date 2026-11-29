@@ -1537,12 +1537,24 @@ class LlamaSession final : public Session {
     bool pithos_detokenize(int32_t token, std::string* out) override {
         if (!out)
             return false;
-        char buf[256] = {};
         const llama_vocab* vocab = llama_model_get_vocab(m_model.get());
-        const int n = llama_token_to_piece(vocab, static_cast<llama_token>(token), buf,
-                                           sizeof(buf) - 1, 0, false);
-        if (n <= 0)
-            return false;
+        char buf[256] = {};
+        int n = llama_token_to_piece(vocab, static_cast<llama_token>(token), buf, sizeof(buf) - 1,
+                                     0, false);
+        if (n < 0) {
+            // The piece is longer than the stack buffer: retry with its size.
+            std::string big(static_cast<size_t>(-n), '\0');
+            n = llama_token_to_piece(vocab, static_cast<llama_token>(token), big.data(),
+                                     static_cast<int>(big.size()), 0, false);
+            if (n <= 0) {
+                out->clear();
+                return true;
+            }
+            out->assign(big.data(), static_cast<size_t>(n));
+            return true;
+        }
+        // n == 0 is a special token with an empty piece (chat markers, BOS):
+        // a valid token, just not text. The old code failed the whole turn.
         out->assign(buf, static_cast<size_t>(n));
         return true;
     }
