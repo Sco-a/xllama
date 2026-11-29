@@ -77,11 +77,9 @@ runs:
         # Pick the NEWEST MSVC toolset, matching the one MSBuild's v143
         # toolset selects. vswhere -find on cl.exe returned 14.29 first, and a
         # 14.29 cl against the 14.44 STL headers fails with STL1001.
-        $msvc = & $vswhere -latest -find "VC\Tools\MSVC" |
-                Sort-Object -Descending | Select-Object -First 1
-        if (-not $msvc) { Write-Error "MSVC toolset not found via vswhere"; exit 1 }
-        $cl = Join-Path $msvc "bin\HostX64\x64\cl.exe"
-        if (-not (Test-Path $cl)) { Write-Error "cl.exe not found: $cl"; exit 1 }
+        $cl = & $vswhere -latest -find "VC\Tools\MSVC\**\bin\HostX64\x64\cl.exe" |
+              Sort-Object -Descending | Select-Object -First 1
+        if (-not $cl) { Write-Error "cl.exe not found via vswhere"; exit 1 }
         $scc = $env:SCCACHE_PATH
         if (-not $scc) { $scc = "sccache.exe" }
         $dir = Join-Path $env:RUNNER_TEMP "sccache-cl"
