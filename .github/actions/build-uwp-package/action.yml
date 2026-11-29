@@ -47,6 +47,11 @@ runs:
                     include = item.get("Include", "")
                     if not include or "*" in include or "$(" in include:
                         continue
+                    # The llama.cpp submodule is checked out later in this
+                    # action; check-uwp-sources.py validates those paths after
+                    # the checkout.
+                    if "llama.cpp" in include.replace("\\", "/"):
+                        continue
                     checked += 1
                     path = (Path(project).parent / include.replace("\\", "/")).resolve()
                     if not path.is_file() and "Exists(" not in (item.get("Condition") or ""):
