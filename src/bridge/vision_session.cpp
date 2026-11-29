@@ -16,6 +16,7 @@
     #include "mtmd-helper.h"
     #include "mtmd.h"
     #include "xllama/ggml_d3d12.h"
+    #include "xllama/local_knob.h"
     #include "stb/stb_image.h"
     #include "xllama/llama_raii.h"
     #include "xllama/memory_admission.h"
