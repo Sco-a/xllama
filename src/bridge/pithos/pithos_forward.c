@@ -94,7 +94,12 @@ static int add_weight(PithosForwardPlan* p, const PithosMat* mat) {
     w->rows = mat->rows;
     w->K = mat->cols;
     w->row_bytes = mat->row_bytes;
-    w->gpu_row = mat->type == PITHOS_GT_Q6_K ? PITHOS_F_Q6K_GPU_BYTES : mat->row_bytes;
+    // gpu_row is the FULL row stride, not the 212-byte block: K/256 blocks per
+    // row. P1 repacks 210 -> 212 per block and its upload check compares
+    // hstride/210 with gstride/212.
+    w->gpu_row = mat->type == PITHOS_GT_Q6_K
+                     ? (mat->row_bytes / PITHOS_F_Q6K_HOST_BYTES) * PITHOS_F_Q6K_GPU_BYTES
+                     : mat->row_bytes;
     w->kernel = mat->type == PITHOS_GT_Q6_K ? PITHOS_MM_Q6_K : PITHOS_MM_Q4_K;
     return p->nweights++;
 }

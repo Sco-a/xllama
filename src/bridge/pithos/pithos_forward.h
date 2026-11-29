@@ -26,6 +26,7 @@ extern "C" {
 #define PITHOS_MAX_WEIGHTS 128
 #define PITHOS_F_Q8_BYTES 292      /* sizeof(block_q8_K) */
 #define PITHOS_F_Q6K_GPU_BYTES 212 /* Q6_K repacked to aligned words */
+#define PITHOS_F_Q6K_HOST_BYTES 210 /* GGUF block_q6_K: ql[128] qh[64] sc[16] d[2] */
 #define PITHOS_F_NONE_OFF 0xffffffffu
 
 /* Matmul kernels of P2 (kernels_dx.hlsl in Pithos). index mirrors Pithos K_*. */
