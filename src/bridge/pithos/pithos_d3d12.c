@@ -646,7 +646,13 @@ int pithos_gpu_alloc(PithosGpu* g, PithosGpuHeap heap, size_t bytes, PithosGpuBu
                                                      : &g->rb;
     if (heap < PITHOS_GPU_UPLOAD || heap > PITHOS_GPU_READBACK)
         return 0;
-    if (!arena_reserve(g, a, (D3D12_HEAP_TYPE)heap, bytes, 0))
+    // PithosGpuHeap is 0/1/2; D3D12_HEAP_TYPE is 1/2/3. Casting the enum
+    // directly made UPLOAD==0 an invalid heap and every per-forward staging
+    // allocation fail (the first Pithos forward died here).
+    const D3D12_HEAP_TYPE type = heap == PITHOS_GPU_UPLOAD     ? D3D12_HEAP_TYPE_UPLOAD
+                                 : heap == PITHOS_GPU_READBACK ? D3D12_HEAP_TYPE_READBACK
+                                                               : D3D12_HEAP_TYPE_DEFAULT;
+    if (!arena_reserve(g, a, type, bytes, 0))
         return 0;
     size_t offset = (a->used + 255) & ~(size_t)255;
     if (offset > a->cap || bytes > a->cap - offset)
