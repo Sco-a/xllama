@@ -15,6 +15,7 @@
     #include "llama_gpu.h"
     #include "mtmd-helper.h"
     #include "mtmd.h"
+    #include "xllama/ggml_d3d12.h"
     #include "stb/stb_image.h"
     #include "xllama/llama_raii.h"
     #include "xllama/memory_admission.h"
@@ -155,7 +156,13 @@ bool vision_load(const std::string& gguf_path, const std::string& mmproj_path, s
         llama_model_params mp = llama_model_default_params();
         // The LLM goes to D3D12 when registered; apply_gguf_gpu_layers leaves
         // mparams device-free (CPU) elsewhere, including the Linux host.
-        const int applied = apply_gguf_gpu_layers(kVisionAllLayers, mp, gguf_path);
+        // d3d12-vision-cpu.txt forces the vision LLM onto the CPU while the
+        // mtmd encoder is CPU anyway; used to isolate backend failures.
+        const bool vision_cpu =
+            d3d12_flag_enabled(read_local_text("d3d12-vision-cpu.txt"));
+        const int applied =
+            vision_cpu ? 0 : apply_gguf_gpu_layers(kVisionAllLayers, mp, gguf_path);
+        log_output(std::string("[xllama] vision: llm_gpu=") + (applied > 0 ? "1" : "0") + "\n");
         int n_ctx = gguf_context_length(gguf_path);
         if (n_ctx <= 0)
             n_ctx = kVisionCtxCap;
@@ -299,17 +306,21 @@ bool vision_generate(const VisionRequest& request, VisionResult* result) {
         log_output("[xllama] vision: sample\n");
         for (int i = 0; i < budget; ++i) {
             llama_token tok = llama_sampler_sample(r.state.sampler.get(), r.state.ctx.get(), -1);
+            log_output("[xllama] vision: sampled\n");
             llama_sampler_accept(r.state.sampler.get(), tok);
             if (llama_vocab_is_eog(r.state.vocab, tok))
                 break;
             append_piece(out, r.state.vocab, tok);
+            log_output("[xllama] vision: piece\n");
             if (i + 1 == budget)
                 break;
             llama_batch batch = llama_batch_get_one(&tok, 1);
             batch.pos[0] = n_past++;
             batch.logits[0] = 1;
+            log_output("[xllama] vision: decode token\n");
             if (llama_decode(r.state.ctx.get(), batch) != 0)
                 return set_err("vision decode failed");
+            log_output("[xllama] vision: decoded token\n");
         }
         result->text = std::move(out);
         result->error.clear();
