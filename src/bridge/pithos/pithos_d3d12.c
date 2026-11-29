@@ -95,6 +95,11 @@ int pithos_gpu_dispatch(PithosGpu* gpu, const PithosGpuDispatch* op) {
     return 0;
 }
 
+int pithos_gpu_uav_barrier(PithosGpu* gpu) {
+    (void)gpu;
+    return 0;
+}
+
 int pithos_gpu_submit(PithosGpu* gpu) {
     (void)gpu;
     return 0;
@@ -757,6 +762,17 @@ int pithos_gpu_barrier(PithosGpu* g, const PithosGpuBuffer* buf, PithosGpuState 
     b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
     b.Transition.StateBefore = state_of(before);
     b.Transition.StateAfter = state_of(after);
+    ID3D12GraphicsCommandList_ResourceBarrier(g->cl, 1, &b);
+    return 1;
+}
+
+int pithos_gpu_uav_barrier(PithosGpu* g) {
+    if (!g || g->broken)
+        return 0;
+    D3D12_RESOURCE_BARRIER b;
+    memset(&b, 0, sizeof(b));
+    b.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+    b.UAV.pResource = NULL;
     ID3D12GraphicsCommandList_ResourceBarrier(g->cl, 1, &b);
     return 1;
 }

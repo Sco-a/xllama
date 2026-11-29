@@ -101,6 +101,11 @@ int pithos_gpu_copy(PithosGpu* gpu, const PithosGpuBuffer* dst, size_t dst_offse
                     const PithosGpuBuffer* src, size_t src_offset, size_t bytes);
 int pithos_gpu_barrier(PithosGpu* gpu, const PithosGpuBuffer* buf, PithosGpuState before,
                        PithosGpuState after);
+
+/* Global UAV barrier (pResource NULL): orders every UAV write before the next
+ * dispatch, exactly like the original Pithos gpu_d3d12.c. Buffers created in
+ * COMMON are UAV-promoted; no transition is needed for them. */
+int pithos_gpu_uav_barrier(PithosGpu* gpu);
 int pithos_gpu_dispatch(PithosGpu* gpu, const PithosGpuDispatch* op);
 
 /* One command list per token: close, execute, signal + wait on the fence,
