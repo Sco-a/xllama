@@ -478,8 +478,14 @@ namespace xllama {
 // resets them on read, so the prefill call must happen before decode starts.
 static void log_d3d12_generation_phase(const char* phase) {
     D3d12PhaseStats stats;
-    if (ggml_d3d12_take_stats(&stats) && stats.calls > 0)
-        log_output(format_d3d12_phase(phase, stats));
+    if (!ggml_d3d12_take_stats(&stats) || stats.calls == 0)
+        return;
+    log_output(format_d3d12_phase(phase, stats));
+    const std::string per = format_d3d12_dispatch_profile(phase, stats.dispatch);
+    if (!per.empty())
+        log_output(per);
+    if (!stats.layer.empty())
+        log_output(format_d3d12_layer_profile(phase, stats.layer));
 }
 
 static_assert(kGgufNThreadsMax == GGML_MAX_N_THREADS,

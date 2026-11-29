@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -31,10 +32,16 @@ namespace xllama {
 inline void llama_bridge_log(ggml_log_level level, const char* text, void*) noexcept {
     if (!text)
         return;
+    // GGML_SCHED_DEBUG is set by LocalState\d3d12-sched-debug.txt. Keep its
+    // split headers and per-node lines (both D3D12 and CPU) so the log shows
+    // exactly which ops still break a GPU split.
+    const bool sched_debug = std::getenv("GGML_SCHED_DEBUG") != nullptr;
     const bool keep = level == GGML_LOG_LEVEL_WARN || level == GGML_LOG_LEVEL_ERROR ||
                       std::strstr(text, "buffer size") || std::strstr(text, "offload") ||
                       std::strstr(text, "graph splits") || std::strstr(text, "splits =") ||
-                      std::strstr(text, "D3D12") || std::strstr(text, "Flash Attention");
+                      std::strstr(text, "D3D12") || std::strstr(text, "Flash Attention") ||
+                      (sched_debug && (std::strstr(text, "## SPLIT") ||
+                                       std::strstr(text, "node #")));
     if (!keep)
         return;
     try {
