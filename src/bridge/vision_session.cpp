@@ -15,16 +15,18 @@
     #include "llama_gpu.h"
     #include "mtmd-helper.h"
     #include "mtmd.h"
-    #include "xllama/ggml_d3d12.h"
-    #include "xllama/local_knob.h"
     #include "stb/stb_image.h"
+    #include "xllama/ggml_d3d12.h"
     #include "xllama/llama_raii.h"
+    #include "xllama/local_knob.h"
     #include "xllama/memory_admission.h"
 
     #include <algorithm>
     #include <atomic>
+    #include <chrono>
     #include <climits>
     #include <cstddef>
+    #include <cstdio>
     #include <cstring>
     #include <mutex>
     #include <optional>
@@ -159,10 +161,8 @@ bool vision_load(const std::string& gguf_path, const std::string& mmproj_path, s
         // mparams device-free (CPU) elsewhere, including the Linux host.
         // d3d12-vision-cpu.txt forces the vision LLM onto the CPU while the
         // mtmd encoder is CPU anyway; used to isolate backend failures.
-        const bool vision_cpu =
-            d3d12_flag_enabled(read_local_text("d3d12-vision-cpu.txt"));
-        const int applied =
-            vision_cpu ? 0 : apply_gguf_gpu_layers(kVisionAllLayers, mp, gguf_path);
+        const bool vision_cpu = d3d12_flag_enabled(read_local_text("d3d12-vision-cpu.txt"));
+        const int applied = vision_cpu ? 0 : apply_gguf_gpu_layers(kVisionAllLayers, mp, gguf_path);
         log_output(std::string("[xllama] vision: llm_gpu=") + (applied > 0 ? "1" : "0") + "\n");
         int n_ctx = gguf_context_length(gguf_path);
         if (n_ctx <= 0)
@@ -246,6 +246,11 @@ bool vision_generate(const VisionRequest& request, VisionResult* result) {
 
     try {
         log_output("[xllama] vision: generate begin\n");
+        const auto t_begin = std::chrono::steady_clock::now();
+        const auto elapsed_ms = [](std::chrono::steady_clock::time_point a,
+                                   std::chrono::steady_clock::time_point b) {
+            return std::chrono::duration<double, std::milli>(b - a).count();
+        };
         const char* marker = mtmd_get_marker(r.state.mctx.get());
         if (!marker || !*marker || request.prompt.find(marker) == std::string::npos)
             return set_err("prompt is missing the media marker");
@@ -300,6 +305,16 @@ bool vision_generate(const VisionRequest& request, VisionResult* result) {
                                     static_cast<int32_t>(llama_n_batch(r.state.ctx.get())),
                                     /*logits_last=*/true, &n_past) != 0)
             return set_err("failed to evaluate prompt + image");
+        const auto t_prefill = std::chrono::steady_clock::now();
+        {
+            const double ms = elapsed_ms(t_begin, t_prefill);
+            char msg[160];
+            std::snprintf(msg, sizeof(msg),
+                          "[xllama] vision: prefill tokens=%d ms=%.0f tok_s=%.2f\n",
+                          static_cast<int>(n_past), ms,
+                          ms > 0.0 ? static_cast<double>(n_past) * 1000.0 / ms : 0.0);
+            log_output(msg);
+        }
 
         const int budget =
             std::max(1, std::min(request.max_tokens, r.state.n_ctx - static_cast<int>(n_past)));
@@ -310,13 +325,23 @@ bool vision_generate(const VisionRequest& request, VisionResult* result) {
             return set_err("failed to allocate vision decode batch");
         }
         log_output("[xllama] vision: sample\n");
+        std::chrono::steady_clock::time_point t_first{};
+        int decoded = 0;
         for (int i = 0; i < budget; ++i) {
             llama_token tok = llama_sampler_sample(r.state.sampler.get(), r.state.ctx.get(), -1);
             log_output("[xllama] vision: sampled\n");
             llama_sampler_accept(r.state.sampler.get(), tok);
             if (llama_vocab_is_eog(r.state.vocab, tok))
                 break;
+            if (decoded == 0) {
+                t_first = std::chrono::steady_clock::now();
+                const double ttft = elapsed_ms(t_begin, t_first);
+                char msg[128];
+                std::snprintf(msg, sizeof(msg), "[xllama] vision: ttft_ms=%.0f\n", ttft);
+                log_output(msg);
+            }
             append_piece(out, r.state.vocab, tok);
+            ++decoded;
             log_output("[xllama] vision: piece\n");
             if (i + 1 == budget)
                 break;
@@ -335,6 +360,15 @@ bool vision_generate(const VisionRequest& request, VisionResult* result) {
             log_output("[xllama] vision: decoded token\n");
         }
         llama_batch_free(batch);
+        {
+            const auto t_end = std::chrono::steady_clock::now();
+            const double ms = decoded > 1 ? elapsed_ms(t_first, t_end) : 0.0;
+            char msg[160];
+            std::snprintf(msg, sizeof(msg),
+                          "[xllama] vision: decode tokens=%d ms=%.0f tok_s=%.2f\n", decoded, ms,
+                          ms > 0.0 ? static_cast<double>(decoded - 1) * 1000.0 / ms : 0.0);
+            log_output(msg);
+        }
         result->text = std::move(out);
         result->error.clear();
         result->ok = true;

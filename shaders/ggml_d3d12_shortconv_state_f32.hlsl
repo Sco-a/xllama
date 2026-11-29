@@ -25,7 +25,7 @@ StructuredBuffer<float> Bx : register(t0);
 RWByteAddressBuffer State : register(u1);
 
 [numthreads(NUM_THREADS, 1, 1)]
-void CSMain(uint tid : SV_GroupThreadID, uint gid : SV_GroupID) {
+void CSMain(uint tid : SV_GroupThreadID, uint3 gid : SV_GroupID) {
     const uint ch = gid.x * NUM_THREADS + tid;
     if (ch >= n_embd)
         return;

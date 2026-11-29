@@ -104,6 +104,10 @@ bool model_is_smollm3(const std::string& model_id) {
            b.find("smol_lm3") != std::string::npos;
 }
 
+bool model_is_smolvlm(const std::string& model_id) {
+    return to_lower(model_basename(model_id)).find("smolvlm") != std::string::npos;
+}
+
 bool model_is_thinking(const std::string& model_id) {
     const std::string id = to_lower(model_basename(model_id));
     // Catalogue / file ids like lfm25-1.2b-thinking, LFM2.5-1.2B-Thinking-….
@@ -125,7 +129,8 @@ bool model_supports_additive_reasoning(const std::string& model_id) {
     // thinking marker in the prompt. Keep it narrow: the "-thinking" and
     // "a1b" ids already emit their own reasoning (only the legacy off refusal
     // applies there), and the small 230M/350M ids do not reason at all.
-    const bool lfm = id.find("lfm25") != std::string::npos || id.find("lfm2.5") != std::string::npos;
+    const bool lfm =
+        id.find("lfm25") != std::string::npos || id.find("lfm2.5") != std::string::npos;
     const bool small = id.find("1.2b") != std::string::npos || id.find("1_2b") != std::string::npos;
     return lfm && small && id.find("instruct") != std::string::npos && !model_is_thinking(model_id);
 }
@@ -283,6 +288,23 @@ ChatFormat chat_format_for(const std::string& model_id, bool thinking) {
         f.gen_suffix = thinking ? "" : "<think>\n\n</think>\n";
         f.gen_suffix_in_history = !thinking;
         f.strip_thinking_content = thinking;
+    } else if (model_is_smolvlm(model_id)) {
+        // SmolVLM (SmolLM2 135M + SigLIP): llama.cpp LLM_CHAT_TEMPLATE_SMOLVLM.
+        // <|im_start|> is the BOS, roles are "User: "/"Assistant: ", turns close
+        // with <end_of_utterance>, and generation starts at a bare "Assistant:".
+        // render_prompt special-cases the two spaces so the header stays bare.
+        f.kind = ChatFormatKind::SmolVLM;
+        f.bos = "<|im_start|>";
+        f.turn_open = "";
+        f.turn_close = "<end_of_utterance>\n";
+        f.role_sep = "";
+        f.user_tag = "User: ";
+        f.assistant_tag = "Assistant: ";
+        f.system_tag = "";
+        f.system_sep = "";
+        f.system_style = SystemStyle::DedicatedTurn;
+        f.stop_sequences = {"<end_of_utterance>"};
+        f.gen_suffix = {};
     } else {
         f.kind = ChatFormatKind::ChatML;
         f.turn_open = "<|im_start|>";
@@ -311,11 +333,11 @@ ChatFormat chat_format_for(const std::string& model_id, bool thinking) {
     return f;
 }
 
-ChatFormat chat_format_for_decision(const std::string& model_id, const ReasoningDecision& decision) {
+ChatFormat chat_format_for_decision(const std::string& model_id,
+                                    const ReasoningDecision& decision) {
     // Additive path: a caller that still passes only a bool (or a model with no
     // declaration) gets exactly the historical template.
-    if (!model_supports_additive_reasoning(model_id) ||
-        decision.budget == kReasoningBudgetUnset)
+    if (!model_supports_additive_reasoning(model_id) || decision.budget == kReasoningBudgetUnset)
         return chat_format_for(model_id, decision.thinking);
 
     ChatFormat f = chat_format_for(model_id, /*thinking=*/false);
@@ -359,6 +381,11 @@ std::string ChatFormat::render_system_prefix(const std::string& system) const {
                "\nReasoning Mode: " + (strip_thinking_content ? "/think" : "/no_think") +
                "\n\n## Custom Instructions\n\n" + instructions + "\n\n" + turn_close;
     }
+    if (kind == ChatFormatKind::SmolVLM) {
+        // "<|im_start|>" is the BOS, then the system text and a blank line; no
+        // closing token (LLM_CHAT_TEMPLATE_SMOLVLM in llama-chat.cpp).
+        return system.empty() ? bos : bos + system + "\n\n";
+    }
     if (system_style == SystemStyle::DedicatedTurn)
         return bos + turn_open + system_tag + role_sep + system + turn_close;
     return bos;
@@ -373,6 +400,18 @@ std::string ChatFormat::render_prompt(const std::string& system,
     // the LAN API always pass kDefaultSystemPrompt or the coding default today)
     // or merged into the first user turn (Gemma 3).
     std::string p = render_system_prefix(system);
+
+    if (kind == ChatFormatKind::SmolVLM) {
+        // SmolVLM golden (llama-chat.cpp SMOLVLM): no per-turn open token; the
+        // user/assistant labels carry the space and the generation header is a
+        // bare "Assistant:".
+        for (const ChatTurn& t : history) {
+            p += "User: " + t.user + "<end_of_utterance>\n";
+            p += "Assistant: " + t.assistant + "<end_of_utterance>\n";
+        }
+        p += "User: " + final_user + "<end_of_utterance>\nAssistant:";
+        return p;
+    }
 
     bool sys_pending = (system_style == SystemStyle::MergeIntoFirstUser) && !system.empty();
     auto user_content = [&](const std::string& u) -> std::string {

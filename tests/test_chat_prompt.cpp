@@ -637,6 +637,29 @@ TEST_CASE("smollm3 detection and existing chat formats") {
     CHECK(chat_format_for("qwen25-coder-1.5b").kind == ChatFormatKind::ChatML);
 }
 
+TEST_CASE("smolvlm detection and chat template") {
+    for (const char* id : {"smolvlm-256m", "SmolVLM-256M-Instruct-Q8_0.gguf",
+                           "models/smolvlm-256m/SmolVLM-256M-Instruct-Q8_0.gguf"}) {
+        CHECK(model_is_smolvlm(id));
+        CHECK(chat_format_for(id).kind == ChatFormatKind::SmolVLM);
+    }
+    CHECK_FALSE(model_is_smolvlm("smollm2-360m-cpu-int4"));
+    CHECK_FALSE(model_is_smolvlm("SmolLM3-3B-Q4_K_M.gguf"));
+    // Golden follows llama-chat.cpp LLM_CHAT_TEMPLATE_SMOLVLM: BOS, system and
+    // a blank line, "User: …<end_of_utterance>", bare "Assistant:" header.
+    const ChatFormat f = chat_format_for("smolvlm-256m");
+    CHECK(f.render_system_prefix("sys") == "<|im_start|>sys\n\n");
+    CHECK(f.render_prompt("sys", {}, "hi") ==
+          "<|im_start|>sys\n\nUser: hi<end_of_utterance>\nAssistant:");
+    const std::vector<ChatTurn> history = {{"u1", "a1"}};
+    CHECK(f.render_prompt("", history, "u2") ==
+          "<|im_start|>User: u1<end_of_utterance>\nAssistant: "
+          "a1<end_of_utterance>\nUser: u2<end_of_utterance>\nAssistant:");
+    // The #169 pin stays the exact head of the cold prompt.
+    CHECK(f.render_prompt("sys", history, "u2").rfind(f.render_system_prefix("sys"), 0) == 0);
+    CHECK(f.stop_sequences == std::vector<std::string>{"<end_of_utterance>"});
+}
+
 TEST_CASE("olmoe detection and chat template") {
     for (const char* id :
          {"olmoe-1b-7b", "OLMoE-1B-7B-0125-Instruct-Q3_K_S.gguf", "olmo-e-1b", "olmo_e-1b",

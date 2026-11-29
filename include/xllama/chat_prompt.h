@@ -62,6 +62,11 @@ bool model_is_olmoe(const std::string& model_id);
 // case-insensitive, basename only).
 bool model_is_smollm3(const std::string& model_id);
 
+// True for SmolVLM ids or filenames ("smolvlm", case-insensitive, basename
+// only). SmolVLM shares SmolLM2's vocabulary but not the ChatML template: its
+// turns are "User: …<end_of_utterance>" and a bare "Assistant:" header.
+bool model_is_smolvlm(const std::string& model_id);
+
 // True for models that emit chain-of-thought inside <think>…</think> before the
 // user-visible answer (basename contains "thinking", e.g. lfm25-1.2b-thinking).
 // These keep plain ChatML with no Qwen3 no-think prefill; postprocess strips
@@ -116,7 +121,7 @@ bool apply_stop_sequences(std::string& output, const std::vector<std::string>& s
 // a per-model generation suffix. Built via chat_format_for().
 // ---------------------------------------------------------------------------
 
-enum class ChatFormatKind { ChatML, Gemma, Llama3, Phi3, Granite, Olmoe, SmolLM3 };
+enum class ChatFormatKind { ChatML, Gemma, Llama3, Phi3, Granite, Olmoe, SmolLM3, SmolVLM };
 
 // How the system prompt is emitted.
 // - DedicatedTurn: its own turn (ChatML / Llama-3 / Gemma 4 system role).
