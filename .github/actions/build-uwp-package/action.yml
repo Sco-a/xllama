@@ -63,6 +63,29 @@ runs:
         print(f"vcxproj source inventory OK: {checked} literal items checked")
         PY
 
+    - name: Set up compiler cache (sccache)
+      uses: mozilla-actions/sccache-action@v0.0.11
+
+    - name: Prepare sccache cl wrapper
+      # MSBuild's CL task runs CLToolPath\CLToolExe. The wrapper forwards the
+      # real cl.exe through sccache; /Z7 (uwp/Directory.Build.props) makes the
+      # object files self-contained and cacheable across fresh checkouts.
+      shell: pwsh
+      run: |
+        $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+        if (-not (Test-Path $vswhere)) { Write-Error "vswhere.exe not found"; exit 1 }
+        $cl = & $vswhere -latest -find "VC\Tools\MSVC\**\bin\HostX64\x64\cl.exe" |
+              Select-Object -First 1
+        if (-not $cl) { Write-Error "cl.exe not found via vswhere"; exit 1 }
+        $scc = $env:SCCACHE_PATH
+        if (-not $scc) { $scc = "sccache.exe" }
+        $dir = Join-Path $env:RUNNER_TEMP "sccache-cl"
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        $bat = "@echo off`r`n`"$scc`" `"$cl`" %*`r`n"
+        Set-Content -Path (Join-Path $dir "cl.bat") -Value $bat -Encoding ASCII
+        Write-Host "sccache wrapper: $dir\cl.bat -> $cl"
+        Write-Host "sccache binary:  $scc"
+
     - name: Checkout llama.cpp submodule + apply AppContainer guards
       if: inputs.variant == 'llamacpp' || inputs.variant == 'unified'
       shell: bash
@@ -71,13 +94,33 @@ runs:
         bash scripts/apply-llama-patches.sh
         python scripts/check-uwp-sources.py
 
+    - name: Cache NuGet packages
+      uses: actions/cache@v4
+      with:
+        path: |
+          uwp/packages
+          ~/.nuget/packages
+        key: nuget-${{ runner.os }}-${{ hashFiles('uwp/packages.config') }}
+        restore-keys: |
+          nuget-${{ runner.os }}-
+
     - name: Restore NuGet packages
       shell: pwsh
       working-directory: uwp
       run: nuget restore packages.config -PackagesDirectory packages -NonInteractive
 
-    - name: Download pinned patched runtime DLLs (vendor-dlls-v1)
+    - name: Cache patched runtime DLLs
       if: inputs.patched == 'true'
+      id: vendor-cache
+      uses: actions/cache@v4
+      with:
+        path: |
+          vendor/onnxruntime-patched/win-x64
+          vendor/onnxruntime-genai-patched/win-x64
+        key: vendor-dlls-${{ runner.os }}-${{ hashFiles('vendor/onnxruntime-patched/SHA256SUMS', 'vendor/onnxruntime-genai-patched/SHA256SUMS') }}
+
+    - name: Download pinned patched runtime DLLs (vendor-dlls-v1)
+      if: inputs.patched == 'true' && steps.vendor-cache.outputs.cache-hit != 'true'
       env:
         GH_TOKEN: ${{ github.token }}
       shell: bash
@@ -157,8 +200,20 @@ runs:
         }
         Write-Host "Both patched DLLs match NuGet installs."
 
+    - name: Cache D3D12 shader headers
+      id: dxil-cache
+      uses: actions/cache@v4
+      with:
+        path: shaders/generated
+        key: dxil-${{ runner.os }}-${{ hashFiles('shaders/**/*.hlsl', 'shaders/**/*.hlsli', 'scripts/compile-gpugemv-fxc.ps1') }}
+
     - name: Build UWP package
       shell: pwsh
+      env:
+        SCCACHE_GHA_ENABLED: "true"
+        SCCACHE_BASEDIRS: ${{ github.workspace }}
+        XLLAMA_CCACHE_CL_DIR: ${{ runner.temp }}\sccache-cl
+        XLLAMA_DXIL_CACHED: ${{ steps.dxil-cache.outputs.cache-hit == 'true' && '1' || '0' }}
       run: |
         $buildArgs = @{
           Configuration = 'Release'
