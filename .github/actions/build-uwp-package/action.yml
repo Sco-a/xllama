@@ -20,6 +20,10 @@ inputs:
   build_revision:
     description: "MSIX version Revision (usually github.run_number)"
     required: true
+  bundle_vl:
+    description: "Bundle LFM2.5-VL-1.6B + mmproj inside the MSIX (llamacpp lane only)"
+    required: false
+    default: "false"
 
 runs:
   using: composite
