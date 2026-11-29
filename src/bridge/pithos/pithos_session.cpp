@@ -143,9 +143,16 @@ int gpu_init(void* dev, const PithosModel* m, int n_ctx, int n_batch, char* info
                       s->weights.size(), ok);
         log_output(msg);
     }
-    std::vector<unsigned char> zero(std::max<std::size_t>(layout.scratch_bytes, 256), 0);
+    // One zero buffer backs scratch, KV and conv. It must be as large as the
+    // LARGEST of them: sizing it for scratch (9 MiB) and passing kv_bytes
+    // (100 MiB at n_ctx=8192) made P1 read past the vector and the AV surfaced
+    // as an "unknown exception" during create.
+    const std::size_t zero_bytes =
+        std::max({layout.scratch_bytes, layout.kv_bytes, layout.conv_bytes, std::size_t{256}});
+    std::vector<unsigned char> zero(zero_bytes, 0);
     ok = ok && persistent("sw", layout.sw, layout.sw_len, s->sw) &&
-         persistent("scratch", zero.data(), zero.size(), s->scratch) &&
+         persistent("scratch", zero.data(), std::max<std::size_t>(layout.scratch_bytes, 256),
+                    s->scratch) &&
          persistent("kv", zero.data(), std::max<std::size_t>(layout.kv_bytes, 256), s->kv) &&
          persistent("conv", zero.data(), std::max<std::size_t>(layout.conv_bytes, 256), s->cs);
     std::free(layout.sw);
