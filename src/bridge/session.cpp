@@ -559,11 +559,15 @@ inline bool pithos_model_supported(const std::string& gguf_path, std::string* re
     if (arch >= 0 && gguf_get_kv_type(g, arch) == GGUF_TYPE_STRING) {
         const std::string a = pithos_lower(gguf_get_val_str(g, arch));
         const int64_t embd = gguf_find_tensor(g, "token_embd.weight");
-        ok = a == "lfm2" && embd >= 0 && gguf_get_tensor_type(g, embd) == GGML_TYPE_Q4_K;
+        // P3 dequantizes embedding rows for both types and P2 has MM kernels
+        // for both; LFM2.5-1.2B Q4_K_M ships a Q6_K token_embd with the output
+        // tensor tied to it, so Q4_K-only would reject the shipped quant.
+        const int et = embd >= 0 ? static_cast<int>(gguf_get_tensor_type(g, embd)) : -1;
+        ok = a == "lfm2" && (et == GGML_TYPE_Q4_K || et == GGML_TYPE_Q6_K);
     }
     gguf_free(g);
     if (!ok && reason)
-        *reason = "model is not LFM2.5 with Q4_K embeddings";
+        *reason = "model is not LFM2.5 with Q4_K/Q6_K embeddings";
     return ok;
 }
 
