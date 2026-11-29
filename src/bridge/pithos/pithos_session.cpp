@@ -10,6 +10,7 @@
 #include "pithos_dx.h"
 #include "pithos_forward.h"
 #include "xllama/chat_prompt.h"
+#include "xllama/platform.h"
 
 #include <algorithm>
 #include <cctype>
@@ -89,6 +90,18 @@ int gpu_init(void* dev, const PithosModel* m, int n_ctx, int n_batch, char* info
     s->o_x = layout.o_x;
     s->o_logits = layout.o_logits;
     s->kv_half = layout.kv_bytes / 2;
+    {
+        char msg[192];
+        std::size_t total = 0;
+        for (int i = 0; i < layout.nweights; ++i)
+            total += static_cast<std::size_t>(layout.weights[i].rows) * layout.weights[i].row_bytes;
+        std::snprintf(msg, sizeof(msg),
+                      "[xllama] pithos: plan nweights=%d bytes=%zu sw=%zu scratch=%zu kv=%zu "
+                      "conv=%zu\n",
+                      layout.nweights, total, layout.sw_len, layout.scratch_bytes, layout.kv_bytes,
+                      layout.conv_bytes);
+        log_output(msg);
+    }
     int ok = 1;
     for (int i = 0; i < layout.nweights && ok; ++i) {
         const PithosWeight& w = layout.weights[i];
@@ -100,20 +113,35 @@ int gpu_init(void* dev, const PithosModel* m, int n_ctx, int n_batch, char* info
         u.repack_q6k = w.kernel == PITHOS_MM_Q6_K;
         PithosGpuBuffer buf{};
         ok = pithos_gpu_upload(s->gpu, &u, &buf);
-        if (ok)
+        if (ok) {
             s->weights.push_back(buf);
+        } else {
+            char msg[224];
+            std::snprintf(msg, sizeof(msg),
+                          "[xllama] pithos: weight upload failed i=%d kernel=%d rows=%d K=%d "
+                          "row_bytes=%zu gpu_row=%zu bytes=%zu\n",
+                          i, w.kernel, w.rows, w.K, w.row_bytes, w.gpu_row, u.bytes);
+            log_output(msg);
+        }
     }
-    auto persistent = [&](const void* host, std::size_t bytes, PithosGpuBuffer& out) {
+    auto persistent = [&](const char* what, const void* host, std::size_t bytes,
+                          PithosGpuBuffer& out) {
         PithosGpuUpload u{};
         u.host = host;
         u.bytes = bytes;
-        return pithos_gpu_upload(s->gpu, &u, &out);
+        if (pithos_gpu_upload(s->gpu, &u, &out))
+            return true;
+        char msg[160];
+        std::snprintf(msg, sizeof(msg), "[xllama] pithos: %s upload failed bytes=%zu\n", what,
+                      bytes);
+        log_output(msg);
+        return false;
     };
     std::vector<unsigned char> zero(std::max<std::size_t>(layout.scratch_bytes, 256), 0);
-    ok = ok && persistent(layout.sw, layout.sw_len, s->sw) &&
-         persistent(zero.data(), zero.size(), s->scratch) &&
-         persistent(zero.data(), std::max<std::size_t>(layout.kv_bytes, 256), s->kv) &&
-         persistent(zero.data(), std::max<std::size_t>(layout.conv_bytes, 256), s->cs);
+    ok = ok && persistent("sw", layout.sw, layout.sw_len, s->sw) &&
+         persistent("scratch", zero.data(), zero.size(), s->scratch) &&
+         persistent("kv", zero.data(), std::max<std::size_t>(layout.kv_bytes, 256), s->kv) &&
+         persistent("conv", zero.data(), std::max<std::size_t>(layout.conv_bytes, 256), s->cs);
     std::free(layout.sw);
     if (!ok) {
         set_info(info, infolen, "Pithos weight/state upload failed");
@@ -325,13 +353,17 @@ class ForwardAdapter final : public pithos::Forward {
         cfg.shaders = shaders;
         cfg.shader_count = 13;
         if (!pithos_gpu_init(&state->gpu, &cfg, info, sizeof(info))) {
+            log_output(std::string("[xllama] pithos: D3D12 init failed: ") + info + "\n");
             if (err)
                 *err = std::string("Pithos D3D12 init: ") + info;
             return false;
         }
-        // P3 caps a prefill chunk at 64 itself; pass the C4 logical batch as
-        // the upper bound so n_ctx/n_batch/n_ubatch come from the same resolver.
-        const int batch = std::max(1, std::max(n_batch, n_ubatch));
+        log_output(std::string("[xllama] pithos: D3D12 init ok: ") + info + "\n");
+        // P3 caps a prefill chunk at PITHOS_PREFILL_CHUNK itself. Passing the
+        // C4 logical batch (2048) sized the scratch for 2048 columns, 247 MiB
+        // of GPU state for a forward that never runs more than 64: cap it so
+        // the upload and the resident budget match what the plan executes.
+        const int batch = std::max(1, std::min(PITHOS_PREFILL_CHUNK, std::max(n_batch, n_ubatch)));
         m_ctx.reset(
             pithos_forward_create(&m_model, state.get(), &kOps, n_ctx, batch, info, sizeof(info)));
         if (!m_ctx || pithos_forward_lost(m_ctx.get())) {
