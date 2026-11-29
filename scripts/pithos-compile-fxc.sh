@@ -78,6 +78,7 @@ head = '''/* pithos_kernels_dx.h - DXBC bytecode for the Pithos D3D12 compute ke
  */
 #ifndef XLLAMA_PITHOS_KERNELS_DX_H
 #define XLLAMA_PITHOS_KERNELS_DX_H
+// clang-format off
 
 '''
 blocks = []
@@ -88,6 +89,6 @@ for n in names:
     if not m or m.group(1) != 'g_' + n + '[]':
         raise SystemExit('pithos-fxc: no bytecode array for ' + n)
     blocks.append(m.group(0).replace('const BYTE ', 'const unsigned char '))
-open(out, 'w', encoding='utf-8').write(head + '\n\n'.join(blocks) + '\n\n#endif /* XLLAMA_PITHOS_KERNELS_DX_H */\n')
+open(out, 'w', encoding='utf-8').write(head + '\n\n'.join(blocks) + '\n\n// clang-format on\n#endif /* XLLAMA_PITHOS_KERNELS_DX_H */\n')
 print('[pithos-fxc] ok:', out, len(blocks), 'kernels')
 PY

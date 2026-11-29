@@ -7,6 +7,7 @@
  */
 #ifndef XLLAMA_PITHOS_KERNELS_DX_H
 #define XLLAMA_PITHOS_KERNELS_DX_H
+// clang-format off
 
 const unsigned char g_mm_q4_K[] =
 {
@@ -15389,4 +15390,5 @@ const unsigned char g_attn_chunk[] =
       0,   1,  62,   0,   0,   1
 };
 
+// clang-format on
 #endif /* XLLAMA_PITHOS_KERNELS_DX_H */
