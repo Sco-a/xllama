@@ -7,6 +7,7 @@
 
     #include "xllama/ggml_d3d12.h"
     #include "xllama/d3d12_quant_cache.h"
+    #include "xllama/local_knob.h"
 
     #include "ggml-cpu.h"
 
@@ -468,6 +469,14 @@ const char* d3d12_selftest_csv_header() {
     return "type,n,k,ncols,rel_err,gpu_ms,packed_gbs,ok,d3d12_ran,host,date,error\n";
 }
 
+bool d3d12_flash_attn_enabled() {
+    #ifdef _WIN32
+    return d3d12_flag_enabled(read_local_text("d3d12-flash-attn.txt"));
+    #else
+    return false;
+    #endif
+}
+
 bool d3d12_flag_enabled(std::string_view config) {
     const auto first = config.find_first_not_of(" \t\r\n");
     if (first == std::string_view::npos || config[first] != '1')
@@ -919,6 +928,10 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
             #define XLLAMA_D3D12_HAS_SWIGLU 1
             #include "ggml_d3d12_swiglu_f32_dxil.h"
         #endif
+        #if __has_include("ggml_d3d12_flash_attn_f16_dxil.h")
+            #define XLLAMA_D3D12_HAS_FA 1
+            #include "ggml_d3d12_flash_attn_f16_dxil.h"
+        #endif
         #if __has_include("ggml_d3d12_gemm_q4_0_f32x_dxil.h") &&                  \
                           __has_include("ggml_d3d12_mmv_q4_0_f32x_t64_dxil.h") && \
                                         __has_include("ggml_d3d12_mmv_q4_0_f32x_t128_dxil.h")
@@ -991,7 +1004,9 @@ struct Gpu {
     // A2 elementwise kernels. `elementwise` also means the root signature has
     // the extra t1 SRV; the three `*_ready` flags are per created PSO.
     ComPtr<ID3D12PipelineState> pso_rmsnorm, pso_silu, pso_elem_add, pso_mul, pso_ssm_conv;
-    ComPtr<ID3D12PipelineState> pso_softmax, pso_swiglu;
+    ComPtr<ID3D12PipelineState> pso_softmax, pso_swiglu, pso_fa;
+    bool flash_attn = false, fa_ready = false;
+    int fa_k_param = -1, fa_v_param = -1, fa_mask_param = -1; // t2/t3/t4 root indices
     bool elementwise = false; // elementwise knob, plus t1 when ssmconv/softmax is on
     bool ssmconv = false;     // d3d12-ssmconv.txt, independent opt-in
     bool softmax = false;     // d3d12-softmax.txt, independent opt-in
@@ -1071,12 +1086,12 @@ bool f32x_gemm(const Gpu& g, const ggml_tensor* node) {
     return f32x_available(g, node) && node->ne[1] >= kD3d12GemmTile;
 }
 
-// `with_rope` adds u2 (the ROPE cos/sin table); `with_t1` adds an SRV in t1
-// for A2's elementwise ADD. Without both knobs the signature is the original
-// four-parameter one every other kernel was built against.
+// `with_rope` adds u2 (ROPE table), `with_t1` adds an SRV in t1 (elementwise
+// ADD / FA Q), `with_fa` adds SRVs t2/t3/t4 for K/V/mask. With no knobs the
+// signature is the original four-parameter one the other kernels were built on.
 ComPtr<ID3D12RootSignature> make_root_sig(ID3D12Device* device, bool with_rope, bool with_t1,
-                                          std::string* err) {
-    D3D12_ROOT_PARAMETER p[6] = {};
+                                          bool with_fa, std::string* err) {
+    D3D12_ROOT_PARAMETER p[9] = {};
     p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     p[0].Constants.ShaderRegister = 0;
     p[0].Constants.Num32BitValues = 8;
@@ -1093,9 +1108,16 @@ ComPtr<ID3D12RootSignature> make_root_sig(ID3D12Device* device, bool with_rope, 
         ++nparams;
     }
     if (with_t1) {
-        p[nparams].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV; // t1 elementwise ADD
+        p[nparams].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV; // t1 elementwise ADD / FA Q
         p[nparams].Descriptor.ShaderRegister = 1;
         ++nparams;
+    }
+    if (with_fa) {
+        for (UINT reg = 2; reg <= 4; ++reg) {
+            p[nparams].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+            p[nparams].Descriptor.ShaderRegister = reg; // t2 K, t3 V, t4 mask
+            ++nparams;
+        }
     }
     for (int i = 0; i < nparams; ++i)
         p[i].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
@@ -1193,33 +1215,43 @@ bool init_gpu(Gpu& g) {
     }
     g.fence_timeout_ms = parse_fence_timeout_ms(read_local_text("d3d12-fence-timeout-ms.txt"));
     g.rope = d3d12_flag_enabled(read_local_text("d3d12-rope.txt"));
+        #ifdef XLLAMA_D3D12_HAS_FA
+    g.flash_attn = d3d12_flash_attn_enabled();
+        #endif
         #ifdef XLLAMA_D3D12_HAS_ELEM
     g.elementwise = d3d12_flag_enabled(read_local_text("d3d12-elementwise.txt"));
     g.ssmconv = d3d12_flag_enabled(read_local_text("d3d12-ssmconv.txt"));
     g.softmax = d3d12_flag_enabled(read_local_text("d3d12-softmax.txt"));
     g.swiglu = d3d12_flag_enabled(read_local_text("d3d12-swiglu.txt"));
         #endif
-    const bool need_t1 = g.elementwise || g.ssmconv || g.softmax;
-    g.root = make_root_sig(g.device.Get(), g.rope, need_t1, &err);
+    const bool need_t1 = g.elementwise || g.ssmconv || g.softmax || g.flash_attn;
+    g.root = make_root_sig(g.device.Get(), g.rope, need_t1, g.flash_attn, &err);
     if (!g.root && need_t1) {
-        // Lose the optional t1 SRV before losing the backend altogether.
-        log_output("[xllama] d3d12: elementwise t1 signature unavailable: " + err + "\n");
+        // Lose the optional SRVs before losing the backend altogether.
+        log_output("[xllama] d3d12: elementwise/FA signature unavailable: " + err + "\n");
         g.elementwise = false;
         g.ssmconv = false;
         g.softmax = false;
+        g.flash_attn = false;
         err.clear();
-        g.root = make_root_sig(g.device.Get(), g.rope, false, &err);
+        g.root = make_root_sig(g.device.Get(), g.rope, false, false, &err);
     }
     if (!g.root && g.rope) {
         log_output("[xllama] d3d12: ROPE unavailable: " + err + "\n");
         g.rope = false;
         err.clear();
-        g.root = make_root_sig(g.device.Get(), false, false, &err);
+        g.root = make_root_sig(g.device.Get(), false, false, false, &err);
     }
     if (!g.root)
         return false;
-    if (g.elementwise || g.ssmconv || g.softmax)
+    if (g.elementwise || g.ssmconv || g.softmax || g.flash_attn) {
         g.t1_param = g.rope ? 5 : 4;
+        if (g.flash_attn) {
+            g.fa_k_param = g.t1_param + 1;
+            g.fa_v_param = g.t1_param + 2;
+            g.fa_mask_param = g.t1_param + 3;
+        }
+    }
     const void* blobs[kPsoCount][2] = {{kGgmlD3d12MmvQ40T64Dxil, kGgmlD3d12MmvQ40T128Dxil},
                                        {kGgmlD3d12MmvQ4KT64Dxil, kGgmlD3d12MmvQ4KT128Dxil},
                                        {kGgmlD3d12MmvQ6KT64Dxil, kGgmlD3d12MmvQ6KT128Dxil},
@@ -1368,6 +1400,28 @@ bool init_gpu(Gpu& g) {
     log_output(std::string("[xllama] d3d12: f32x=") + (g.f32x ? "1" : "0") + " gemm=" +
                (g.f32x_gemm_ready ? "1" : "0") + " mmv64=" + (g.f32x_mmv_ready[0] ? "1" : "0") +
                " mmv128=" + (g.f32x_mmv_ready[1] ? "1" : "0") + "\n");
+        #ifdef XLLAMA_D3D12_HAS_FA
+    if (g.flash_attn) {
+        D3D12_COMPUTE_PIPELINE_STATE_DESC pd = {};
+        pd.pRootSignature = g.root.Get();
+        pd.CS.pShaderBytecode = kGgmlD3d12FlashAttnF16Dxil;
+        pd.CS.BytecodeLength = kGgmlD3d12FlashAttnF16DxilSize;
+        hr = g.device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&g.pso_fa));
+        if (FAILED(hr)) {
+            log_output("[xllama] d3d12: FLASH_ATTN PSO unavailable: " +
+                       d3d12c::hr_message("CreateComputePipelineState", hr) + "\n");
+            g.pso_fa.Reset();
+        } else {
+            g.fa_ready = true;
+        }
+    }
+        #else
+    if (g.flash_attn)
+        log_output("[xllama] d3d12: FLASH_ATTN blob absent; knob ignored\n");
+    g.flash_attn = false;
+        #endif
+    log_output(std::string("[xllama] d3d12: flash_attn=") + (g.flash_attn ? "1" : "0") +
+               " fa_ready=" + (g.fa_ready ? "1" : "0") + "\n");
     {
         D3D12_COMPUTE_PIPELINE_STATE_DESC pd = {};
         pd.pRootSignature = g.root.Get();
@@ -1853,7 +1907,8 @@ struct Op {
     std::size_t tab_off = 0; // ROPE: cos/sin table in g.xq
     int n_dims = 0;          // ROPE
     int mode = 0;            // ROPE
-    // A2 elementwise ops: 0 none, 1 RMS_NORM, 2 SiLU, 3 ADD, 4 MUL, 5 SSM_CONV.
+    // 0 none, 1 RMS_NORM, 2 SiLU, 3 ADD, 4 MUL, 5 SSM_CONV, 6 SOFT_MAX,
+    // 7 SWIGLU, 8 FLASH_ATTN.
     int elem = 0;
     std::size_t b_off = 0;   // second input staged in g.xq (ADD/MUL/X of SSM_CONV)
     std::uint32_t total = 0; // SiLU / ADD / MUL / SSM_CONV element count
@@ -1862,6 +1917,9 @@ struct Op {
     std::uint32_t sc_d = 0, sc_e = 0, sc_t = 0, sc_s = 0; // SSM_CONV / SOFT_MAX constants
     bool has_mask = false;                                // SOFT_MAX: t1 holds a mask
     bool f32x = false; // Q4_0 F32X: u1 is raw F32, xq_row is its byte stride
+    // FLASH_ATTN: Q=xq_off, K/V/mask=fa_k_off/fa_v_off/b_off; mask F16 staged.
+    std::size_t fa_k_off = 0, fa_v_off = 0;
+    std::uint32_t fa_dk = 64, fa_mask_stride = 0;
 };
 
 // Room for `count` per-dispatch timestamps. Caller holds g.mu, nothing in flight.
@@ -1938,6 +1996,8 @@ const char* dispatch_op_name(const ggml_tensor* node) {
         return "softmax";
     case GGML_OP_GLU:
         return "swiglu";
+    case GGML_OP_FLASH_ATTN_EXT:
+        return "flash_attn";
     default:
         return "mul_mat";
     }
@@ -1991,6 +2051,9 @@ D3d12DispatchKind dispatch_kind(const ggml_tensor* node, bool cols2 = false, boo
     } else if (node->op == GGML_OP_GLU) {
         k.op = "swiglu";
         k.threads = kD3d12SwigluThreads;
+    } else if (node->op == GGML_OP_FLASH_ATTN_EXT) {
+        k.op = "flash_attn";
+        k.threads = 256;
     } else if (node->op == GGML_OP_ROPE) {
         k.op = "rope";
         k.threads = kD3d12RopeThreads;
@@ -2088,6 +2151,14 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         c[0] = op.sc_d; // nc
                         c[1] = op.sc_e; // rows
                         c[2] = op.sc_t; // swapped
+                    } else if (op.elem == 8) {
+                        c[0] = op.sc_d;     // n_kv
+                        c[1] = op.sc_e;     // N
+                        c[2] = 32;          // n_head
+                        c[3] = 8;           // n_head_kv
+                        c[4] = op.fa_dk;    // 64
+                        c[5] = op.eps_bits; // scale bits
+                        c[6] = op.fa_mask_stride;
                     } else {
                         c[0] = op.elem == 1 ? static_cast<std::uint32_t>(node->ne[0])
                                             : (op.elem == 5 ? op.sc_d : op.total);
@@ -2107,6 +2178,8 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         cl->SetPipelineState(g.pso_softmax.Get());
                     else if (op.elem == 7)
                         cl->SetPipelineState(g.pso_swiglu.Get());
+                    else if (op.elem == 8)
+                        cl->SetPipelineState(g.pso_fa.Get());
                     else
                         cl->SetPipelineState(g.pso_elem_add.Get());
                     cl->SetComputeRoot32BitConstants(0, 8, c, 0);
@@ -2126,8 +2199,30 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         }
                         cl->SetComputeRootShaderResourceView(static_cast<UINT>(g.t1_param), t1);
                     }
+                    if (op.elem == 8) {
+                        if (g.t1_param < 0 || g.fa_k_param < 0 || g.fa_v_param < 0 ||
+                            g.fa_mask_param < 0) {
+                            missing_pso = true;
+                            return;
+                        }
+                        // t1 is Q; t2/t3/t4 are K/V/mask.
+                        cl->SetComputeRootShaderResourceView(static_cast<UINT>(g.t1_param),
+                                                             op.staged ? xq_va + op.xq_off
+                                                                       : tensor_va(node->src[0]));
+                        cl->SetComputeRootShaderResourceView(static_cast<UINT>(g.fa_k_param),
+                                                             op.fa_k_off ? xq_va + op.fa_k_off
+                                                                         : tensor_va(node->src[1]));
+                        cl->SetComputeRootShaderResourceView(static_cast<UINT>(g.fa_v_param),
+                                                             op.fa_v_off ? xq_va + op.fa_v_off
+                                                                         : tensor_va(node->src[2]));
+                        cl->SetComputeRootShaderResourceView(static_cast<UINT>(g.fa_mask_param),
+                                                             op.b_off ? xq_va + op.b_off
+                                                                      : tensor_va(node->src[3]));
+                    }
                     cl->SetComputeRootUnorderedAccessView(2, tensor_va(node));
-                    if (op.elem == 1 || op.elem == 6)
+                    if (op.elem == 8)
+                        cl->Dispatch(32, static_cast<UINT>((op.sc_e + 15) / 16), 1);
+                    else if (op.elem == 1 || op.elem == 6)
                         cl->Dispatch(1, op.rows, 1); // one group per row
                     else {
                         const int threads = op.elem == 5 ? kD3d12SsmConvThreads : kD3d12ElemThreads;
@@ -2375,6 +2470,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
         case GGML_OP_SSM_CONV:
         case GGML_OP_SOFT_MAX:
         case GGML_OP_GLU:
+        case GGML_OP_FLASH_ATTN_EXT:
             mm.push_back(node);
             break;
         case GGML_OP_UNARY:
@@ -2413,6 +2509,12 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
         std::size_t off;
     };
     std::vector<RopeTable> tables;
+    struct FaMaskTable { // one F16 mask staged per graph, reused by all layers
+        const void* data;
+        std::size_t bytes;
+        std::size_t off;
+    };
+    std::vector<FaMaskTable> fa_masks;
     std::size_t used = 0;
     auto flush = [&]() -> bool {
         if (ops.empty())
@@ -2422,10 +2524,76 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
         produced.clear();
         done.clear();
         tables.clear();
+        fa_masks.clear();
         used = 0;
         return ok;
     };
     for (const ggml_tensor* node : mm) {
+        if (node->op == GGML_OP_FLASH_ATTN_EXT) {
+            const ggml_tensor* q = node->src[0];
+            const ggml_tensor* k = node->src[1];
+            const ggml_tensor* v = node->src[2];
+            const ggml_tensor* mask = node->src[3];
+            if (ggml_nelements(node) == 0)
+                continue;
+            Op o{node, 0, 0, true};
+            o.elem = 8;
+            o.sc_d = static_cast<std::uint32_t>(k->ne[1]);    // n_kv
+            o.sc_e = static_cast<std::uint32_t>(node->ne[2]); // N
+            o.fa_dk = 64;
+            o.fa_mask_stride = static_cast<std::uint32_t>(mask->nb[1] / sizeof(std::uint16_t));
+            o.total = static_cast<std::uint32_t>(32 * node->ne[2]);
+            o.rows = static_cast<std::uint32_t>(node->ne[2]);
+            float scale = 1.0f;
+            std::memcpy(&scale, node->op_params, sizeof(scale));
+            std::memcpy(&o.eps_bits, &scale, sizeof(scale));
+            const auto aligned = [](std::size_t n) { return (n + 255) & ~std::size_t(255); };
+            const auto input_bytes = [](const ggml_tensor* t) {
+                return t->buffer->buft == &kHostBuft ? 0 : ggml_nbytes(t);
+            };
+            const FaMaskTable* cached = nullptr;
+            for (const FaMaskTable& m : fa_masks)
+                if (m.data == mask->data && m.bytes == ggml_nbytes(mask)) {
+                    cached = &m;
+                    break;
+                }
+            const std::size_t qb = input_bytes(q), kb = input_bytes(k), vb = input_bytes(v);
+            const std::size_t mb = cached ? 0 : ggml_nbytes(mask);
+            const std::size_t need = aligned(qb) + aligned(kb) + aligned(vb) + aligned(mb);
+            if (need && used + need > g.xq_bytes && !flush())
+                return GGML_STATUS_FAILED;
+            if (need && !ensure_xq(g, used + need))
+                return GGML_STATUS_FAILED;
+            const auto stage = [&](const ggml_tensor* t, std::size_t bytes, std::size_t* off) {
+                if (!bytes)
+                    return;
+                std::memcpy(g.xq_ptr + used, t->data, bytes);
+                *off = used;
+                used += aligned(bytes);
+            };
+            stage(q, qb, &o.xq_off);
+            stage(k, kb, &o.fa_k_off);
+            stage(v, vb, &o.fa_v_off);
+            if (cached) {
+                o.b_off = cached->off;
+            } else {
+                o.b_off = used;
+                std::memcpy(g.xq_ptr + used, mask->data, mb);
+                // -inf F16 would give inf-inf; clamp it like r33 §5.
+                auto* half = reinterpret_cast<std::uint16_t*>(g.xq_ptr + used);
+                for (std::size_t i = 0; i < mb / sizeof(std::uint16_t); ++i)
+                    if (half[i] == 0xFC00u)
+                        half[i] = 0xFBFFu;
+                fa_masks.push_back({mask->data, mb, o.b_off});
+                used += aligned(mb);
+            }
+            // #753: this op writes a tensor; any q8 copy made earlier in the
+            // same submission may alias it and must not be reused afterwards.
+            done.clear();
+            ops.push_back(o);
+            produced.push_back(base_of(node));
+            continue;
+        }
         if (node->op == GGML_OP_GLU) {
             const ggml_tensor* a = node->src[0];
             GGML_ASSERT(a->buffer && node->buffer && is_ours(node->buffer->buft));
@@ -2988,6 +3156,36 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
                 return false;
         }
         return true;
+    }
+    case GGML_OP_FLASH_ATTN_EXT: {
+        if (!gpu().fa_ready)
+            return false;
+        const ggml_tensor* q = op->src[0];
+        const ggml_tensor* k = op->src[1];
+        const ggml_tensor* v = op->src[2];
+        const ggml_tensor* mask = op->src[3];
+        if (!q || !k || !v || !mask || op->src[4] != nullptr)
+            return false;
+        float scale = 1.0f, max_bias = 0.0f, softcap = 0.0f;
+        std::memcpy(&scale, op->op_params, sizeof(scale));
+        std::memcpy(&max_bias, op->op_params + 1, sizeof(max_bias));
+        std::memcpy(&softcap, op->op_params + 2, sizeof(softcap));
+        if (max_bias != 0.0f || softcap != 0.0f)
+            return false;
+        const auto f16_host = [](const ggml_tensor* t) {
+            return t && t->type == GGML_TYPE_F16 && ggml_is_contiguous(t) &&
+                   (!t->buffer || t->buffer->buft == &kHostBuft ||
+                    ggml_backend_buffer_is_host(t->buffer));
+        };
+        const std::int64_t n_tokens = q->ne[1], n_kv = k->ne[1];
+        return q->type == GGML_TYPE_F32 && ggml_is_contiguous(q) && f32_host(q) &&
+               op->type == GGML_TYPE_F32 && ggml_is_contiguous(op) && q->ne[0] == 64 &&
+               q->ne[2] == 32 && q->ne[3] == 1 && n_tokens >= 32 && n_kv > 0 && n_kv <= 2048 &&
+               k->ne[0] == 64 && k->ne[2] == 8 && k->ne[3] == 1 && v->ne[0] == 64 &&
+               v->ne[2] == 8 && v->ne[3] == 1 && v->ne[1] == n_kv && mask->ne[0] == n_kv &&
+               mask->ne[1] == n_tokens && mask->ne[2] == 1 && mask->ne[3] <= 1 && op->ne[0] == 64 &&
+               op->ne[1] == 32 && op->ne[2] == n_tokens && op->ne[3] == 1 && f16_host(k) &&
+               f16_host(v) && f16_host(mask);
     }
     case GGML_OP_GLU: {
         if (!gpu().swiglu_ready || ggml_get_glu_op(op) != GGML_GLU_OP_SWIGLU ||

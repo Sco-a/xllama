@@ -36,12 +36,12 @@ inline void llama_bridge_log(ggml_log_level level, const char* text, void*) noex
     // split headers and per-node lines (both D3D12 and CPU) so the log shows
     // exactly which ops still break a GPU split.
     const bool sched_debug = std::getenv("GGML_SCHED_DEBUG") != nullptr;
-    const bool keep = level == GGML_LOG_LEVEL_WARN || level == GGML_LOG_LEVEL_ERROR ||
-                      std::strstr(text, "buffer size") || std::strstr(text, "offload") ||
-                      std::strstr(text, "graph splits") || std::strstr(text, "splits =") ||
-                      std::strstr(text, "D3D12") || std::strstr(text, "Flash Attention") ||
-                      (sched_debug && (std::strstr(text, "## SPLIT") ||
-                                       std::strstr(text, "node #")));
+    const bool keep =
+        level == GGML_LOG_LEVEL_WARN || level == GGML_LOG_LEVEL_ERROR ||
+        std::strstr(text, "buffer size") || std::strstr(text, "offload") ||
+        std::strstr(text, "graph splits") || std::strstr(text, "splits =") ||
+        std::strstr(text, "D3D12") || std::strstr(text, "Flash Attention") ||
+        (sched_debug && (std::strstr(text, "## SPLIT") || std::strstr(text, "node #")));
     if (!keep)
         return;
     try {
@@ -177,8 +177,9 @@ inline uint32_t gguf_gpu_outputs_max(bool embeddings, bool prompt_lookup) {
     return 1u + (prompt_lookup ? static_cast<uint32_t>(kSpecDraftKDefault) : 0u);
 }
 
-// KV cache and attention stay on the CPU in ordinary memory: the backend only
-// runs weight matmuls. Flash Attention AUTO would resolve to disabled here:
+// KV cache and attention stay on the CPU in ordinary memory unless the opt-in
+// D3D12 FLASH_ATTN kernel is on (d3d12-flash-attn.txt). Flash Attention AUTO
+// would otherwise resolve to disabled here:
 // llama.cpp compares each layer's device (D3D12) with the FA node's (the CPU,
 // beside the KV cache), and any mismatch turns FA off. The CPU supports FA and
 // the CPU-only path resolves AUTO to enabled, so the GPU path asks for it
@@ -192,7 +193,10 @@ inline uint32_t gguf_gpu_outputs_max(bool embeddings, bool prompt_lookup) {
 inline void apply_gguf_gpu_context(int applied_layers, llama_context_params& cparams,
                                    uint32_t outputs_max) {
     if (applied_layers > 0) {
-        cparams.offload_kqv = false;
+        // With the opt-in D3D12 FLASH_ATTN kernel the K/V cache must live in
+        // D3D12_Host so the shader can bind it by SRV. Everything else keeps
+        // KV on the CPU, as before.
+        cparams.offload_kqv = d3d12_flash_attn_enabled();
         if (cparams.flash_attn_type == LLAMA_FLASH_ATTN_TYPE_AUTO)
             cparams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
         if (outputs_max > 0)

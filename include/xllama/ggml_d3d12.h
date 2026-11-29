@@ -307,6 +307,10 @@ ggml_backend_buffer_type_t ggml_d3d12_weights_buft();
 // "1" (surrounding whitespace allowed) enables a LocalState flag file.
 bool d3d12_flag_enabled(std::string_view config);
 
+// LocalState\d3d12-flash-attn.txt (default off). Context setup uses this to
+// keep the KV cache in a D3D12_Host buffer; false on non-Windows.
+bool d3d12_flash_attn_enabled();
+
 // Column classes of a dispatch: "1" (decode), "2-63", "64-511", "512+".
 const char* d3d12_cols_class(std::int64_t ncols);
 

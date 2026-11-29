@@ -160,6 +160,9 @@ foreach ($threads in @(64, 128)) {
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_swiglu_f32.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_swiglu_f32_dxil.h") `
     -Source "shaders/ggml_d3d12_swiglu_f32.hlsl" -Symbol "kGgmlD3d12SwigluF32Dxil"
+Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_flash_attn_f16.hlsl") `
+    -Out (Join-Path $Generated "ggml_d3d12_flash_attn_f16_dxil.h") `
+    -Source "shaders/ggml_d3d12_flash_attn_f16.hlsl" -Symbol "kGgmlD3d12FlashAttnF16Dxil"
 
 if ($Cols2) {
     function Compile-MmvCols2 {

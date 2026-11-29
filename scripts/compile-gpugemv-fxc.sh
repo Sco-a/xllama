@@ -126,6 +126,9 @@ done
 compile_one "$ROOT/shaders/ggml_d3d12_swiglu_f32.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_swiglu_f32_dxil.h" \
 	"shaders/ggml_d3d12_swiglu_f32.hlsl" "kGgmlD3d12SwigluF32Dxil"
+compile_one "$ROOT/shaders/ggml_d3d12_flash_attn_f16.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_flash_attn_f16_dxil.h" \
+	"shaders/ggml_d3d12_flash_attn_f16.hlsl" "kGgmlD3d12FlashAttnF16Dxil"
 
 # Opt-in 2-column kernels. They reuse the weight loads across two activation
 # columns, but require the backend to dispatch groups_y = ceil(ncols/2) and to
