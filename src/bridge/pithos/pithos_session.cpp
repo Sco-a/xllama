@@ -245,7 +245,9 @@ int gpu_forward(void* dev, const PithosForwardPlan* plan, const float* x, const 
             }
             return 0;
         }
-        if (op.barrier || s->barrier_each)
+        // Pithos' tok_run barriers after every token kernel; only the matmul
+        // dispatches rely on the explicit dependency points marked in the plan.
+        if (op.kind == PITHOS_OP_TOKEN || op.barrier || s->barrier_each)
             uav_barrier(g, &s->scratch);
         if (s->submit_each && !pithos_gpu_submit(g)) {
             char msg[224];
