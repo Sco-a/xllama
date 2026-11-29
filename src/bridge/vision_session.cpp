@@ -210,8 +210,12 @@ bool vision_load(const std::string& gguf_path, const std::string& mmproj_path, s
             return fail("failed to create vision sampler");
         r.state.gguf_path = gguf_path;
         r.state.mmproj_path = mmproj_path;
+    } catch (const std::exception& e) {
+        const std::string msg = std::string("vision load failed: ") + e.what();
+        log_output("[xllama] vision: " + msg + "\n");
+        return fail(msg.c_str());
     } catch (...) {
-        return fail("vision load failed (exception)");
+        return fail("vision load failed (unknown exception)");
     }
     r.ready.store(true, std::memory_order_release);
     return true;
@@ -306,8 +310,14 @@ bool vision_generate(const VisionRequest& request, VisionResult* result) {
         result->error.clear();
         result->ok = true;
         return true;
+    } catch (const std::exception& e) {
+        result->ok = false;
+        result->text.clear();
+        result->error = std::string("vision generation failed: ") + e.what();
+        log_output("[xllama] vision: " + result->error + "\n");
+        return false;
     } catch (...) {
-        return set_err("vision generation failed (exception)");
+        return set_err("vision generation failed (unknown exception)");
     }
 }
 
