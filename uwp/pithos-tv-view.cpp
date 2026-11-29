@@ -78,7 +78,7 @@ void Cols(Grid const& g, std::initializer_list<GridLength> lengths) {
     }
 }
 
-void Place(Grid const& g, UIElement const& e, int row, int col = 0) {
+void Place(Grid const& g, FrameworkElement const& e, int row, int col = 0) {
     Grid::SetRow(e, row);
     Grid::SetColumn(e, col);
     g.Children().Append(e);
@@ -434,7 +434,7 @@ void PithosTvView::AddUserBubble(std::wstring const& text) {
             m_chatList.Children().RemoveAt(index);
         m_hint = nullptr;
     }
-    TextBlock t = MakeText(winrt::to_hstring(text), 16, kText);
+    TextBlock t = MakeText(hstring(text), 16, kText);
     t.LineHeight(24);
     m_chatList.Children().Append(MakeBubble(t, true));
     ScrollChatToEnd();
@@ -454,22 +454,33 @@ RichTextBlock PithosTvView::AddAssistantBubble() {
 }
 
 void PithosTvView::WatchHistory(RichTextBlock const& body) {
-    if (!body)
-        return;
-    if (m_watchRegistered && m_watchedBody)
-        m_watchedBody.Blocks().VectorChanged(m_blocksToken);
     m_watchedBody = body;
-    auto weak = weak_from_this();
-    m_blocksToken = body.Blocks().VectorChanged(
-        [weak](winrt::Windows::Foundation::Collections::IObservableVector<Docs::Block> const&,
-               winrt::Windows::Foundation::Collections::IVectorChangedEventArgs const& e) {
-            if (e.CollectionChange() !=
-                winrt::Windows::Foundation::Collections::CollectionChange::Reset)
-                return;
-            if (auto self = weak.lock())
-                self->ResetBubblesTo(self->m_assistantBody);
-        });
-    m_watchRegistered = true;
+    m_watchedFirstBlock = nullptr;
+    if (body && body.Blocks().Size() > 0)
+        m_watchedFirstBlock = body.Blocks().GetAt(0);
+}
+
+void PithosTvView::CheckHistoryReset() {
+    // BlockCollection exposes no VectorChanged event, so detect the rebuild on
+    // the 500 ms tail tick instead: NewChat()/RenderConversation() clear the
+    // blocks and append a fresh paragraph, while a streaming turn only appends
+    // inlines to the paragraph already at index 0.
+    if (!m_watchedBody)
+        return;
+    auto blocks = m_watchedBody.Blocks();
+    if (blocks.Size() == 0) {
+        m_watchedFirstBlock = nullptr; // mid-rebuild; the next tick settles it
+        return;
+    }
+    auto first = blocks.GetAt(0);
+    if (!m_watchedFirstBlock) {
+        m_watchedFirstBlock = first;
+        return;
+    }
+    if (first != m_watchedFirstBlock) {
+        m_watchedFirstBlock = first;
+        ResetBubblesTo(m_watchedBody);
+    }
 }
 
 void PithosTvView::ResetBubblesTo(RichTextBlock const& body) {
@@ -530,8 +541,10 @@ void PithosTvView::StartLogTail() {
     m_logTimer = DispatcherTimer{};
     m_logTimer.Interval(std::chrono::milliseconds(500));
     m_logTickToken = m_logTimer.Tick([weak](IInspectable const&, IInspectable const&) {
-        if (auto self = weak.lock())
+        if (auto self = weak.lock()) {
+            self->CheckHistoryReset();
             self->RefreshLog();
+        }
     });
     m_logTimer.Start();
     RefreshLog();

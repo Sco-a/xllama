@@ -122,8 +122,9 @@ class PithosTvView : public std::enable_shared_from_this<PithosTvView> {
     RichTextBlock AddAssistantBubble();
 
     // mainpage-history.cpp clears m_outputBody.Blocks() on NewChat and on a
-    // history load. Watching that collection resets the bubble list so those
-    // paths cannot leave stale bubbles behind, without editing that file.
+    // history load. BlockCollection has no change event, so the 500 ms tail
+    // tick watches the first block identity and resets the bubble list when a
+    // rebuild replaces it, without editing that file.
     void WatchHistory(RichTextBlock const& body);
 
     void SetTone(Tone tone);
@@ -133,6 +134,7 @@ class PithosTvView : public std::enable_shared_from_this<PithosTvView> {
     void StartLogTail();
 
   private:
+    void CheckHistoryReset();
     void RefreshLog();
     void ResetBubblesTo(RichTextBlock const& body);
     void ScrollChatToEnd();
@@ -172,9 +174,8 @@ class PithosTvView : public std::enable_shared_from_this<PithosTvView> {
     winrt::Windows::UI::Xaml::DispatcherTimer m_logTimer{nullptr};
     winrt::event_token m_logTickToken{};
     winrt::event_token m_logScrollToken{};
-    winrt::event_token m_blocksToken{};
-    bool m_watchRegistered{false};
     RichTextBlock m_watchedBody{nullptr};
+    winrt::Windows::UI::Xaml::Documents::Block m_watchedFirstBlock{nullptr};
     bool m_logAtBottom{true};
 };
 
