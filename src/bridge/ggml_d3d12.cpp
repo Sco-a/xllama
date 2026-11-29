@@ -915,6 +915,14 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
             #define XLLAMA_D3D12_HAS_SOFTMAX 1
             #include "ggml_d3d12_softmax_f32_dxil.h"
         #endif
+        #if __has_include("ggml_d3d12_gemm_q4_0_f32x_dxil.h") &&                  \
+                          __has_include("ggml_d3d12_mmv_q4_0_f32x_t64_dxil.h") && \
+                                        __has_include("ggml_d3d12_mmv_q4_0_f32x_t128_dxil.h")
+            #define XLLAMA_D3D12_HAS_F32X 1
+            #include "ggml_d3d12_gemm_q4_0_f32x_dxil.h"
+            #include "ggml_d3d12_mmv_q4_0_f32x_t128_dxil.h"
+            #include "ggml_d3d12_mmv_q4_0_f32x_t64_dxil.h"
+        #endif
         #include "xllama/d3d12_dyn.h"
         #include "xllama/local_knob.h"
         #include "xllama/platform.h"
@@ -968,6 +976,10 @@ struct Gpu {
     // Tiled Q4_K GEMM (d3d12-gemm.txt); mutually exclusive with cols2.
     ComPtr<ID3D12PipelineState> pso_gemm_q4k;
     bool gemm = false, gemm_ready = false;
+    // Q4_0 F32X: X is read as raw F32 from u1; no CPU q8 quantization.
+    ComPtr<ID3D12PipelineState> pso_gemm_q40_f32x, pso_mmv_q40_f32x[2];
+    bool f32x = false, f32x_gemm_ready = false;
+    bool f32x_mmv_ready[2] = {false, false};
     unsigned optional_mmv = 0;                // kD3d12OptionalMmv* bits that created
     ComPtr<ID3D12PipelineState> pso_get_rows; // Q6_K
     ComPtr<ID3D12PipelineState> pso_add_bias; // F32 bias ADD
@@ -1035,6 +1047,23 @@ struct Gpu {
 // smoke at 640 MB peak vs 311 MB on the CPU (D2b); 8 MiB costs a few more
 // round trips at load only.
 constexpr UINT64 kStagingBytes = 8ull << 20;
+
+// Q4_0 F32X reads raw F32 activations; the chosen kernel must exist before
+// the graph collector skips q8 quantization for a matmul.
+bool f32x_available(const Gpu& g, const ggml_tensor* node) {
+    if (!g.f32x || node->op != GGML_OP_MUL_MAT || !node->src[0] ||
+        node->src[0]->type != GGML_TYPE_Q4_0)
+        return false;
+    const std::uint32_t k = static_cast<std::uint32_t>(node->src[0]->ne[0]);
+    if (node->ne[1] >= kD3d12GemmTile)
+        return g.f32x_gemm_ready;
+    const int wide = d3d12_mm_threads(k) == kD3d12MmvThreadsLong ? 1 : 0;
+    return g.f32x_mmv_ready[wide];
+}
+
+bool f32x_gemm(const Gpu& g, const ggml_tensor* node) {
+    return f32x_available(g, node) && node->ne[1] >= kD3d12GemmTile;
+}
 
 // `with_rope` adds u2 (the ROPE cos/sin table); `with_t1` adds an SRV in t1
 // for A2's elementwise ADD. Without both knobs the signature is the original
@@ -1296,6 +1325,42 @@ bool init_gpu(Gpu& g) {
     }
     log_output(std::string("[xllama] d3d12: gemm=") + (g.gemm ? "1" : "0") +
                " gemm_ready=" + (g.gemm_ready ? "1" : "0") + "\n");
+    g.f32x = d3d12_flag_enabled(read_local_text("d3d12-f32x.txt"));
+        #ifdef XLLAMA_D3D12_HAS_F32X
+    if (g.f32x) {
+        const void* fx_blobs[3] = {kGgmlD3d12GemmQ4_0F32xDxil, kGgmlD3d12MmvQ4_0F32xT64Dxil,
+                                   kGgmlD3d12MmvQ4_0F32xT128Dxil};
+        const std::size_t fx_sizes[3] = {kGgmlD3d12GemmQ4_0F32xDxilSize,
+                                         kGgmlD3d12MmvQ4_0F32xT64DxilSize,
+                                         kGgmlD3d12MmvQ4_0F32xT128DxilSize};
+        const char* fx_names[3] = {"gemm_q4_0_f32x", "mmv_q4_0_f32x_t64", "mmv_q4_0_f32x_t128"};
+        const auto make_f32x = [&](int i, ComPtr<ID3D12PipelineState>& out) {
+            D3D12_COMPUTE_PIPELINE_STATE_DESC pd = {};
+            pd.pRootSignature = g.root.Get();
+            pd.CS.pShaderBytecode = fx_blobs[i];
+            pd.CS.BytecodeLength = fx_sizes[i];
+            const HRESULT xhr = g.device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&out));
+            if (FAILED(xhr)) {
+                log_output(std::string("[xllama] d3d12: F32X PSO ") + fx_names[i] +
+                           " unavailable: " +
+                           d3d12c::hr_message("CreateComputePipelineState", xhr) + "\n");
+                out.Reset();
+                return false;
+            }
+            return true;
+        };
+        g.f32x_gemm_ready = make_f32x(0, g.pso_gemm_q40_f32x);
+        g.f32x_mmv_ready[0] = make_f32x(1, g.pso_mmv_q40_f32x[0]);
+        g.f32x_mmv_ready[1] = make_f32x(2, g.pso_mmv_q40_f32x[1]);
+    }
+        #else
+    if (g.f32x)
+        log_output("[xllama] d3d12: F32X blobs absent; knob ignored\n");
+    g.f32x = false;
+        #endif
+    log_output(std::string("[xllama] d3d12: f32x=") + (g.f32x ? "1" : "0") + " gemm=" +
+               (g.f32x_gemm_ready ? "1" : "0") + " mmv64=" + (g.f32x_mmv_ready[0] ? "1" : "0") +
+               " mmv128=" + (g.f32x_mmv_ready[1] ? "1" : "0") + "\n");
     {
         D3D12_COMPUTE_PIPELINE_STATE_DESC pd = {};
         pd.pRootSignature = g.root.Get();
@@ -1780,6 +1845,7 @@ struct Op {
     std::uint32_t eps_bits = 0;
     std::uint32_t sc_d = 0, sc_e = 0, sc_t = 0, sc_s = 0; // SSM_CONV / SOFT_MAX constants
     bool has_mask = false;                                // SOFT_MAX: t1 holds a mask
+    bool f32x = false; // Q4_0 F32X: u1 is raw F32, xq_row is its byte stride
 };
 
 // Room for `count` per-dispatch timestamps. Caller holds g.mu, nothing in flight.
@@ -1870,15 +1936,22 @@ std::int64_t dispatch_columns(const ggml_tensor* node) {
 }
 
 // What a dispatch is, for the per-dispatch profile.
-D3d12DispatchKind dispatch_kind(const ggml_tensor* node, bool cols2 = false, bool gemm = false) {
+D3d12DispatchKind dispatch_kind(const ggml_tensor* node, bool cols2 = false, bool gemm = false,
+                                bool fx = false, bool fx_gemm = false) {
     const ggml_tensor* w = dispatch_weight(node);
     D3d12DispatchKind k;
-    k.columns_per_group = gemm ? kD3d12GemmTile : (cols2 ? 2 : 1);
+    k.columns_per_group = (gemm || fx_gemm) ? kD3d12GemmTile : (cols2 ? 2 : 1);
     k.type = ggml_type_name(w->type);
     k.cols = d3d12_cols_class(dispatch_columns(node));
-    if (gemm) {
+    if (fx_gemm) {
+        k.op = "gemm_q40_f32x";
+        k.threads = kD3d12GemmThreads;
+    } else if (gemm) {
         k.op = "gemm_q4k";
         k.threads = kD3d12GemmThreads;
+    } else if (fx) {
+        k.op = "mul_mat_f32x";
+        k.threads = d3d12_mm_threads(w->ne[0]);
     } else if (node->op == GGML_OP_ADD) {
         k.op = is_elem_add(node) ? "add_elem" : "add";
         k.threads = is_elem_add(node) ? kD3d12ElemThreads : kD3d12AddThreads;
@@ -1938,7 +2011,8 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
     // cols2 is per weight type and thread width; a missing PSO falls back to
     // the single-column kernel for that dispatch only.
     const auto use_cols2 = [&](const ggml_tensor* node) {
-        if (!g.cols2 || use_gemm(node) || node->op != GGML_OP_MUL_MAT || node->ne[1] < 2)
+        if (!g.cols2 || use_gemm(node) || f32x_available(g, node) || node->op != GGML_OP_MUL_MAT ||
+            node->ne[1] < 2)
             return false;
         const int pi = pso_for(node->src[0]->type);
         if (pi < 0 || pi >= kPsoRequiredCount)
@@ -1972,7 +2046,9 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                 const ggml_tensor* w = node->src[0];
                 const bool is_rope = node->op == GGML_OP_ROPE;
                 const bool is_add = node->op == GGML_OP_ADD;
-                const bool fenced = is_add || is_rope || op.elem != 0;
+                // An F32X matmul may read an activation another dispatch wrote
+                // in this command list; the UAV barrier is its only ordering.
+                const bool fenced = is_add || is_rope || op.elem != 0 || op.f32x;
                 if (prev && !dt && (fenced || prev_add))
                     cl->ResourceBarrier(1, &uav);
                 prev = true;
@@ -2106,6 +2182,8 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                     continue;
                 }
                 const bool gemm = use_gemm(node);
+                const bool fx = op.f32x;
+                const bool fx_gemm = fx && f32x_gemm(g, node);
                 const bool cols2 = use_cols2(node);
                 // One-shot shape trace: proves which ncols reaches the kernel
                 // selector and why the tiled GEMM did or did not engage.
@@ -2115,34 +2193,43 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                     char tb[256];
                     std::snprintf(tb, sizeof(tb),
                                   "[xllama] d3d12: matmul %s %lldx%lld x ncols=%lld "
-                                  "gemm=%d cols2=%d\n",
+                                  "gemm=%d cols2=%d f32x=%d\n",
                                   ggml_type_name(w->type), static_cast<long long>(w->ne[0]),
                                   static_cast<long long>(w->ne[1]),
-                                  static_cast<long long>(node->ne[1]), gemm ? 1 : 0,
-                                  cols2 ? 1 : 0);
+                                  static_cast<long long>(node->ne[1]), gemm ? 1 : 0, cols2 ? 1 : 0,
+                                  fx ? 1 : 0);
                     log_output(tb);
                 }
                 const D3d12Dispatch d =
                     gemm ? D3d12Dispatch{} : d3d12_mm_dispatch(node->ne[0], node->ne[1], cols2);
-                const std::uint32_t c[8] = {
-                    static_cast<std::uint32_t>(w->ne[1]),
-                    static_cast<std::uint32_t>(w->ne[0]),
-                    gemm ? static_cast<std::uint32_t>(node->ne[1])
-                         : static_cast<std::uint32_t>(w->ne[0] / kD3d12Chunk),
-                    static_cast<std::uint32_t>(w->nb[1]),
-                    op.xq_row,
-                    static_cast<std::uint32_t>(node->nb[1] / sizeof(float)),
-                    gemm ? static_cast<std::uint32_t>(w->ne[0] / kD3d12Chunk)
-                         : (cols2 ? static_cast<std::uint32_t>(node->ne[1])
-                                  : 0), // pad0 = ncols for cols2
-                    0};
+                std::uint32_t c[8] = {static_cast<std::uint32_t>(w->ne[1]),
+                                      static_cast<std::uint32_t>(w->ne[0]),
+                                      gemm ? static_cast<std::uint32_t>(node->ne[1])
+                                           : static_cast<std::uint32_t>(w->ne[0] / kD3d12Chunk),
+                                      static_cast<std::uint32_t>(w->nb[1]),
+                                      op.xq_row,
+                                      static_cast<std::uint32_t>(node->nb[1] / sizeof(float)),
+                                      gemm ? static_cast<std::uint32_t>(w->ne[0] / kD3d12Chunk)
+                                           : (cols2 ? static_cast<std::uint32_t>(node->ne[1])
+                                                    : 0), // pad0 = ncols for cols2
+                                      0};
+                if (fx) {
+                    // F32X: x_stride is bytes; Q4_0 has 32 weights per block.
+                    c[2] = fx_gemm ? static_cast<std::uint32_t>(node->ne[1])
+                                   : static_cast<std::uint32_t>(w->ne[0] / 32);
+                    c[4] = op.xq_row;
+                    c[6] = fx_gemm ? static_cast<std::uint32_t>(w->ne[0] / 32) : 0;
+                }
                 const int wide = d3d12_mm_threads(w->ne[0]) == kD3d12MmvThreadsLong ? 1 : 0;
                 const int pi = pso_for(w->type);
                 if (pi < 0 || !g.pso[pi][wide]) {
                     missing_pso = true;
                     return;
                 }
-                if (gemm)
+                if (fx)
+                    cl->SetPipelineState(fx_gemm ? g.pso_gemm_q40_f32x.Get()
+                                                 : g.pso_mmv_q40_f32x[wide].Get());
+                else if (gemm)
                     cl->SetPipelineState(g.pso_gemm_q4k.Get());
                 else
                     cl->SetPipelineState(cols2 ? g.pso_cols2[pi][wide].Get()
@@ -2150,8 +2237,9 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                 cl->SetComputeRoot32BitConstants(0, 8, c, 0);
                 cl->SetComputeRootShaderResourceView(1, tensor_va(w));
                 cl->SetComputeRootUnorderedAccessView(2, tensor_va(node));
-                cl->SetComputeRootUnorderedAccessView(3, xq_va + op.xq_off);
-                if (gemm)
+                cl->SetComputeRootUnorderedAccessView(3, op.staged ? xq_va + op.xq_off
+                                                                   : tensor_va(node->src[1]));
+                if (gemm || fx_gemm)
                     cl->Dispatch(
                         static_cast<UINT>((w->ne[1] + kD3d12GemmTile - 1) / kD3d12GemmTile),
                         static_cast<UINT>((node->ne[1] + kD3d12GemmTile - 1) / kD3d12GemmTile), 1);
@@ -2218,8 +2306,9 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                                  : node->op == GGML_OP_GET_ROWS
                                      ? static_cast<double>(w->nb[1]) * node->ne[1]
                                      : static_cast<double>(w->nb[1]) * w->ne[1];
-            g.phase.dispatch.add(dispatch_kind(node, use_cols2(node), use_gemm(node)), *ms, bytes,
-                                 dispatch_columns(node));
+            g.phase.dispatch.add(dispatch_kind(node, use_cols2(node), use_gemm(node),
+                                               f32x_available(g, node), f32x_gemm(g, node)),
+                                 *ms, bytes, dispatch_columns(node));
         });
     if (mapped) {
         const D3D12_RANGE none = {0, 0};
@@ -2501,6 +2590,28 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             ops.push_back({node, used, 0, true});
             produced.push_back(base_of(node));
             used += (bytes + 255) & ~std::size_t(255);
+            continue;
+        }
+        if (f32x_available(g, node)) {
+            // Raw F32 activations: no q8 copy, no dependency flush. A UAV
+            // barrier before the next dispatch orders this matmul when needed.
+            Op o{node, 0, 0, true};
+            o.f32x = true;
+            o.xq_row = static_cast<std::uint32_t>(x->nb[1]); // bytes
+            const std::size_t bytes = static_cast<std::size_t>(ggml_nbytes(x));
+            if (x->buffer->buft == &kHostBuft) {
+                o.staged = false; // bind tensor_va(x) directly
+            } else {
+                if (used + bytes > g.xq_bytes && !flush())
+                    return GGML_STATUS_FAILED;
+                if (!ensure_xq(g, used + bytes))
+                    return GGML_STATUS_FAILED;
+                std::memcpy(g.xq_ptr + used, x->data, bytes);
+                o.xq_off = used;
+                used += (bytes + 255) & ~std::size_t(255);
+            }
+            ops.push_back(o);
+            produced.push_back(base_of(node));
             continue;
         }
         const ggml_tensor* xb = base_of(x);
@@ -2979,6 +3090,31 @@ double reference_rel_err(ggml_type t, const std::vector<std::uint8_t>& q, std::s
     return max_ref > 0.0 ? max_diff / max_ref : max_diff;
 }
 
+// F32X reads raw F32 activations, so its reference dequantizes W to F32
+// instead of going through the CPU vec_dot type's q8_0 from_float.
+double reference_rel_err_f32(ggml_type t, const std::vector<std::uint8_t>& q, std::size_t row_bytes,
+                             const std::vector<float>& x, const std::vector<float>& y, int n, int k,
+                             int ncols) {
+    const auto* traits = ggml_get_type_traits(t);
+    std::vector<float> w(static_cast<std::size_t>(k));
+    double max_ref = 0.0, max_diff = 0.0;
+    for (int r = 0; r < n; ++r) {
+        traits->to_float(q.data() + static_cast<std::size_t>(r) * row_bytes, w.data(), k);
+        for (int c = 0; c < ncols; ++c) {
+            const float* xc = x.data() + static_cast<std::size_t>(c) * k;
+            float ref = 0.0f;
+            for (int i = 0; i < k; ++i)
+                ref += w[static_cast<std::size_t>(i)] * xc[i];
+            const double got = y[static_cast<std::size_t>(c) * n + r];
+            if (!std::isfinite(ref) || !std::isfinite(got))
+                return std::numeric_limits<double>::infinity();
+            max_ref = std::max(max_ref, std::fabs(static_cast<double>(ref)));
+            max_diff = std::max(max_diff, std::fabs(static_cast<double>(ref) - got));
+        }
+    }
+    return max_ref > 0.0 ? max_diff / max_ref : max_diff;
+}
+
 D3d12SelftestRow run_case(ggml_backend_t backend, const SelftestCase& sc) {
     D3d12SelftestRow row;
     row.type = sc.name;
@@ -3057,7 +3193,21 @@ D3d12SelftestRow run_case(ggml_backend_t backend, const SelftestCase& sc) {
     row.packed_gbs = row.gpu_ms > 0.0 ? static_cast<double>(q.size()) / 1e6 / row.gpu_ms : 0.0;
     std::vector<float> yf(static_cast<std::size_t>(sc.n) * sc.ncols);
     ggml_backend_tensor_get(y, yf.data(), 0, yf.size() * sizeof(float));
-    row.rel_err = reference_rel_err(sc.type, q, w->nb[1], xf, yf, sc.n, sc.k, sc.ncols);
+    const double q8_ref_err = reference_rel_err(sc.type, q, w->nb[1], xf, yf, sc.n, sc.k, sc.ncols);
+    const bool f32x_case = gpu().f32x && sc.type == GGML_TYPE_Q4_0;
+    // F32X is more exact than the q8 reference: report that value but gate ok
+    // against a dequantized-F32 reference instead.
+    row.rel_err = f32x_case
+                      ? reference_rel_err_f32(sc.type, q, w->nb[1], xf, yf, sc.n, sc.k, sc.ncols)
+                      : q8_ref_err;
+    if (f32x_case) {
+        char msg[192];
+        std::snprintf(msg, sizeof(msg),
+                      "[xllama] d3d12be: f32x q4_0 n=%d k=%d ncols=%d q8_rel_err=%.3g "
+                      "f32_rel_err=%.3g\n",
+                      sc.n, sc.k, sc.ncols, q8_ref_err, row.rel_err);
+        log_output(msg);
+    }
     row.ok = row.rel_err <= kD3d12SelftestRelTol;
     if (!row.ok)
         row.error = "mismatch vs the CPU backend (q8 vec_dot)";

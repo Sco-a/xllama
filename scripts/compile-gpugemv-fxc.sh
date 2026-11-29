@@ -114,6 +114,15 @@ done
 compile_one "$ROOT/shaders/ggml_d3d12_gemm_q4_k_f32x.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_gemm_q4_k_f32x_dxil.h" \
 	"shaders/ggml_d3d12_gemm_q4_k_f32x.hlsl" "kGgmlD3d12GemmQ4KF32xDxil"
+compile_one "$ROOT/shaders/ggml_d3d12_gemm_q4_0_f32x.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_gemm_q4_0_f32x_dxil.h" \
+	"shaders/ggml_d3d12_gemm_q4_0_f32x.hlsl" "kGgmlD3d12GemmQ4_0F32xDxil"
+for w in 64 128; do
+	compile_one "$ROOT/shaders/ggml_d3d12_mmv_q4_0_f32x.hlsl" \
+		"$ROOT/shaders/generated/ggml_d3d12_mmv_q4_0_f32x_t${w}_dxil.h" \
+		"shaders/ggml_d3d12_mmv_q4_0_f32x.hlsl -D NUM_THREADS=${w}" \
+		"kGgmlD3d12MmvQ4_0F32xT${w}Dxil" /D "NUM_THREADS=${w}"
+done
 
 # Opt-in 2-column kernels. They reuse the weight loads across two activation
 # columns, but require the backend to dispatch groups_y = ceil(ncols/2) and to
