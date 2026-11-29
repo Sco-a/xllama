@@ -128,6 +128,15 @@ static void push_op(PithosForwardPlan* p, int kind, int kernel, const uint32_t* 
     o->out_off = (uint32_t)ooff;
 }
 
+/* The Pithos original barriers only where a later dispatch reads a buffer the
+ * previous one wrote; dispatch boundaries already order execution on the One S.
+ * One barrier after the qkv/in_proj block, one before the FFN, one before the
+ * SwiGLU and one before the next residual is what dx_dense_forward records. */
+static void emit_barrier(PithosForwardPlan* p) {
+    if (p->nops > 0)
+        p->ops[p->nops - 1].barrier = 1;
+}
+
 /* out[t*orow + r] = xq[t] . weight[r]. */
 static void emit_mm(PithosForwardPlan* p, const PithosMat* mat, size_t xoff, size_t ooff, int nb,
                     int n, int orow) {
@@ -241,7 +250,8 @@ fail:
 
 /* Emit the complete graph for n tokens at positions pos0..pos0+n-1. This is a
  * verbatim adaptation of Pithos dx_dense_forward's dispatch order. */
-int pithos_forward_plan_build(PithosForwardPlan* plan, const PithosModel* m, int n, int pos0) {
+int pithos_forward_plan_build(PithosForwardPlan* plan, const PithosModel* m, int n, int pos0,
+                              int logits) {
     if (!plan || !m || n < 1 || n > plan->B || pos0 < 0 || pos0 + n > plan->n_ctx)
         return 0;
     unsigned offs[17][4];
@@ -264,6 +274,7 @@ int pithos_forward_plan_build(PithosForwardPlan* plan, const PithosModel* m, int
             emit_mm(plan, &L->wq, plan->o_hq, plan->o_big, nb, n, qkvw);
             emit_mm(plan, &L->wk, plan->o_hq, plan->o_big + 4 * (size_t)D, nb, n, qkvw);
             emit_mm(plan, &L->wv, plan->o_hq, plan->o_big + 4 * (size_t)(D + kvd), nb, n, qkvw);
+            emit_barrier(plan);
             const size_t kbase = (size_t)L->attn_idx * (size_t)plan->n_ctx * (size_t)kvd * 2;
             const size_t krow = kbase + (size_t)pos0 * (size_t)kvd * 2;
             c[0] = (uint32_t)hd;
@@ -312,6 +323,7 @@ int pithos_forward_plan_build(PithosForwardPlan* plan, const PithosModel* m, int
             emit_mm(plan, &L->wo, plan->o_hq, plan->o_out, nb, n, D);
         } else {
             emit_mm(plan, &L->in_proj, plan->o_hq, plan->o_big, nb, n, 3 * D);
+            emit_barrier(plan);
             const size_t state = (size_t)L->conv_idx * (size_t)(lc - 1) * (size_t)D * 4;
             c[0] = (uint32_t)D;
             c[1] = (uint32_t)plan->o_big;
@@ -333,10 +345,12 @@ int pithos_forward_plan_build(PithosForwardPlan* plan, const PithosModel* m, int
         // After the operator block the residual is normalized by THIS layer's
         // ffn_norm (the FFN input); only the post-FFN residual uses the next
         // layer's attn_norm (or the final norm).
+        emit_barrier(plan);
         emit_resid(plan, 1, PITHOS_F_NONE_OFF, offs[l][1], n);
         const int F = plan->F;
         emit_mm(plan, &L->w_gate, plan->o_hq, plan->o_fg, nb, n, F);
         emit_mm(plan, &L->w_up, plan->o_hq, plan->o_fu, nb, n, F);
+        emit_barrier(plan);
         memset(c, 0, sizeof(c));
         c[0] = (uint32_t)plan->o_fg;
         c[1] = (uint32_t)plan->o_fu;
@@ -344,10 +358,15 @@ int pithos_forward_plan_build(PithosForwardPlan* plan, const PithosModel* m, int
         c[3] = (uint32_t)F;
         emit_tok(plan, PITHOS_TK_SILU, c, F / PITHOS_F_QK_K, n);
         emit_mm(plan, &L->w_down, plan->o_fq, plan->o_out, F / PITHOS_F_QK_K, n, D);
-        emit_resid(plan, 1, PITHOS_F_NONE_OFF, next_norm, n);
+        emit_barrier(plan);
+        // The final norm is only needed to produce logits; a prefill chunk that
+        // is not the last one leaves o_x/o_hq for the next chunk to overwrite.
+        if (l + 1 < m->n_layer || logits)
+            emit_resid(plan, 1, PITHOS_F_NONE_OFF, next_norm, n);
     }
-    emit_mm(plan, &m->output, plan->o_hq + (size_t)(n - 1) * nb * PITHOS_F_Q8_BYTES, plan->o_logits,
-            nb, 1, m->n_vocab);
+    if (logits)
+        emit_mm(plan, &m->output, plan->o_hq + (size_t)(n - 1) * nb * PITHOS_F_Q8_BYTES,
+                plan->o_logits, nb, 1, m->n_vocab);
     return plan->nops < PITHOS_MAX_OPS;
 }
 
@@ -508,7 +527,7 @@ static int forward_chunk(PithosForwardCtx* c, const int* tokens, int n, int want
         token_row(c, tokens[t], c->x + (size_t)t * D);
         rope_tables(c, c->pos + t, c->rope + (size_t)t * hd);
     }
-    if (!pithos_forward_plan_build(&c->plan, c->m, n, c->pos))
+    if (!pithos_forward_plan_build(&c->plan, c->m, n, c->pos, want_logits))
         return 0;
     if (!c->ops.forward(c->dev, &c->plan, c->x, c->rope, NULL, want_logits ? c->logits : NULL,
                         want_logits ? c->raw : NULL))

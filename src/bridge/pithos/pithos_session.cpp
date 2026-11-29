@@ -51,6 +51,7 @@ struct GpuState {
     std::size_t o_x = 0, o_logits = 0;
     bool scratch_copy_source = false;
     bool submit_each = false;
+    bool barrier_each = false;
     bool logged_first_forward = false;
     bool logged_first_forward_ops_done = false;
     bool logged_first_q8 = false;
@@ -244,7 +245,8 @@ int gpu_forward(void* dev, const PithosForwardPlan* plan, const float* x, const 
             }
             return 0;
         }
-        uav_barrier(g, &s->scratch);
+        if (op.barrier || s->barrier_each)
+            uav_barrier(g, &s->scratch);
         if (s->submit_each && !pithos_gpu_submit(g)) {
             char msg[224];
             std::snprintf(msg, sizeof(msg),
@@ -452,6 +454,7 @@ class ForwardAdapter final : public pithos::Forward {
 #endif
         auto state = std::make_unique<GpuState>();
         state->submit_each = !read_local_text("pithos-submit-each.txt").empty();
+        state->barrier_each = !read_local_text("pithos-barrier-each.txt").empty();
         PithosGpuConfig cfg{};
         cfg.adapter = -1;
         cfg.shaders = shaders;

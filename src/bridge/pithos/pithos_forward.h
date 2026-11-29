@@ -24,8 +24,8 @@ extern "C" {
 #define PITHOS_PREFILL_CHUNK 64
 #define PITHOS_MAX_OPS 256
 #define PITHOS_MAX_WEIGHTS 128
-#define PITHOS_F_Q8_BYTES 292      /* sizeof(block_q8_K) */
-#define PITHOS_F_Q6K_GPU_BYTES 212 /* Q6_K repacked to aligned words */
+#define PITHOS_F_Q8_BYTES 292       /* sizeof(block_q8_K) */
+#define PITHOS_F_Q6K_GPU_BYTES 212  /* Q6_K repacked to aligned words */
 #define PITHOS_F_Q6K_HOST_BYTES 210 /* GGUF block_q6_K: ql[128] qh[64] sc[16] d[2] */
 #define PITHOS_F_NONE_OFF 0xffffffffu
 
@@ -65,6 +65,7 @@ typedef struct {
     uint16_t groups, tokens; /* Dispatch(groups, tokens, 1) */
     uint16_t w0, w1;         /* indices into PithosForwardPlan.weights, 0xffff = none */
     uint32_t x_off, out_off; /* byte offsets in the scratch buffer */
+    uint8_t barrier;         /* 1: UAV barrier after this dispatch (Pithos points) */
 } PithosOp;
 
 typedef struct {
@@ -135,9 +136,12 @@ size_t pithos_forward_kv_bytes(const PithosForwardCtx* c, int n);
 int pithos_forward_kv_write(const PithosForwardCtx* c, int n, FILE* f);
 int pithos_forward_kv_read(PithosForwardCtx* c, int n, int n_file, FILE* f);
 
-/* Plan helpers (also used by host tests without a GPU). */
+/* Plan helpers (also used by host tests without a GPU). `logits` also emits the
+ * final norm and the vocabulary matmul of the last token; prefill chunks that
+ * do not need logits skip both, as the Pithos original does. */
 int pithos_forward_plan_init(PithosForwardPlan* plan, const PithosModel* m, int n_ctx, int n_batch);
-int pithos_forward_plan_build(PithosForwardPlan* plan, const PithosModel* m, int n, int pos0);
+int pithos_forward_plan_build(PithosForwardPlan* plan, const PithosModel* m, int n, int pos0,
+                              int logits);
 
 /* xllama bridge: P4 supplies these callbacks from session.cpp; P3 never parses a
  * chat template, speaks HTTP or touches vision. Returns the number of produced
