@@ -421,8 +421,8 @@ class ForwardAdapter final : public pithos::Forward {
         // The Pithos D3D12 device enables its debug layer only when this env
         // var is present. The LocalState knob lets a console run capture the
         // Close()/submit reason without a debugger.
-        if (read_local_text("pithos-dx-debug.txt"))
 #ifdef _WIN32
+        if (!read_local_text("pithos-dx-debug.txt").empty())
             _putenv_s("PITHOS_DX_DEBUG", "1");
 #endif
         auto state = std::make_unique<GpuState>();

@@ -231,7 +231,7 @@ static void debug_messages(PithosGpu* g) {
     if (FAILED(ID3D12Device_QueryInterface(g->dev, &iid_info, (void**)&q)))
         return;
     const UINT64 n = q->lpVtbl->GetNumStoredMessages(q);
-    const bool print = getenv("PITHOS_DX_DEBUG") != NULL;
+    const int print = getenv("PITHOS_DX_DEBUG") != NULL;
     for (UINT64 i = 0; i < n && i < 20; i++) {
         SIZE_T len = 0;
         q->lpVtbl->GetMessage(q, i, NULL, &len);
