@@ -250,22 +250,35 @@ int gpu_forward(void* dev, const PithosForwardPlan* plan, const float* x, const 
         const std::size_t vocab_bytes = static_cast<std::size_t>(plan->vocab) * sizeof(float);
         const std::size_t rb_bytes = vocab_bytes + (x_last ? s->D * sizeof(float) : 0);
         PithosGpuBuffer rb{};
-        if (!pithos_gpu_alloc(g, PITHOS_GPU_READBACK, rb_bytes, &rb) || !rb.map)
+        if (!pithos_gpu_alloc(g, PITHOS_GPU_READBACK, rb_bytes, &rb) || !rb.map) {
+            log_output("[xllama] pithos: readback alloc failed\n");
             return 0;
-        if (!pithos_gpu_barrier(g, &s->scratch, PITHOS_GPU_UAV, PITHOS_GPU_COPY_SOURCE))
+        }
+        if (!pithos_gpu_barrier(g, &s->scratch, PITHOS_GPU_UAV, PITHOS_GPU_COPY_SOURCE)) {
+            log_output("[xllama] pithos: readback barrier failed\n");
             return 0;
+        }
         s->scratch_copy_source = true;
-        if (!pithos_gpu_copy(g, &rb, 0, &s->scratch, plan->o_logits, vocab_bytes))
+        if (!pithos_gpu_copy(g, &rb, 0, &s->scratch, plan->o_logits, vocab_bytes)) {
+            char msg[160];
+            std::snprintf(msg, sizeof(msg),
+                          "[xllama] pithos: readback copy failed o_logits=%zu scratch=%zu "
+                          "vocab_bytes=%zu\n",
+                          static_cast<std::size_t>(plan->o_logits), s->scratch.size, vocab_bytes);
+            log_output(msg);
             return 0;
+        }
         if (x_last &&
             !pithos_gpu_copy(g, &rb, vocab_bytes, &s->scratch,
                              s->o_x + (n - 1) * static_cast<std::size_t>(s->D) * sizeof(float),
                              s->D * sizeof(float)))
             return 0;
         if (!pithos_gpu_submit(g)) {
+            log_output("[xllama] pithos: readback submit failed\n");
             s->broken = true;
             return 0;
         }
+        log_output("[xllama] pithos: readback ok\n");
         std::memcpy(logits, rb.map, vocab_bytes);
         if (x_last)
             std::memcpy(x_last, static_cast<unsigned char*>(rb.map) + vocab_bytes,
