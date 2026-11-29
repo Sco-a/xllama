@@ -3415,7 +3415,10 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
         if (node->op == GGML_OP_ADD) {
             const ggml_tensor* a = node->src[0];
             const ggml_tensor* b = node->src[1];
-            GGML_ASSERT(b->buffer && b->buffer->buft == &kWeightsBuft);
+            // The clip puts its biases in the default host buffer; the vision
+            // shader reads them through the same root SRV as D3D12_Weights.
+            GGML_ASSERT(b->buffer && (b->buffer->buft == &kWeightsBuft ||
+                                      (g.vision && b->buffer->buft == &kHostBuft)));
             GGML_ASSERT(a->buffer && node->buffer && is_ours(node->buffer->buft));
             if (ggml_nelements(node) == 0)
                 continue;
@@ -3442,7 +3445,10 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
         }
         const ggml_tensor* w = node->src[0];
         const ggml_tensor* x = node->src[1];
-        GGML_ASSERT(w->buffer && w->buffer->buft == &kWeightsBuft);
+        // mmproj tensors live in the default host buffer (see the Q8_0/F16
+        // vision gate); the F32X kernels bind them as a root SRV.
+        GGML_ASSERT(w->buffer && (w->buffer->buft == &kWeightsBuft ||
+                                  (g.vision && w->buffer->buft == &kHostBuft)));
         GGML_ASSERT(x->buffer && ggml_backend_buffer_is_host(x->buffer));
         GGML_ASSERT(node->buffer && is_ours(node->buffer->buft));
         if (ggml_nelements(node) == 0)
