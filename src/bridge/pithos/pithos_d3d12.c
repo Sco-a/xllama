@@ -505,11 +505,15 @@ static void pack_rows(const unsigned char* host, size_t hstride, size_t gstride,
     }
     const size_t blocks = hstride / PITHOS_GPU_Q6K_HOST;
     for (size_t i = 0; i < n * blocks; i++, src += PITHOS_GPU_Q6K_HOST, dst += PITHOS_GPU_Q6K_GPU) {
-        memcpy(dst, src, 2);              /* f16 d */
+        // GGUF block_q6_K keeps d LAST: ql[128] qh[64] sc[16] d[2]. The device
+        // layout the kernels read is d[2] pad[2] ql qh sc, so both the scale and
+        // the three arrays move. (pithos_repack_q6k in pithos_kernels.c is the
+        // tested reference; keep this byte-identical to it.)
+        memcpy(dst, src + 208, 2);        /* f16 d */
         dst[2] = dst[3] = 0;              /* pad the scale word to 4 bytes */
-        memcpy(dst + 4, src + 2, 128);    /* ql */
-        memcpy(dst + 132, src + 130, 64); /* qh */
-        memcpy(dst + 196, src + 194, 16); /* scales */
+        memcpy(dst + 4, src, 128);        /* ql */
+        memcpy(dst + 132, src + 128, 64); /* qh */
+        memcpy(dst + 196, src + 192, 16); /* scales */
     }
 }
 

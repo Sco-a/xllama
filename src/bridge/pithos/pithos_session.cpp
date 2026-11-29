@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -529,6 +530,8 @@ class ForwardAdapter final : public pithos::Forward {
         res.n_p_eval = static_cast<int>(tokens.size());
         res.n_prompt = static_cast<int>(tokens.size());
         m_tokens.insert(m_tokens.end(), tokens.begin(), tokens.end());
+        if (!read_local_text("pithos-debug-dump.txt").empty())
+            log_debug_dump(logits);
 
         const int after = pithos_forward_pos(m_ctx.get());
         const int budget = std::max(0, std::min(gp.n_predict, m_n_ctx - after));
@@ -750,6 +753,67 @@ class ForwardAdapter final : public pithos::Forward {
     }
 
   private:
+    // Temporary diagnostics for the first Pithos bring-up: hidden is the CPU
+    // RMSNorm of the residual read back from the GPU, so a non-zero hidden with
+    // zero logits isolates the fault to the final matvec (Q6_K) or its weight.
+    void log_debug_dump(const float* logits) {
+        const float* hid = pithos_forward_hidden(m_ctx.get());
+        const int D = m_model.dim;
+        double hn = 0.0;
+        float hmax = 0.0f;
+        int harg = -1;
+        if (hid) {
+            for (int i = 0; i < D; ++i) {
+                const float v = hid[i];
+                hn += static_cast<double>(v) * v;
+                if (std::fabs(v) > hmax) {
+                    hmax = std::fabs(v);
+                    harg = i;
+                }
+            }
+        }
+        char msg[256];
+        std::snprintf(msg, sizeof(msg),
+                      "[xllama] pithos: dbg hidden=%s l2=%.4f max=%.4f arg=%d out_type=%d "
+                      "rows=%d K=%d rb=%zu fn0=%.4f\n",
+                      hid ? "ok" : "null", std::sqrt(hn), static_cast<double>(hmax), harg,
+                      static_cast<int>(m_model.output.type), m_model.output.rows,
+                      m_model.output.cols, m_model.output.row_bytes,
+                      static_cast<double>(m_model.final_norm[0]));
+        log_output(msg);
+        if (!hid)
+            return;
+        std::string gpu = "[xllama] pithos: dbg gpu";
+        char val[32];
+        for (int r = 0; r < 4 && r < m_vocab; ++r) {
+            std::snprintf(val, sizeof(val), " %.4f", static_cast<double>(logits[r]));
+            gpu += val;
+        }
+        int best = 0;
+        for (int t = 1; t < m_vocab; ++t)
+            if (logits[t] > logits[best])
+                best = t;
+        std::snprintf(val, sizeof(val), " max=%.4f arg=%d", static_cast<double>(logits[best]),
+                      best);
+        gpu += val;
+        log_output(gpu + "\n");
+        std::vector<float> row(static_cast<std::size_t>(D));
+        std::string ref = "[xllama] pithos: dbg ref";
+        for (int r : {0, 1, 2, 3, 100}) {
+            if (r >= m_vocab)
+                continue;
+            pithos_dequant_row(&m_model.output, r, row.data());
+            double dot = 0.0, rn = 0.0;
+            for (int i = 0; i < D; ++i) {
+                dot += static_cast<double>(row[i]) * hid[i];
+                rn += static_cast<double>(row[i]) * row[i];
+            }
+            std::snprintf(val, sizeof(val), " %d:%.4f/%.3f", r, dot, std::sqrt(rn));
+            ref += val;
+        }
+        log_output(ref + "\n");
+    }
+
     void destroy() {
         m_ctx.reset();
         if (m_gpu)
