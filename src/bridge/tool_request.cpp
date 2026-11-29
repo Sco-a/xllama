@@ -369,20 +369,21 @@ bool decode_chat_image_url(const std::string& url, ChatImageData& out, std::stri
 bool read_chat_content(const std::string& message_json, const std::string& marker,
                        std::string& text, ChatImageData& image, bool& has_image,
                        std::string& error) {
-    json message;
+    json value;
     try {
-        message = json::parse(message_json);
+        value = json::parse(message_json);
     } catch (const std::exception&) {
         error = "invalid message object";
         return false;
     }
-    if (!message.is_object()) {
-        error = "invalid message object";
-        return false;
+    // Callers pass either a whole messages[] entry ({"role":...,"content":...})
+    // or only the content value ("hi" / [{"type":"text",...}]). Accept both.
+    if (value.is_object()) {
+        if (!value.contains("content"))
+            return read_content_value(json(), marker, text, image, has_image, error);
+        value = value.at("content");
     }
-    if (!message.contains("content"))
-        return read_content_value(json(), marker, text, image, has_image, error);
-    return read_content_value(message.at("content"), marker, text, image, has_image, error);
+    return read_content_value(value, marker, text, image, has_image, error);
 }
 
 ToolRequest parse_tool_request(const std::string& body, bool replay_without_tools) {
