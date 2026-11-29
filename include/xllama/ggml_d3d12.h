@@ -227,6 +227,10 @@ inline constexpr int kD3d12GemmThreads = 256;    // A2 tiled Q4_K GEMM
 inline constexpr int kD3d12GemmTile = 64;        // rows / columns per GEMM group
 inline constexpr int kD3d12SoftmaxThreads = 128; // A2 F32 SOFT_MAX kernel
 inline constexpr int kD3d12SwigluThreads = 64;   // A2 F32 fused SWIGLU kernel
+// C8: KV writes (SET_ROWS) and strided state copies (CPY/CONCAT) stay in the
+// same submission as the graph instead of opening CPU splits.
+inline constexpr int kD3d12SetRowsThreads = 256;
+inline constexpr int kD3d12CopyThreads = 256;
 inline constexpr int kD3d12RopeModeNormal = 0;
 inline constexpr int kD3d12RopeModeNeox = 2;
 static_assert(kD3d12RopeModeNormal == GGML_ROPE_TYPE_NORMAL &&

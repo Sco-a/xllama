@@ -57,6 +57,25 @@ class Reader {
             reject(key);
     }
 
+    // A stable choice, not a range: only a listed value is accepted. Anything
+    // else (including a plausible but unmeasured value) keeps the default and
+    // is reported in `rejected`, so it cannot silently widen the memory budget.
+    void choice(const char* key, int& out, const int* choices, std::size_t count) {
+        const json* v = find(key);
+        if (!v)
+            return;
+        const std::optional<long long> n = whole(*v);
+        if (n) {
+            for (std::size_t i = 0; i < count; ++i) {
+                if (*n == choices[i]) {
+                    out = static_cast<int>(*n);
+                    return;
+                }
+            }
+        }
+        reject(key);
+    }
+
     template <typename T> void maybe(const char* key, std::optional<T>& out, T lo, T hi) {
         T value{};
         const std::size_t before = rejected_.size();
@@ -134,7 +153,8 @@ bool AppSettings::operator==(const AppSettings& o) const {
     return system_prompt == o.system_prompt && model == o.model && kv_reuse == o.kv_reuse &&
            debug_dashboard == o.debug_dashboard && routing == o.routing &&
            gpu_model == o.gpu_model && diffuse_taesd_vae == o.diffuse_taesd_vae &&
-           diffuse_seed == o.diffuse_seed && sampling == o.sampling && n_predict == o.n_predict;
+           diffuse_seed == o.diffuse_seed && sampling == o.sampling && n_predict == o.n_predict &&
+           n_ctx == o.n_ctx && n_batch == o.n_batch && n_ubatch == o.n_ubatch;
 }
 
 AppSettingsLoad parse_app_settings(std::string_view text) {
@@ -156,6 +176,20 @@ AppSettingsLoad parse_app_settings(std::string_view text) {
     top.text("gpu_model", s.gpu_model);
     top.flag("diffuse_taesd_vae", s.diffuse_taesd_vae);
     top.integer("diffuse_seed", s.diffuse_seed, 0, std::numeric_limits<std::uint32_t>::max());
+    // C4: "context" is the stable home. The flat keys were never written by
+    // this parser, but operators edited settings.json by hand, so they stay a
+    // fallback for files without the object.
+    const auto read_context = [&](const json& obj, const char* prefix) {
+        Reader r(obj, prefix, out.rejected);
+        r.choice("n_ctx", s.n_ctx, lim::kCtxChoices, sizeof(lim::kCtxChoices) / sizeof(int));
+        r.choice("n_batch", s.n_batch, lim::kBatchChoices, sizeof(lim::kBatchChoices) / sizeof(int));
+        r.choice("n_ubatch", s.n_ubatch, lim::kBatchChoices,
+                 sizeof(lim::kBatchChoices) / sizeof(int));
+    };
+    if (const json* context = top.object("context"))
+        read_context(*context, "context.");
+    else
+        read_context(root, "");
     if (const json* sampling = top.object("sampling")) {
         Reader r(*sampling, "sampling.", out.rejected);
         SamplingOverrides& u = s.sampling;
@@ -210,6 +244,13 @@ std::string format_app_settings(const AppSettings& s) {
         sampling["repetition_penalty"] = shortest(*s.sampling.repetition_penalty);
     sampling["n_predict"] = s.n_predict;
     root["sampling"] = std::move(sampling);
+    // 0 = auto: the session resolver chooses from the flash-attention state.
+    // Writing the keys explicitly keeps them stable and reviewable in the file.
+    nlohmann::ordered_json context;
+    context["n_ctx"] = s.n_ctx;
+    context["n_batch"] = s.n_batch;
+    context["n_ubatch"] = s.n_ubatch;
+    root["context"] = std::move(context);
     return root.dump(2) + "\n";
 }
 

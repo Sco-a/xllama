@@ -111,6 +111,13 @@
     </ClCompile>
   </ItemDefinitionGroup>
 
+  <!-- C7: the Pithos-reuse TUs (api_auth, startup_progress, pithos-tv-view)
+       are xllama bridge/UI sources and belong in xllama.vcxproj, never here.
+       This static lib stays the llama.cpp common chat link closure; adding an
+       upstream file here also requires updating scripts/check-uwp-sources.py
+       exclusions and the Linux link closure. No Pithos placeholders in this
+       project: an Exists()-gated entry for a missing llama.cpp source would be
+       reported as stale by that checker. -->
   <!-- Chat template render and parse. Not in this list, because the Linux
        closure did not reference them: arg, console, debug, download,
        hf-cache, imatrix-loader, llguidance, preset, subproc. -->

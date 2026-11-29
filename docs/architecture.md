@@ -1029,6 +1029,7 @@ not keep a second copy. Headers without a dedicated file are header-only RAII wr
 | `test_reasoning_control.cpp`       | `reasoning_control.h` (#648 policy table, `reasoning_effort` / `enable_thinking` parsing, plain-chat and tool renders of the effective decision)      |
 | `test_session_residency.cpp`       | `session_residency.h`, `session_hub.h` residency (who owns the session, `keep_alive_action`, stale leases)                                            |
 | `test_thinking_split.cpp`          | `thinking_split.h` (batch and stream reasoning split, spans, reasoning token count, `split_output`)                                                   |
+| `test_startup_progress.cpp`        | `startup_progress.h` (phase labels, weight bytes surviving later phases, fail-closed whole-GPU proof)                                                 |
 | `test_compute_admission.cpp`       | `compute_admission.h`                                                                                                                                 |
 | `test_api_connection.cpp`          | `api_connection.h` — overlapping compute requests are 200+503; connection-gate bound                                                                  |
 | `test_admission_allocation.cpp`    | Isolated allocation-failure test for connection and compute permit ownership                                                                          |

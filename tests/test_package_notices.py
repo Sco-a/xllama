@@ -101,6 +101,95 @@ class PackageNoticeTests(unittest.TestCase):
         self.assertIn("MICROSOFT SOFTWARE LICENSE TERMS", text)
         self.assertIn("DIRECTX MACHINE LEARNING", text)
 
+    def test_pithos_mit_attribution_covers_code_not_weights(self) -> None:
+        text = (ROOT / "NOTICE").read_text(encoding="utf-8")
+        self.assertIn("Copyright (c) 2026 benmaster82", text)
+        self.assertIn("39f9b6f", text)
+        self.assertIn("Permission is hereby granted", text)
+        self.assertIn("THE SOFTWARE IS PROVIDED \"AS IS\"", text)
+        # What was adapted and what was deliberately not copied (r67 §2).
+        self.assertIn("reasoning_content", text)
+        self.assertIn("content_to_reasoning", text)
+        self.assertIn("Garlic is GPL-3.0", text)
+        self.assertIn("xbAI has **no license**", text)
+        self.assertIn("Pithos model weights are NOT MIT", text)
+        # P1/P2 really ported the D3D12 path and kernels under the MIT notice.
+        self.assertIn("Ported from Pithos under this MIT notice (P1/P2)", text)
+        self.assertIn("src/bridge/pithos/", text)
+
+
+class VcxprojSourceInventoryTests(unittest.TestCase):
+    """C7 placeholders must never turn a worktree without the new TUs red.
+
+    MSBuild silently ignores a ClCompile whose file does not exist, but a
+    future owner may land the file and forget the entry. The gate below
+    checks both directions: literal paths either exist or are Exists()-gated,
+    and the known Pithos placeholders stay Exists()-gated until their owner
+    replaces them with plain Includes.
+    """
+
+    PROJECTS = ("uwp/xllama.vcxproj", "uwp/llama-common-uwp.vcxproj")
+    PLACEHOLDERS = (r"..\src\bridge\api_auth.cpp", r"..\include\xllama\api_auth.h")
+    LANDED = (
+        r"..\src\bridge\prefix_snapshot.cpp",
+        r"..\include\xllama\startup_progress.h",
+        r"pithos-tv-view.cpp",
+        r"pithos-tv-view.h",
+    )
+
+    @staticmethod
+    def _items(project: str) -> list[dict]:
+        tree = ET.parse(ROOT / project)
+        ns = {"m": MSBUILD_NS}
+        result = []
+        for tag in ("ClCompile", "ClInclude"):
+            for item in tree.getroot().findall(f".//m:{tag}", ns):
+                result.append(
+                    {
+                        "tag": tag,
+                        "include": item.get("Include") or "",
+                        "condition": item.get("Condition") or "",
+                    }
+                )
+        return result
+
+    def test_every_literal_source_path_exists_or_is_exists_gated(self) -> None:
+        for project in self.PROJECTS:
+            with self.subTest(project=project):
+                errors = []
+                for item in self._items(project):
+                    include = item["include"]
+                    if not include or "*" in include or "$(" in include:
+                        continue  # wildcards and generated paths are checked elsewhere
+                    path = (ROOT / "uwp" / include.replace("\\", "/")).resolve()
+                    if not path.is_file() and "Exists(" not in item["condition"]:
+                        errors.append(f"{item['tag']} Include={include!r} has no file and no Exists()")
+                self.assertEqual(errors, [], "\n".join(errors))
+
+    def test_pithos_placeholders_are_exists_gated(self) -> None:
+        items = [i for i in self._items(self.PROJECTS[0]) if i["include"] in self.PLACEHOLDERS]
+        self.assertEqual(len(items), len(self.PLACEHOLDERS))
+        for item in items:
+            with self.subTest(include=item["include"]):
+                self.assertIn("Exists(", item["condition"])
+
+    def test_landed_pithos_tus_are_plain_includes(self) -> None:
+        # C2/C3/C6 requested explicit entries: a Condition would silently
+        # drop the TU if a later merge moved the file.
+        items = [i for i in self._items(self.PROJECTS[0]) if i["include"] in self.LANDED]
+        self.assertEqual(len(items), len(self.LANDED))
+        for item in items:
+            with self.subTest(include=item["include"]):
+                self.assertEqual(item["condition"], "")
+                source = (ROOT / "uwp" / item["include"].replace("\\", "/")).resolve()
+                self.assertTrue(source.is_file())
+
+    def test_llama_common_has_no_pithos_entries(self) -> None:
+        for item in self._items(self.PROJECTS[1]):
+            self.assertNotIn("pithos", item["include"].lower())
+            self.assertNotIn("api_auth", item["include"].lower())
+            self.assertNotIn("startup_progress", item["include"].lower())
+
 
 if __name__ == "__main__":
     unittest.main()

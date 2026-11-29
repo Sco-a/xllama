@@ -129,6 +129,23 @@ compile_one "$ROOT/shaders/ggml_d3d12_swiglu_f32.hlsl" \
 compile_one "$ROOT/shaders/ggml_d3d12_flash_attn_f16.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_flash_attn_f16_dxil.h" \
 	"shaders/ggml_d3d12_flash_attn_f16.hlsl" "kGgmlD3d12FlashAttnF16Dxil"
+compile_one "$ROOT/shaders/ggml_d3d12_set_rows_f32_f16.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_set_rows_f32_f16_dxil.h" \
+	"shaders/ggml_d3d12_set_rows_f32_f16.hlsl" "kGgmlD3d12SetRowsF32F16Dxil"
+compile_one "$ROOT/shaders/ggml_d3d12_copy_strided_f32.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_copy_strided_f32_dxil.h" \
+	"shaders/ggml_d3d12_copy_strided_f32.hlsl -D COPY_MODE=0" \
+	"kGgmlD3d12CopyStridedF32Dxil" /D "COPY_MODE=0"
+compile_one "$ROOT/shaders/ggml_d3d12_copy_strided_f32.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_concat_f32_dxil.h" \
+	"shaders/ggml_d3d12_copy_strided_f32.hlsl -D COPY_MODE=1" \
+	"kGgmlD3d12ConcatF32Dxil" /D "COPY_MODE=1"
+compile_one "$ROOT/shaders/ggml_d3d12_shortconv_fused_f32.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_shortconv_fused_f32_dxil.h" \
+	"shaders/ggml_d3d12_shortconv_fused_f32.hlsl" "kGgmlD3d12ShortconvFusedF32Dxil"
+compile_one "$ROOT/shaders/ggml_d3d12_shortconv_state_f32.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_shortconv_state_f32_dxil.h" \
+	"shaders/ggml_d3d12_shortconv_state_f32.hlsl" "kGgmlD3d12ShortconvStateF32Dxil"
 
 # Opt-in 2-column kernels. They reuse the weight loads across two activation
 # columns, but require the backend to dispatch groups_y = ceil(ncols/2) and to

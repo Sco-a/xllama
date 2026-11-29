@@ -80,6 +80,18 @@ void MainPageController::StartApiPanel() {
 void MainPageController::RefreshApiPanel() {
     namespace Media = winrt::Windows::UI::Xaml::Media;
     const auto server = ::xllama::api::server_status();
+    if (m_tv) {
+        // The TV Connect panel shows the effective address even while the
+        // opt-in endpoint is stopped, so the console can be set up offline.
+        const std::wstring host = m_lan_ip.empty() ? L"<console IP>" : m_lan_ip;
+        const int port =
+            server.port > 0
+                ? server.port
+                : ::xllama::api::configured_api_port(::xllama::read_local_text("api-port.txt"));
+        m_tv->InfoText().Text(L"Web chat: http://" + host + L":" + std::to_wstring(port) +
+                              L"\nOpenAI API: /v1 (opt-in via Settings)\n"
+                              L"This chat has no tools; data stays on the console.");
+    }
     if (server.state == ::xllama::api::ServerState::Stopped) {
         m_apiPanel.Visibility(Visibility::Collapsed);
         return;

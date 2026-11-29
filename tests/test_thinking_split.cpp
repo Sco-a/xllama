@@ -108,6 +108,29 @@ TEST_CASE("ThinkingStreamSplitter holds a partial tag and releases ordinary text
     CHECK(out.content == "</thi");
 }
 
+TEST_CASE("Pithos-style reasoning: a prompt-opened think block stays out of content") {
+    // r64 §2: when the prompt already emitted "<think>" (LFM2.5 off uses an
+    // empty block; other templates open it for on), the whole reply before
+    // "</think>" is reasoning even though the stream never saw an opener.
+    ThinkingStreamSplitter opened("<think>");
+    auto out = opened.push("plan");
+    CHECK(out.reasoning == "plan");
+    CHECK(out.content.empty());
+    out = opened.push("</think>answer");
+    CHECK(out.reasoning.empty());
+    CHECK(out.content == "answer");
+    const auto tail = opened.finish();
+    CHECK(tail.reasoning.empty());
+    CHECK(tail.content.empty());
+
+    // Without the prefill the same bytes were already emitted as content;
+    // that is the case the API's additive delta.content_to_reasoning covers.
+    // The host side must not silently reinterpret them as reasoning.
+    ThinkingStreamSplitter bare;
+    CHECK(bare.push("plan").content == "plan");
+    CHECK(split_thinking("plan</think>answer").reasoning == "plan");
+}
+
 TEST_CASE("ChatFormat::split_output keeps what postprocess_output removes") {
     xllama::ChatFormat thinking;
     thinking.strip_thinking_content = true;

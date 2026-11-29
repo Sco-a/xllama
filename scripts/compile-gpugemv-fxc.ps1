@@ -163,6 +163,25 @@ Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_swiglu_f32.hlsl") `
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_flash_attn_f16.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_flash_attn_f16_dxil.h") `
     -Source "shaders/ggml_d3d12_flash_attn_f16.hlsl" -Symbol "kGgmlD3d12FlashAttnF16Dxil"
+Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_set_rows_f32_f16.hlsl") `
+    -Out (Join-Path $Generated "ggml_d3d12_set_rows_f32_f16_dxil.h") `
+    -Source "shaders/ggml_d3d12_set_rows_f32_f16.hlsl" -Symbol "kGgmlD3d12SetRowsF32F16Dxil"
+Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_copy_strided_f32.hlsl") `
+    -Out (Join-Path $Generated "ggml_d3d12_copy_strided_f32_dxil.h") `
+    -Source "shaders/ggml_d3d12_copy_strided_f32.hlsl -D COPY_MODE=0" `
+    -Symbol "kGgmlD3d12CopyStridedF32Dxil" -Defines @("/D", "COPY_MODE=0")
+Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_copy_strided_f32.hlsl") `
+    -Out (Join-Path $Generated "ggml_d3d12_concat_f32_dxil.h") `
+    -Source "shaders/ggml_d3d12_copy_strided_f32.hlsl -D COPY_MODE=1" `
+    -Symbol "kGgmlD3d12ConcatF32Dxil" -Defines @("/D", "COPY_MODE=1")
+Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_shortconv_fused_f32.hlsl") `
+    -Out (Join-Path $Generated "ggml_d3d12_shortconv_fused_f32_dxil.h") `
+    -Source "shaders/ggml_d3d12_shortconv_fused_f32.hlsl" `
+    -Symbol "kGgmlD3d12ShortconvFusedF32Dxil"
+Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_shortconv_state_f32.hlsl") `
+    -Out (Join-Path $Generated "ggml_d3d12_shortconv_state_f32_dxil.h") `
+    -Source "shaders/ggml_d3d12_shortconv_state_f32.hlsl" `
+    -Symbol "kGgmlD3d12ShortconvStateF32Dxil"
 
 if ($Cols2) {
     function Compile-MmvCols2 {

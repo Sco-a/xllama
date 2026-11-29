@@ -11,11 +11,67 @@
 
 #include "xllama/model_sampling.h"
 
+#include <charconv>
+#include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace xllama {
+
+// ---------------------------------------------------------------------------
+// C1/C5 reasoning budget contract (r60 §5.4). C5 owns ReasoningDecision in
+// reasoning_control.h; C1 does not duplicate or modify it. C5 must add a
+// `budget` to that decision where:
+//
+//   off = 0, low = 512, medium = 2048, high = unlimited (-1).
+//
+// C1 keeps using the on/off `thinking` bit today and reports the four levels
+// below through /props so clients can discover the mapping. When C5 lands the
+// budget, the chat handler should pass it to the generation params; the
+// on/off wire contract (reasoning_effort / enable_thinking -> 400 when the
+// model cannot switch) must not change.
+// ---------------------------------------------------------------------------
+
+// Pithos-shaped timings, additive to OpenAI's `usage`: the cached prompt
+// tokens, the tokens actually prefilled, and decode counts/rates. WinRT-free.
+struct ApiTimings {
+    int cache_n = 0;
+    int prompt_n = 0;
+    double prompt_ms = 0.0;
+    int predicted_n = 0;
+    double predicted_ms = 0.0;
+};
+
+inline std::string api_timings_json(const ApiTimings& t) {
+    const auto fixed = [](double v) {
+        if (!std::isfinite(v) || v < 0)
+            v = 0;
+        char buf[64];
+        const auto res = std::to_chars(buf, buf + sizeof(buf), v, std::chars_format::fixed, 3);
+        if (res.ec != std::errc{})
+            return std::string("0.000");
+        return std::string(buf, res.ptr);
+    };
+    const auto rate = [&](int n, double ms) {
+        return fixed(ms > 0 ? static_cast<double>(n) * 1000.0 / ms : 0.0);
+    };
+    return "{\"cache_n\":" + std::to_string(t.cache_n) + ",\"prompt_n\":" +
+           std::to_string(t.prompt_n) + ",\"prompt_ms\":" + fixed(t.prompt_ms) +
+           ",\"prompt_per_second\":" + rate(t.prompt_n, t.prompt_ms) +
+           ",\"predicted_n\":" + std::to_string(t.predicted_n) +
+           ",\"predicted_ms\":" + fixed(t.predicted_ms) +
+           ",\"predicted_per_second\":" + rate(t.predicted_n, t.predicted_ms) + "}";
+}
+
+// /props.reasoning.levels: the budgets C5 will honour, spelled out here as
+// discovery data only. Unbounded high is -1, never a huge finite number.
+inline std::string_view api_reasoning_levels_json() noexcept {
+    return "[{\"name\":\"off\",\"budget\":0},{\"name\":\"low\",\"budget\":512},"
+           "{\"name\":\"medium\",\"budget\":2048},{\"name\":\"high\",\"budget\":-1}]";
+}
 
 // Bumped when a documented response shape or status mapping changes in a way
 // a client must branch on (docs/api-endpoint.md, Discovery).

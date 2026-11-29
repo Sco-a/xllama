@@ -9,6 +9,7 @@
     #include "inference-bridge.h"
     #include "model-downloader.h"
     #include "pch.h"
+    #include "pithos-tv-view.h"
     #include "xllama/app_settings.h"
     #include "xllama/autopilot.h"
     #include "xllama/chat_prompt.h"
@@ -65,6 +66,13 @@ class MainPageController : public std::enable_shared_from_this<MainPageControlle
     void ApTrackDialog(winrt::Windows::UI::Xaml::Controls::ContentDialog const& dlg);
     bool ApWaitAtomic(std::atomic<bool>& flag, bool want, std::chrono::seconds timeout);
     void BuildUI();
+    // Additive Pithos-style TV tree, gated by LocalState\pithos-tv.flag. It
+    // adopts the same control instances the rest of MainPageController uses.
+    void BuildTvUI();
+    #ifndef XLLAMA_STORE_SKU
+    // Header "Stop server" stops the opt-in LAN API, not the app.
+    winrt::fire_and_forget ConfirmStopApi();
+    #endif
     void LoadModelName();
     bool SelectModel(const std::wstring& name);
     winrt::fire_and_forget EnsureModelAsync();
@@ -168,7 +176,9 @@ class MainPageController : public std::enable_shared_from_this<MainPageControlle
     // Must be called from background thread; builds/rebuilds m_session if needed.
     bool EnsureSession(const std::string& model, std::string* err_out = nullptr);
 
-    // UI controls (populated by BuildUI)
+    // UI controls (populated by BuildUI / BuildTvUI)
+    std::shared_ptr<tv::PithosTvView> m_tv{nullptr};
+    bool m_tv_enabled{false};
     winrt::Windows::UI::Xaml::Controls::Page m_root{nullptr};
     winrt::Windows::UI::Xaml::Controls::TextBlock m_modelText{nullptr};
     winrt::Windows::UI::Xaml::Controls::TextBlock m_statusText{nullptr};

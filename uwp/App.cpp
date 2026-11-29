@@ -13,6 +13,7 @@
 #include "xllama/compute_admission.h"
 #include "xllama/diffusion/residency.h"
 #include "xllama/platform.h"
+#include "xllama/startup_progress.h"
 #include "xllama/capture_probe.h"
 #include "native_capture.h"
 #include <roapi.h> // RoInitialize — WinRT MTA (see wWinMain)
@@ -325,6 +326,20 @@ void App::OnLaunched(LaunchActivatedEventArgs const&) {
         // See include/xllama/capture_probe.h and docs/uwp-constraints.md §10b.1.
         ::xllama::probe_graphics_capture();
 
+        // C3: the device boundary is after the probes and Window.Activate().
+        // Publishing is atomic; the loading UI polls it on its own dispatcher.
+        {
+            auto& startup = ::xllama::startup_progress();
+            const auto phase = startup.snapshot().phase;
+            // Init() may already have started a preload; never regress the
+            // timeline by replacing Weights/ServerReady with Device.
+            if (phase == ::xllama::StartupPhase::Args || phase == ::xllama::StartupPhase::Idle) {
+                startup.leave(); // args
+                startup.enter(::xllama::StartupPhase::Device);
+                ::xllama::log_output(::xllama::format_startup_log(startup.snapshot()));
+            }
+        }
+
         auto native_capture_flag = flag_path_if_present(L"native-capture.flag");
         if (!native_capture_flag.empty()) {
             _wremove(native_capture_flag.c_str());
@@ -394,6 +409,24 @@ void App::OnLaunched(LaunchActivatedEventArgs const&) {
             std::thread([controller] {
                 winrt::init_apartment(); // MTA: WinRT sockets + ApplicationData
                 ::xllama::api::run_server();
+                // C3: run_server() binds and returns; a real "server-ready" phase
+                // is only published when the listener actually reached Running.
+                // No key, path or socket detail goes into the snapshot.
+                {
+                    auto& startup = ::xllama::startup_progress();
+                    const auto phase = startup.snapshot().phase;
+                    if (phase == ::xllama::StartupPhase::Error ||
+                        phase == ::xllama::StartupPhase::ServerReady) {
+                        // A later, more informative boundary already won.
+                    } else if (::xllama::api::server_status().state ==
+                               ::xllama::api::ServerState::Running) {
+                        startup.enter(::xllama::StartupPhase::ServerReady);
+                        ::xllama::log_output(::xllama::format_startup_log(startup.snapshot()));
+                    } else {
+                        startup.set_error("API server failed to bind");
+                        ::xllama::log_output(::xllama::format_startup_log(startup.snapshot()));
+                    }
+                }
                 // Preserve lifecycle ordering: an autopilot set_api action must
                 // run after the persisted listener has finished binding.
                 if (controller)
@@ -507,6 +540,9 @@ int __stdcall wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         // real WinRT MTA — without it Start fails as 0x8027025b (gotcha 17).
         winrt::check_hresult(RoInitialize(RO_INIT_MULTITHREADED));
         winrt::init_apartment(); // CoInitializeEx MTA; pairs with RoInitialize
+        // C3: args/flag parsing starts here. Store SKU has no operator flags,
+        // but the phase is still published so the UI sees a consistent timeline.
+        ::xllama::startup_progress().enter(::xllama::StartupPhase::Args);
     #ifndef XLLAMA_STORE_SKU
         // Headless operator modes (Device Portal flags). Omitted from the Store
         // SKU — retail builds always take the interactive XAML path.

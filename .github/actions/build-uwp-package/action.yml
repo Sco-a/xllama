@@ -28,6 +28,36 @@ inputs:
 runs:
   using: composite
   steps:
+    - name: Verify vcxproj source inventory (C7 placeholders and landed TUs)
+      # A missing ClCompile/ClInclude silently vanishes from a UWP build. Every
+      # literal path must exist or carry an Exists() guard; wildcards and $(...)
+      # generated paths are owned by scripts/check-uwp-sources.py instead.
+      shell: bash
+      run: |
+        python - <<'PY'
+        import xml.etree.ElementTree as ET
+        from pathlib import Path
+
+        ns = "{http://schemas.microsoft.com/developer/msbuild/2003}"
+        errors, checked = [], 0
+        for project in ("uwp/xllama.vcxproj", "uwp/llama-common-uwp.vcxproj"):
+            root = ET.parse(project).getroot()
+            for tag in ("ClCompile", "ClInclude"):
+                for item in root.iter(ns + tag):
+                    include = item.get("Include", "")
+                    if not include or "*" in include or "$(" in include:
+                        continue
+                    checked += 1
+                    path = (Path(project).parent / include.replace("\\", "/")).resolve()
+                    if not path.is_file() and "Exists(" not in (item.get("Condition") or ""):
+                        errors.append(f"{project}: {tag} Include={include!r} has no file and no Exists() guard")
+        for error in errors:
+            print(f"::error::{error}")
+        if errors:
+            raise SystemExit(1)
+        print(f"vcxproj source inventory OK: {checked} literal items checked")
+        PY
+
     - name: Checkout llama.cpp submodule + apply AppContainer guards
       if: inputs.variant == 'llamacpp' || inputs.variant == 'unified'
       shell: bash

@@ -498,6 +498,64 @@ passes it as the template's `enable_thinking`. With reasoning on, the reply
 carries it as `reasoning_content` (`thinking` on the native routes) and counts
 it in `reasoning_tokens`, as for a model that reasons by default.
 
+### Pithos-compatible additions (planned — C1/C2/C4/C5/C7)
+
+The Pithos.X reuse wave (research `docs/09`/`docs/10`, reports
+`Plano/Agentes/OneS-GPU/40-PITHOS/r60`…`r67` outside this repo) is **additive**.
+Nothing below changes an existing required field. Items are marked with the
+workstream that owns them; until that workstream lands and its console gate
+passes, treat the field as **not implemented** even if a client sends it.
+Attribution is in [`../NOTICE`](../NOTICE) (MIT, `Copyright (c) 2026
+benmaster82`, commit `39f9b6f`).
+
+| Knob / field | Owner | Contract | Status |
+|---|---|---|---|
+| `LocalState\api-key.txt` | C1 | Optional API key, read once at startup; never in argv, `settings.json`, log or any response. `Authorization: Bearer <key>` on `/v1`, `/api`, `/props`, `/tokenize`; no header → `401 {"error":{"code":401,"type":"authentication_error","message":"invalid API key"}}` before JSON parsing or compute admission. `/health`, the UI and `OPTIONS` preflight stay open. Comparison is constant-time. | planned; absent file keeps today's open LAN |
+| `LocalState\pithos-tv.flag` | C2 | Enables the TV view (header pill, 60/40 chat/log, D-pad focus). Default off, so existing `MainPage` is the fallback. r61 named the same idea `tv-layout.flag`; the owner picks one name before C2 lands. Not an API flag. C3's progress publication has its own `LocalState\startup-progress.flag` (default off). | planned |
+| `LocalState\pithos-backend.flag` | P1/P4 | Opt-in parity backend ported from Pithos under `src/bridge/pithos/` (C/D3D12) and `shaders/pithos/`. Absent flag, or a device/PSO/KV/submit failure, keeps today's **ggml `supports_op`** path with the same `SessionHub`; there is never a second resident model. TV and API read the same `StartupSnapshot` and `GpuPathEvidence`, so "whole forward pass on the GPU" stays fail-closed. | planned; research in `Plano/Agentes/OneS-GPU/60-PITHOS-PORT/` |
+| `LocalState\d3d12-kv-ops.txt` | C8 | `1` enables GPU `SET_ROWS` / `CPY` / `CONCAT` (`cs_5_1`, `/Od`, generated DXIL headers `__has_include`-gated) for KV/state snapshots. Default off: the ops stay on the CPU. Strict shape/stride/buft checks refuse unsupported graphs; `offload_kqv=true` is required. Log: `d3d12-phase ... op=set_rows|cpy|concat`. | implemented, console gate pending |
+| `LocalState\d3d12-shortconv-fused.txt` | C8 | `1` enables the fused 3-tap, 2-row shortconv with ggml's state layout `[canal][k]` (not Pithos's `[k][D]`); rollbacks (`n_rs_seq>0`) and other layouts fall back. Requires `d3d12-kv-ops.txt=1`, `d3d12-ssmconv.txt=1` and `d3d12-flash-attn.txt=1`. Log: `d3d12: shortconv_fused layers=N`. Default off. | implemented, console gate pending |
+| `settings.json` `context.n_ctx` | C4 | Allowlist `2048/4096/8192/16384`, default `8192`; schema bump `2 → 3`. `16k` warns about ~192 MiB GPU + ~192 MiB host KV for LFM2.5-1.2B (the often-quoted 352 MiB belongs to LFM3). `options.num_ctx` per request stays reduction-only. | planned; today `n_ctx` is per request and fixed otherwise |
+| `settings.json` `context.n_ubatch` | C4 | Allowlist `64/128/256/512`, default `64`; never submit 512 tokens in one D3D12 command list on the console. Gate: prefill ≥100 tok/s, decode ≥26 tok/s, peak ≤5 GB, no TDR, same `temp=0` text. | planned; today `n_ubatch` is fixed at 512 |
+| `reasoning` aliases | C5 | Accept `off`/`none`, `low`/`minimal`, `medium`, `high`, numeric `thinking_budget` and `reasoning.effort` on top of today's `reasoning_effort`/`enable_thinking`; keep `reasoning_control_unsupported` for switches the model cannot perform (never turn a 400 into a silent 200). H1: confirm whether `lfm25-1.2b-instruct` emits `<think>` at `temp=0`. | planned; current accepted values are documented above |
+| `reasoning_content` / `content_to_reasoning` | C1/C5 | Already on stream and non-stream replies. `content_to_reasoning` moves text emitted as `content` into reasoning when a `</think>` closes late. | partly present; late-close delta planned |
+| `timings`, `return_progress` / `prompt_progress` | C1 | Additive SSE fields: `timings` on the final chunk, `prompt_progress` events while prefill runs when `return_progress:true`. `usage.prompt_tokens_details.cached_tokens` is already present and validated by the `chat` gate. | planned |
+| numeric `error.code` | C1 | Keep `message`/`type`/`param`; add the numeric `code` Pithos/llama-server clients expect. | planned |
+
+**P1–P5 parity port (owner update).** The current goal is full Pithos parity
+and then to surpass it, not just selective reuse. P1–P5 own new files under
+`src/bridge/pithos/`, `shaders/pithos/`, `tests/pithos_*` and
+`scripts/pithos-*`; C7 only wires them into `uwp/xllama.vcxproj` (wildcards or
+`Exists()` guards, so a missing TU never breaks the build) and into CI. The
+fallback is always the existing ggml/D3D12 `supports_op` graph: the parity
+backend is an opt-in path behind `pithos-backend.flag`, and a failed device,
+PSO, KV or submit must return to ggml rather than change the answer or start a
+second engine. `pithos-tv.flag` and `startup-progress.flag` are likewise
+opt-in and independent of the LAN key.
+
+**Auth is LAN obscuration, not secrecy.** There is no TLS: the key travels in
+clear text on the LAN. Rotation is "replace the file, restart the app"; a
+missing file deliberately restores the open endpoint. Do not put the key in
+`pithos.args` or any args file: Pithos's Xbox shell echoes args into its log,
+which is exactly the leak this design avoids.
+
+**C8 ggml/D3D12 path (separate from the Pithos backend).** The FA v1 gate is
+already measured (106,9 prefill / 20,4 decode, owner-verified); C8 adds the
+two opt-in knobs above without changing the resident-session or API contract.
+`FA_TQ=32` with `float2`/`float4` K/V, chunk 64–128 in prefill and the
+1-fence multi-submit forward are **not** in this path: they belong to the
+P1–P5 port and need their own A/TDR gates. `scripts/validate-api.sh backend`
+is a manual gate that deploys the knobs, runs one `temp=0` chat and checks the
+phase markers, then removes the knobs; snapshot/context_shift, TDR and the
+5→20-pair A/B remain operator gates in `docs/gguf-gpu-decode.md`.
+
+**Validation:** `scripts/validate-api.sh auth|health|backend|chat|stream|disconnect|
+compat|all`. `auth` and `health` are capability-gated by `/health`: a build
+without the new fields reports "skipped" instead of failing. `disconnect` and
+`compat` stay outside `all`; they are long-running console gates. No console
+run is implied by this document — see `Plano/.../50-CODE/c7-integration.md`
+for the evidence that exists today.
+
 ### Model residency (`keep_alive`, `/api/ps`)
 
 The console app wins. `SessionHub` records who loaded or last used the

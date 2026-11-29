@@ -3,6 +3,7 @@
 
 #include "xllama/chat_prompt.h"
 
+#include "xllama/reasoning_control.h"
 #include "xllama/thinking_split.h"
 
 #include <algorithm>
@@ -116,6 +117,17 @@ bool model_is_thinking(const std::string& model_id) {
     // excluded from them, because the saved history is stripped while the KV
     // holds the full CoT, so the prefix diff can never match (MainPage.cpp).
     return id.find("a1b") != std::string::npos;
+}
+
+bool model_supports_additive_reasoning(const std::string& model_id) {
+    const std::string id = to_lower(model_basename(model_id));
+    // LFM2.5 1.2B Instruct is the no-switch family C5 steers through the
+    // thinking marker in the prompt. Keep it narrow: the "-thinking" and
+    // "a1b" ids already emit their own reasoning (only the legacy off refusal
+    // applies there), and the small 230M/350M ids do not reason at all.
+    const bool lfm = id.find("lfm25") != std::string::npos || id.find("lfm2.5") != std::string::npos;
+    const bool small = id.find("1.2b") != std::string::npos || id.find("1_2b") != std::string::npos;
+    return lfm && small && id.find("instruct") != std::string::npos && !model_is_thinking(model_id);
 }
 
 bool model_is_minicpm5(const std::string& model_id) {
@@ -295,6 +307,29 @@ ChatFormat chat_format_for(const std::string& model_id, bool thinking) {
         }
         f.bos = minicpm5 ? "<s>" : "";
         f.strip_thinking_content = thinking;
+    }
+    return f;
+}
+
+ChatFormat chat_format_for_decision(const std::string& model_id, const ReasoningDecision& decision) {
+    // Additive path: a caller that still passes only a bool (or a model with no
+    // declaration) gets exactly the historical template.
+    if (!model_supports_additive_reasoning(model_id) ||
+        decision.budget == kReasoningBudgetUnset)
+        return chat_format_for(model_id, decision.thinking);
+
+    ChatFormat f = chat_format_for(model_id, /*thinking=*/false);
+    if (!decision.thinking || decision.budget == kReasoningBudgetOff) {
+        // Prefill a closed thinking marker: the model must answer directly, so
+        // no reasoning leaks into the user-visible content.
+        f.gen_suffix = empty_think_block() + "\n\n";
+    } else {
+        // Prefill the open marker: the reply starts inside the thinking phase,
+        // so split_output/counters see it the same way they see Qwen3.5's. The
+        // token cap is enforced downstream by reasoning_budget_reached.
+        f.gen_suffix = std::string(kThinkOpen) + "\n";
+        f.reasoning_opened = true;
+        f.strip_thinking_content = true;
     }
     return f;
 }
