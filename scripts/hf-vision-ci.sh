@@ -13,11 +13,9 @@
 #   6. prints a summary (build ok/fail, tests ran/passed/failed, wall times for
 #      configure, build and test) and exits non-zero if any stage failed.
 #
-# Tests that need a real GGUF are opt-in via XLLAMA_TEST_MODEL in the test
-# sources: without the env var they return early and report SKIP, so no model
-# download is required here. The summary lists how many such gates exist. The
-# script also runs the test binary with --list-test-cases when available, so the
-# report can state the real case count instead of guessing from source.
+# Tests that need a real GGUF are opt-in in the test sources: without the model
+# env var they return early and report SKIP, so no model download is required
+# here. The summary counts how many such opt-in cases exist.
 #
 # Knobs (all optional, read from the environment):
 #   REPO_URL      default https://github.com/Sco-a/xllama.git
@@ -56,7 +54,6 @@ die() {
 	local rc="$1"
 	shift
 	printf '\n[ci][FAIL] %s\n' "$*" >&2
-	trap - EXIT
 	exit "$rc"
 }
 
@@ -66,15 +63,22 @@ summary() {
 	printf 'result            : %s (exit %s)\n' "$([[ $rc -eq 0 ]] && echo PASS || echo FAIL)" "$rc"
 	printf 'repo / branch     : %s @ %s\n' "${REPO_SHA:-?}" "${BRANCH}"
 	printf 'llama.cpp         : %s\n' "${LLAMA_SHA:-?}"
-	printf 'configure         : %s in %ss\n' "${CONFIG_RC:-skipped}" "${CONFIG_SECS:-?}"
-	printf 'build (%s)   : %s in %ss (-j%s)\n' "$BUILD_PRESET" "${BUILD_RC:-skipped}" "${BUILD_SECS:-?}" "$CI_JOBS"
-	printf 'ctest             : %s in %ss\n' "${TEST_RC:-skipped}" "${TEST_SECS:-?}"
-	printf 'test cases listed : %s\n' "${CASE_COUNT:-n/a}"
-	printf 'model-gated cases : %s (opt-in XLLAMA_TEST_MODEL, skipped here)\n' "${GATED_COUNT:-n/a}"
+	printf 'configure         : rc=%s, %ss\n' "${CONFIG_RC:-skipped}" "${CONFIG_SECS:-?}"
+	printf 'build (%s): rc=%s, %ss, -j%s\n' "$BUILD_PRESET" "${BUILD_RC:-skipped}" "${BUILD_SECS:-?}" "$CI_JOBS"
+	printf 'ctest             : rc=%s, %ss\n' "${TEST_RC:-skipped}" "${TEST_SECS:-?}"
+	printf 'model-gated cases : %s opt-in TEST_CASEs (need a GGUF; skipped here)\n' "${GATED_COUNT:-n/a}"
+	if [[ -n "${DOCTEST_LINE:-}" ]]; then
+		printf 'doctest line      : %s\n' "$DOCTEST_LINE"
+	else
+		printf 'doctest line      : n/a\n'
+	fi
 	if [[ -n "${CTEST_SUMMARY:-}" ]]; then
 		printf 'ctest line        : %s\n' "$CTEST_SUMMARY"
 	else
 		printf 'ctest line        : n/a\n'
+	fi
+	if [[ -n "${FAILED_TESTS:-}" ]]; then
+		printf 'failed ctest      : %s\n' "$FAILED_TESTS"
 	fi
 	printf 'total wall time   : %ss\n' "$((SECONDS - START_ALL))"
 	printf 'logs              : %s\n' "$LOGDIR"
@@ -148,12 +152,9 @@ BUILD_RC=${PIPESTATUS[0]}
 BUILD_SECS=$((SECONDS - BUILD_START))
 ((BUILD_RC == 0)) || die 1 "build failed (errors in $LOGDIR/build.log)"
 
-# Case count straight from doctest; harmless if the binary layout changes.
-TEST_BIN="build/$BUILD_PRESET/bin/xllama-tests"
-if [[ -x "$TEST_BIN" ]]; then
-	CASE_COUNT="$("$TEST_BIN" --list-test-cases 2>/dev/null | grep -c '^  ' || echo n/a)"
-fi
-GATED_COUNT="$(grep -rho 'opt-in: XLLAMA_TEST_MODEL' tests/*.cpp 2>/dev/null | wc -l | tr -d ' ')"
+# Opt-in cases that need a real GGUF (XLLAMA_TEST_MODEL and friends); they skip
+# themselves here, so their assertions are not part of this run.
+GATED_COUNT="$(grep -rh 'TEST_CASE(".*opt-in' tests/*.cpp 2>/dev/null | wc -l | tr -d ' ')"
 
 phase "ctest"
 TEST_START=$SECONDS
@@ -167,6 +168,9 @@ ctest "${ctest_args[@]}" 2>&1 | tee "$LOGDIR/ctest.log"
 TEST_RC=${PIPESTATUS[0]}
 TEST_SECS=$((SECONDS - TEST_START))
 CTEST_SUMMARY="$(grep -E 'tests passed|tests failed out of' "$LOGDIR/ctest.log" | tail -1 | sed 's/^[[:space:]]*//')"
+DOCTEST_LINE="$(grep -E '^\[doctest\] test cases:' "$LOGDIR/ctest.log" | tail -1)"
+FAILED_TESTS="$(sed -n '/The following tests FAILED:/,/Errors while running CTest/p' "$LOGDIR/ctest.log" \
+	| grep -E '^[[:space:]]+[0-9]+ - ' | sed 's/.* - //; s/ (Failed)$//' | tr '\n' ' ' | sed 's/ $//')"
 
 ((TEST_RC == 0)) || die 2 "ctest reported failures (see $LOGDIR/ctest.log)"
 exit 0

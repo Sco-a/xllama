@@ -137,12 +137,19 @@ int gpu_init(void* dev, const PithosModel* m, int n_ctx, int n_batch, char* info
         log_output(msg);
         return false;
     };
+    {
+        char msg[160];
+        std::snprintf(msg, sizeof(msg), "[xllama] pithos: weights uploaded=%zu ok=%d\n",
+                      s->weights.size(), ok);
+        log_output(msg);
+    }
     std::vector<unsigned char> zero(std::max<std::size_t>(layout.scratch_bytes, 256), 0);
     ok = ok && persistent("sw", layout.sw, layout.sw_len, s->sw) &&
          persistent("scratch", zero.data(), zero.size(), s->scratch) &&
          persistent("kv", zero.data(), std::max<std::size_t>(layout.kv_bytes, 256), s->kv) &&
          persistent("conv", zero.data(), std::max<std::size_t>(layout.conv_bytes, 256), s->cs);
     std::free(layout.sw);
+    log_output(std::string("[xllama] pithos: state upload ok=") + (ok ? "1" : "0") + "\n");
     if (!ok) {
         set_info(info, infolen, "Pithos weight/state upload failed");
         return 0;
@@ -364,8 +371,29 @@ class ForwardAdapter final : public pithos::Forward {
         // of GPU state for a forward that never runs more than 64: cap it so
         // the upload and the resident budget match what the plan executes.
         const int batch = std::max(1, std::min(PITHOS_PREFILL_CHUNK, std::max(n_batch, n_ubatch)));
-        m_ctx.reset(
-            pithos_forward_create(&m_model, state.get(), &kOps, n_ctx, batch, info, sizeof(info)));
+        {
+            char msg[128];
+            std::snprintf(msg, sizeof(msg), "[xllama] pithos: create begin n_ctx=%d batch=%d\n",
+                          n_ctx, batch);
+            log_output(msg);
+        }
+        try {
+            m_ctx.reset(pithos_forward_create(&m_model, state.get(), &kOps, n_ctx, batch, info,
+                                              sizeof(info)));
+        } catch (const std::exception& e) {
+            log_output(std::string("[xllama] pithos: create threw: ") + e.what() + "\n");
+            m_ctx.reset();
+        } catch (...) {
+            log_output("[xllama] pithos: create threw an unknown exception\n");
+            m_ctx.reset();
+        }
+        {
+            char msg[160];
+            std::snprintf(msg, sizeof(msg), "[xllama] pithos: create done ctx=%p lost=%d info=%s\n",
+                          static_cast<void*>(m_ctx.get()),
+                          m_ctx ? pithos_forward_lost(m_ctx.get()) : -1, info);
+            log_output(msg);
+        }
         if (!m_ctx || pithos_forward_lost(m_ctx.get())) {
             if (err)
                 *err = std::string("Pithos forward init: ") + info;
