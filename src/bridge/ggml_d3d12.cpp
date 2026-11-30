@@ -1071,6 +1071,10 @@ struct Gpu {
     ComPtr<ID3D12PipelineState> pso_gemm_q80_f32x, pso_mmv_q80_f32x[2];
     ComPtr<ID3D12PipelineState> pso_gemm_f16_f32x, pso_mmv_f16_f32x[2];
     bool vision = false;
+    // Bring-up isolation: force the clip layernorm or the F32 attention GEMM
+    // back to the CPU without moving the whole encoder.
+    bool vision_norm_cpu = false;
+    bool vision_attn_cpu = false;
     bool vision_oplog = false;
     bool vision_submit_each = false;
     int vision_max_ops = 6;
@@ -1236,7 +1240,7 @@ bool attn_f32_shape_ok(const ggml_tensor* node) {
 // buffer is the base allocation; tensor_va only works for our two buffer
 // types, never for a CPU host buffer.
 bool attn_f32_available(const Gpu& g, const ggml_tensor* node) {
-    if (!g.vision || !g.attn_f32_ready || !attn_f32_shape_ok(node))
+    if (!g.vision || g.vision_attn_cpu || !g.attn_f32_ready || !attn_f32_shape_ok(node))
         return false;
     const ggml_tensor* w = node->src[0];
     const ggml_tensor* x = node->src[1];
@@ -1407,6 +1411,8 @@ bool init_gpu(Gpu& g) {
     g.swiglu = d3d12_flag_enabled(read_local_text("d3d12-swiglu.txt"));
         #endif
     g.vision = d3d12_flag_enabled(read_local_text("d3d12-vision.txt"));
+    g.vision_norm_cpu = d3d12_flag_enabled(read_local_text("d3d12-vision-norm-cpu.txt"));
+    g.vision_attn_cpu = d3d12_flag_enabled(read_local_text("d3d12-vision-attn-cpu.txt"));
     g.vision_oplog = !read_local_text("d3d12-vision-oplog.txt").empty();
     g.vision_submit_each = !read_local_text("d3d12-vision-submit-each.txt").empty();
     {
@@ -1778,7 +1784,9 @@ bool init_gpu(Gpu& g) {
     log_output(std::string("[xllama] d3d12: kv_ops=") + (g.kv_ops ? "1" : "0") + " kv_ready=" +
                (g.kv_ops_ready ? "1" : "0") + " copy3d=" + (g.copy3d_ready ? "1" : "0") +
                " attn32=" + (g.attn_f32_ready ? "1" : "0") +
-               " im2col=" + (g.im2col_ready ? "1" : "0") + "\n");
+               " im2col=" + (g.im2col_ready ? "1" : "0") + " attn_cpu=" +
+               (g.vision_attn_cpu ? "1" : "0") + " norm_cpu=" + (g.vision_norm_cpu ? "1" : "0") +
+               "\n");
         #ifdef XLLAMA_D3D12_HAS_SHORTCONV_FUSED
     if (g.shortconv_fused && g.kv_ops_ready && g.ssmconv) {
         const auto make_sc_pso = [&](const void* blob, std::size_t size, const char* name,
@@ -4018,8 +4026,8 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
         d.src1_contiguous = ggml_is_contiguous(x);
         d.src0_in_weight_buffer = w->buffer && w->buffer->buft == &kWeightsBuft;
         // supports_op runs before allocation: use the shape contract only.
-        if (w->type == GGML_TYPE_F32 && gpu().vision && gpu().attn_f32_ready &&
-            attn_f32_shape_ok(op))
+        if (w->type == GGML_TYPE_F32 && gpu().vision && !gpu().vision_attn_cpu &&
+            gpu().attn_f32_ready && attn_f32_shape_ok(op))
             return true;
         if (w->type == GGML_TYPE_Q8_0 || w->type == GGML_TYPE_F16) {
             // Vision mmproj weights live in the Host buffer type (clip.cpp
@@ -4135,7 +4143,7 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
                ggml_nrows(op) <= kD3d12MaxGroups && eps >= 0.0f;
     }
     case GGML_OP_NORM: {
-        if (!gpu().vision || !gpu().ln_ready || !f32_host(op->src[0]))
+        if (!gpu().vision || gpu().vision_norm_cpu || !gpu().ln_ready || !f32_host(op->src[0]))
             return false;
         const ggml_tensor* a = op->src[0];
         float eps = 0.0f;
