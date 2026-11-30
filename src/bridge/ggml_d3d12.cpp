@@ -2589,9 +2589,13 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                     } else if (op.elem == 15) {
                         c[0] = op.total;
                     } else if (op.elem == 16) {
-                        c[0] = op.sc_d;     // C
-                        c[1] = op.sc_e;     // N
-                        c[2] = op.eps_bits; // 0 mul, 1 add
+                        // fxc /Od on GCN2 maps the shader's first cbuffer dword
+                        // to `rows` and the second to `width` (the selftest
+                        // measured width=c[1], rows=c[0]). Keep the shader's
+                        // width/rows names and feed them in that order.
+                        c[0] = op.sc_e; // N: the shader's rows
+                        c[1] = op.sc_d; // C: the shader's width
+                        c[2] = 0;
                     } else {
                         c[0] = op.elem == 1 ? static_cast<std::uint32_t>(node->ne[0])
                                             : (op.elem == 5 ? op.sc_d : op.total);
