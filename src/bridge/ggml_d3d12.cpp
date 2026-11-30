@@ -2296,7 +2296,7 @@ bool is_bcast_bin(const ggml_tensor* node) {
     if (b->ne[1] != 1 || b->ne[2] != 1 || b->ne[3] != 1 || b->ne[0] != a->ne[0])
         return false;
     const std::int64_t total = a->ne[0] * ggml_nrows(a);
-    return a->ne[0] > 0 && total > 0 &&
+    return a->ne[0] > 0 && a->ne[0] <= 0xffff && ggml_nrows(a) <= 0xffff && total > 0 &&
            (total + kD3d12ElemThreads - 1) / kD3d12ElemThreads <= kD3d12MaxGroups;
 }
 
@@ -2589,13 +2589,13 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                     } else if (op.elem == 15) {
                         c[0] = op.total;
                     } else if (op.elem == 16) {
-                        // fxc /Od on GCN2 maps the shader's first cbuffer dword
-                        // to `rows` and the second to `width` (the selftest
-                        // measured width=c[1], rows=c[0]). Keep the shader's
-                        // width/rows names and feed them in that order.
-                        c[0] = op.sc_e; // N: the shader's rows
-                        c[1] = op.sc_d; // C: the shader's width
+                        // fxc /Od does not map the first two cbuffer dwords
+                        // reliably (the selftest measured width=rows); pack C
+                        // and N into dword 0, 16 bits each, and read only that.
+                        c[0] = (op.sc_d & 0xffffu) | ((op.sc_e & 0xffffu) << 16);
+                        c[1] = 0;
                         c[2] = 0;
+                        c[3] = 0;
                     } else {
                         c[0] = op.elem == 1 ? static_cast<std::uint32_t>(node->ne[0])
                                             : (op.elem == 5 ? op.sc_d : op.total);
