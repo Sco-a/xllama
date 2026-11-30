@@ -58,23 +58,31 @@ uint f32_to_h16_rne(float x) {
     return sign | h;
 }
 
-[numthreads(NUM_THREADS, 1, 1)]
-void CSMain(uint3 gid : SV_GroupID, uint tid : SV_GroupIndex) {
-    const uint patch = gid.y;
-    const uint k = gid.x * NUM_THREADS + tid;
-    const uint K = KWKH * IC;
-    if (patch >= NPATCH || k >= K)
-        return;
-    const uint ic = k / KWKH;
-    const uint r = k % KWKH;
+float im2col_value(uint kk, uint patch) {
+    const uint ic = kk / KWKH;
+    const uint r = kk % KWKH;
     const uint kh = r / KW;
     const uint kw = r % KW;
     const uint iow = patch % OW;
     const uint ioh = patch / OW;
     const uint iiw = iow * KW + kw;
     const uint iih = ioh * KW + kh;
-    float val = 0.0f;
     if (ic < IC && iih < IH && iiw < IW)
-        val = Img[ic * IW * IH + iih * IW + iiw];
-    Out.Store2((patch * K + k) * 2u, f32_to_h16_rne(val));
+        return Img[ic * IW * IH + iih * IW + iiw];
+    return 0.0f;
+}
+
+[numthreads(NUM_THREADS, 1, 1)]
+void CSMain(uint3 gid : SV_GroupID, uint tid : SV_GroupIndex) {
+    const uint patch = gid.y;
+    const uint k2 = gid.x * NUM_THREADS + tid;
+    const uint K = KWKH * IC;
+    if (patch >= NPATCH || (K & 1u) != 0u || k2 >= K / 2u)
+        return;
+    const uint k = k2 * 2u;
+    // Two F16 per thread in one aligned 32-bit store: a per-element Store2 at
+    // an odd element address (2 mod 4) is not reliable on GCN2/fxc.
+    const uint h0 = f32_to_h16_rne(im2col_value(k, patch));
+    const uint h1 = f32_to_h16_rne(im2col_value(k + 1u, patch));
+    Out.Store((patch * K + k) * 2u, h0 | (h1 << 16));
 }

@@ -2891,7 +2891,7 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         // is the patch weight. The generic t0 binding above
                         // points at src[0], so rebind the image here.
                         cl->SetComputeRootShaderResourceView(1, tensor_va(node->src[1]));
-                        cl->Dispatch(static_cast<UINT>((node->ne[0] + 127) / 128),
+                        cl->Dispatch(static_cast<UINT>((node->ne[0] / 2 + 127) / 128),
                                      static_cast<UINT>(node->ne[2] * node->ne[1]), 1);
                     } else if (op.elem == 8)
                         cl->Dispatch(op.sc_t, static_cast<UINT>((op.sc_e + 15) / 16), 1);
@@ -4478,6 +4478,8 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
             return false;
         if (w->ne[0] != 16 || w->ne[1] != 16 || w->ne[2] != 3 || w->ne[3] != 768)
             return false;
+        if (((w->ne[0] * w->ne[1] * w->ne[2]) % 2) != 0)
+            return false; // the kernel writes F16 pairs with one 32-bit store
         if (img->ne[0] != 512 || img->ne[1] != 512 || img->ne[2] != 3 || img->ne[3] != 1)
             return false;
         if (op->ne[0] != 768 || op->ne[1] != 32 || op->ne[2] != 32 || op->ne[3] != 1)
