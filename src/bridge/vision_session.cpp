@@ -49,7 +49,7 @@ namespace {
 
 // llama-context.cpp:252 forces n_outputs_max = n_batch for encoder models, so
 // the logits reserve scales with the batch. Keep the batch small; the context
-// itself is cheap in KV (SmolVLM: ~23 KB/token, LFM2.5-VL: ~16 KB/token) and
+// itself is cheap in KV (SmolVLM: ~23 KB/token, LFM2.5-VL: ~12 KB/token) and
 // the console budget leaves room for 8192. The model GGUF still caps it.
 constexpr int kVisionCtxCap = 8192;
 constexpr int kVisionBatchCap = 512;

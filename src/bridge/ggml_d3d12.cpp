@@ -4378,9 +4378,8 @@ D3d12SelftestRow run_case(ggml_backend_t backend, const SelftestCase& sc) {
                       sc.name, sc.n, sc.k, sc.ncols, q8_ref_err, row.rel_err);
         log_output(msg);
     }
-    // The Q8_0/F16 f32x reference is a sequential F32 dot over the whole row;
-    // the 49280-row output picks the worst accumulation order of the batch
-    // (1.1e-5 on the console). The vision plan's gate is 1e-4.
+    // The vision plan gates Q8_0/F16 at 1e-4 against the dequantized-F32
+    // reference; the text cases keep the 1e-5 q8 vec_dot gate.
     constexpr double kSelftestVisionRelTol = 1e-4;
     const bool vision_case = sc.type == GGML_TYPE_Q8_0 || sc.type == GGML_TYPE_F16;
     row.ok = row.rel_err <= (vision_case ? kSelftestVisionRelTol : kD3d12SelftestRelTol);
@@ -4746,7 +4745,10 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
         {GGML_TYPE_Q8_0, "q8_0", 192, 576, 1},
         {GGML_TYPE_Q8_0, "q8_0", 1536, 576, 64},
         {GGML_TYPE_Q8_0, "q8_0", 576, 1536, 1},
-        {GGML_TYPE_Q8_0, "q8_0", 576, 49280, 1},
+        // The real output projection is N=49280, K=576 (tied token_embd). The
+        // argument order is n first, k second; the reverse shape is not a
+        // model matmul.
+        {GGML_TYPE_Q8_0, "q8_0", 49280, 576, 1},
         // F16 is the mmproj/vision-weight path; K=4304 ends with a 16-element
         // tail that only lanes 0..12 of the last chunk may read.
         {GGML_TYPE_F16, "f16", 1152, 4304, 1},
