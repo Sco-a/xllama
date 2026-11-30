@@ -1921,16 +1921,76 @@ D3D12_GPU_VIRTUAL_ADDRESS tensor_va(const ggml_tensor* t) {
 void host_memset(ggml_backend_buffer_t, ggml_tensor* t, uint8_t v, size_t off, size_t size) {
     std::memset(static_cast<std::uint8_t*>(t->data) + off, v, size);
 }
+// Strided gather/scatter for views. The scheduler moves permuted Q/K/V splits
+// between the CPU and D3D12; a plain memcpy of ggml_nbytes would copy the base
+// tensor, not the view. The element size is the logical contiguous unit.
+template <bool store>
+void host_strided(const ggml_tensor* t, void* data, size_t off, size_t size) {
+    const std::size_t es = ggml_type_size(t->type);
+    const std::size_t total = static_cast<std::size_t>(ggml_nelements(t));
+    const std::size_t first = std::min(total, off / es);
+    const std::size_t last = std::min(total, (off + size + es - 1) / es);
+    auto* base = static_cast<std::uint8_t*>(t->data);
+    auto* buf = static_cast<std::uint8_t*>(data);
+    std::size_t idx = 0;
+    for (int64_t i3 = 0; i3 < t->ne[3]; ++i3)
+        for (int64_t i2 = 0; i2 < t->ne[2]; ++i2)
+            for (int64_t i1 = 0; i1 < t->ne[1]; ++i1)
+                for (int64_t i0 = 0; i0 < t->ne[0]; ++i0, ++idx) {
+                    if (idx < first || idx >= last)
+                        continue;
+                    const std::size_t o = static_cast<std::size_t>(i0) * t->nb[0] +
+                                          static_cast<std::size_t>(i1) * t->nb[1] +
+                                          static_cast<std::size_t>(i2) * t->nb[2] +
+                                          static_cast<std::size_t>(i3) * t->nb[3];
+                    if (store)
+                        std::memcpy(base + o, buf + idx * es - off, es);
+                    else
+                        std::memcpy(buf + idx * es - off, base + o, es);
+                }
+}
+
 void host_set(ggml_backend_buffer_t, ggml_tensor* t, const void* data, size_t off, size_t size) {
-    std::memcpy(static_cast<std::uint8_t*>(t->data) + off, data, size);
+    if (ggml_is_contiguous(t) && off + size <= ggml_nbytes(t)) {
+        std::memcpy(static_cast<std::uint8_t*>(t->data) + off, data, size);
+        return;
+    }
+    host_strided<true>(t, const_cast<void*>(data), off, size);
 }
 void host_get(ggml_backend_buffer_t, const ggml_tensor* t, void* data, size_t off, size_t size) {
-    std::memcpy(data, static_cast<const std::uint8_t*>(t->data) + off, size);
+    if (ggml_is_contiguous(t) && off + size <= ggml_nbytes(t)) {
+        std::memcpy(data, static_cast<const std::uint8_t*>(t->data) + off, size);
+        return;
+    }
+    host_strided<false>(t, data, off, size);
 }
 bool host_cpy(ggml_backend_buffer_t, const ggml_tensor* src, ggml_tensor* dst) {
-    if (!ggml_backend_buffer_is_host(src->buffer))
+    if (!ggml_backend_buffer_is_host(src->buffer) || !ggml_backend_buffer_is_host(dst->buffer))
         return false;
-    std::memcpy(dst->data, src->data, ggml_nbytes(src));
+    if (src->type != dst->type || ggml_nelements(src) != ggml_nelements(dst))
+        return false;
+    if (ggml_is_contiguous(src) && ggml_is_contiguous(dst) &&
+        ggml_nbytes(src) == ggml_nbytes(dst)) {
+        std::memcpy(dst->data, src->data, ggml_nbytes(src));
+        return true;
+    }
+    const std::size_t es = ggml_type_size(src->type);
+    auto* sbase = static_cast<const std::uint8_t*>(src->data);
+    auto* dbase = static_cast<std::uint8_t*>(dst->data);
+    for (int64_t i3 = 0; i3 < src->ne[3]; ++i3)
+        for (int64_t i2 = 0; i2 < src->ne[2]; ++i2)
+            for (int64_t i1 = 0; i1 < src->ne[1]; ++i1)
+                for (int64_t i0 = 0; i0 < src->ne[0]; ++i0) {
+                    const std::size_t so = static_cast<std::size_t>(i0) * src->nb[0] +
+                                            static_cast<std::size_t>(i1) * src->nb[1] +
+                                            static_cast<std::size_t>(i2) * src->nb[2] +
+                                            static_cast<std::size_t>(i3) * src->nb[3];
+                    const std::size_t dofs = static_cast<std::size_t>(i0) * dst->nb[0] +
+                                             static_cast<std::size_t>(i1) * dst->nb[1] +
+                                             static_cast<std::size_t>(i2) * dst->nb[2] +
+                                             static_cast<std::size_t>(i3) * dst->nb[3];
+                    std::memcpy(dbase + dofs, sbase + so, es);
+                }
     return true;
 }
 void host_clear(ggml_backend_buffer_t b, uint8_t v) {
