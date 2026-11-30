@@ -942,6 +942,10 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
             #define XLLAMA_D3D12_HAS_ATTN_F32 1
             #include "ggml_d3d12_gemm_f32_attn_dxil.h"
         #endif
+        #if __has_include("ggml_d3d12_im2col_f16_dxil.h")
+            #define XLLAMA_D3D12_HAS_IM2COL 1
+            #include "ggml_d3d12_im2col_f16_dxil.h"
+        #endif
         #if __has_include("ggml_d3d12_set_rows_f32_f16_dxil.h") &&               \
                           __has_include("ggml_d3d12_copy_strided_f32_dxil.h") && \
                                         __has_include("ggml_d3d12_concat_f32_dxil.h")
@@ -1062,6 +1066,8 @@ struct Gpu {
     bool ln_ready = false, gelu_ready = false, mulbcast_ready = false, addbcast_ready = false;
     ComPtr<ID3D12PipelineState> pso_attn_f32;
     bool attn_f32_ready = false;
+    ComPtr<ID3D12PipelineState> pso_im2col;
+    bool im2col_ready = false;
     ComPtr<ID3D12PipelineState> pso_gemm_q80_f32x, pso_mmv_q80_f32x[2];
     ComPtr<ID3D12PipelineState> pso_gemm_f16_f32x, pso_mmv_f16_f32x[2];
     bool vision = false;
@@ -1675,6 +1681,10 @@ bool init_gpu(Gpu& g) {
             #ifdef XLLAMA_D3D12_HAS_ATTN_F32
         g.attn_f32_ready = make_v(kGgmlD3d12GemmF32AttnDxil, kGgmlD3d12GemmF32AttnDxilSize,
                                   "gemm_f32_attn", g.pso_attn_f32);
+            #endif
+            #ifdef XLLAMA_D3D12_HAS_IM2COL
+        g.im2col_ready = make_v(kGgmlD3d12Im2colF16Dxil, kGgmlD3d12Im2colF16DxilSize, "im2col_f16",
+                                g.pso_im2col);
             #endif
     }
         #endif
@@ -2653,6 +2663,15 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         c[5] = op.fa_dk;
                         c[6] = op.total;
                         c[7] = op.fa_mask_stride;
+                    } else if (op.elem == 18) {
+                        c[0] = op.sc_d;
+                        c[1] = op.sc_e;
+                        c[2] = op.sc_t;
+                        c[3] = op.sc_s;
+                        c[4] = op.eps_bits;
+                        c[5] = op.fa_dk;
+                        c[6] = op.total;
+                        c[7] = op.fa_mask_stride;
                     } else {
                         c[0] = op.elem == 1 ? static_cast<std::uint32_t>(node->ne[0])
                                             : (op.elem == 5 ? op.sc_d : op.total);
@@ -2682,6 +2701,8 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         cl->SetPipelineState(g.pso_concat.Get());
                     else if (op.elem == 17)
                         cl->SetPipelineState(g.pso_copy_strided3d.Get());
+                    else if (op.elem == 18)
+                        cl->SetPipelineState(g.pso_im2col.Get());
                     else if (op.elem == 12)
                         cl->SetPipelineState(g.pso_shortconv_fused.Get());
                     else if (op.elem == 13)
@@ -2698,8 +2719,11 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         cl->SetPipelineState(g.pso_elem_add.Get());
                     cl->SetComputeRoot32BitConstants(0, 8, c, 0);
                     const D3D12_GPU_VIRTUAL_ADDRESS src0_va =
-                        op.fused_bx_va ? op.fused_bx_va
-                                       : (op.staged ? xq_va + op.xq_off : tensor_va(node->src[0]));
+                        op.elem == 18
+                            ? tensor_va(node->src[1])
+                            : (op.fused_bx_va
+                                   ? op.fused_bx_va
+                                   : (op.staged ? xq_va + op.xq_off : tensor_va(node->src[0])));
                     cl->SetComputeRootShaderResourceView(1, src0_va);
                     if (op.elem == 3 || op.elem == 4 || op.elem == 5 || op.elem == 6 ||
                         op.elem == 14 || op.elem == 16 || (op.elem >= 9 && op.elem != 17)) {
@@ -2769,6 +2793,9 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         cl->Dispatch(static_cast<UINT>((op.sc_d * op.sc_e + 255) / 256), 1, 1);
                     else if (op.elem == 17)
                         cl->Dispatch(static_cast<UINT>((op.total + 255) / 256), 1, 1);
+                    else if (op.elem == 18)
+                        cl->Dispatch(static_cast<UINT>((node->ne[0] + 127) / 128),
+                                     static_cast<UINT>(node->ne[2] * node->ne[1]), 1);
                     else if (op.elem == 8)
                         cl->Dispatch(32, static_cast<UINT>((op.sc_e + 15) / 16), 1);
                     else if (op.elem == 12)
@@ -3225,6 +3252,27 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             s.fused_bx_va = o.fused_bx_va;
             s.fused_state_va = o.fused_state_va;
             ops.push_back(s);
+            produced.push_back(base_of(node));
+            done.clear();
+            continue;
+        }
+        if (node->op == GGML_OP_IM2COL) {
+            const ggml_tensor* w = node->src[0];
+            const ggml_tensor* img = node->src[1];
+            if (!img || !w)
+                return GGML_STATUS_FAILED;
+            Op o{node, 0, 0, false};
+            o.elem = 18;
+            o.staged = false;
+            o.sc_d = static_cast<std::uint32_t>(img->ne[0]);
+            o.sc_e = static_cast<std::uint32_t>(img->ne[1]);
+            o.sc_t = static_cast<std::uint32_t>(img->ne[2]);
+            o.sc_s = static_cast<std::uint32_t>(w->ne[0] * w->ne[1]);
+            o.eps_bits = static_cast<std::uint32_t>(w->ne[0]);
+            o.fa_dk = static_cast<std::uint32_t>(node->ne[1]);
+            o.total = static_cast<std::uint32_t>(node->ne[2]);
+            o.fa_mask_stride = static_cast<std::uint32_t>(node->ne[1] * node->ne[2]);
+            ops.push_back(o);
             produced.push_back(base_of(node));
             done.clear();
             continue;
@@ -4265,6 +4313,29 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
         d.src1_contiguous = ggml_is_contiguous(b);
         d.src1_in_weight_buffer = b->buffer && b->buffer->buft == &kWeightsBuft;
         return d3d12_add_supported(d);
+    }
+    case GGML_OP_IM2COL: {
+        if (!gpu().vision || !gpu().im2col_ready)
+            return false;
+        const ggml_tensor* w = op->src[0];
+        const ggml_tensor* img = op->src[1];
+        if (!w || !img || w->type != GGML_TYPE_F32 || img->type != GGML_TYPE_F32 ||
+            op->type != GGML_TYPE_F16)
+            return false;
+        const std::int32_t* p = op->op_params;
+        if (p[0] != 16 || p[1] != 16 || p[2] != 0 || p[3] != 0 || p[4] != 1 || p[5] != 1 ||
+            p[6] != 1)
+            return false;
+        if (w->ne[0] != 16 || w->ne[1] != 16 || w->ne[2] != 3 || w->ne[3] != 768)
+            return false;
+        if (img->ne[0] != 512 || img->ne[1] != 512 || img->ne[2] != 3 || img->ne[3] != 1)
+            return false;
+        if (op->ne[0] != 768 || op->ne[1] != 32 || op->ne[2] != 32 || op->ne[3] != 1)
+            return false;
+        if (!f32_host(w) || !f32_host(img) || !ggml_is_contiguous(w) || !ggml_is_contiguous(img) ||
+            op->nb[0] != 2)
+            return false;
+        return ggml_nelements(op) <= 65535 * 128;
     }
     default:
         return false;

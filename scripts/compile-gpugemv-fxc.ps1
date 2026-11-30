@@ -185,6 +185,10 @@ Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_f32_attn.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_gemm_f32_attn_dxil.h") `
     -Source "shaders/ggml_d3d12_gemm_f32_attn.hlsl" `
     -Symbol "kGgmlD3d12GemmF32AttnDxil"
+Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_im2col_f16.hlsl") `
+    -Out (Join-Path $Generated "ggml_d3d12_im2col_f16_dxil.h") `
+    -Source "shaders/ggml_d3d12_im2col_f16.hlsl" `
+    -Symbol "kGgmlD3d12Im2colF16Dxil"
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_copy_strided3d_f32.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_copy_strided3d_f32_dxil.h") `
     -Source "shaders/ggml_d3d12_copy_strided3d_f32.hlsl" -Symbol "kGgmlD3d12CopyStrided3dF32Dxil"
