@@ -9,6 +9,14 @@
 // contiguous [n_kv, n_head, n_tokens] layout: row = head + n_head*token, so
 // token = row / n_head. The host rejects n_kv>2048, bias/sinks,
 // non-F32/non-contiguous tensors and non-F32 masks.
+//
+// Max and sum use a two-stage [loop] reduction, not a serial tid==0 loop and
+// not an unrolled tree: fxc /O2 mis-compiles the strided tree on GCN2 and the
+// old serial loop left 127/128 threads idle for up to 2*1024 iterations per
+// row (12*12288 rows per SmolVLM encode). Stage 1 has every thread reduce its
+// strided elements; stage 2a has 16 threads reduce 8 each; stage 2b has tid 0
+// reduce 16 with [loop]. s_scalar and the barriers also close the WAR race on
+// red[0] between the max and the sum.
 
 #ifndef NUM_THREADS
 #define NUM_THREADS 128
@@ -32,8 +40,8 @@ StructuredBuffer<float> M : register(t1);
 RWStructuredBuffer<float> Y : register(u0);
 
 groupshared float s[MAX_KV];
-groupshared float s_max;
-groupshared float s_sum;
+groupshared float red[NUM_THREADS];
+groupshared float s_scalar;
 
 [numthreads(NUM_THREADS, 1, 1)]
 void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
@@ -42,38 +50,64 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
     const float scale = asfloat(scale_bits);
     const uint xb = row * x_stride;
 
+    float local_mx = -3.402823466e+38f;
     for (uint p = tid; p < n_kv; p += NUM_THREADS) {
         float v = X[xb + p] * scale;
         if (has_mask != 0u)
             v += M[token * mask_stride + p];
         s[p] = v;
+        local_mx = max(local_mx, v);
     }
+    red[tid] = local_mx;
     GroupMemoryBarrierWithGroupSync();
 
-    if (tid == 0) {
-        float mx = s[0];
+    if (tid < 16u) {
+        float v = red[tid];
         [loop]
-        for (uint p = 1u; p < n_kv; ++p)
-            mx = max(mx, s[p]);
-        s_max = mx;
+        for (uint j = tid + 16u; j < NUM_THREADS; j += 16u)
+            v = max(v, red[j]);
+        red[tid] = v;
     }
     GroupMemoryBarrierWithGroupSync();
 
-    const float mx = s_max;
-    for (uint p = tid; p < n_kv; p += NUM_THREADS)
-        s[p] = exp(s[p] - mx);
-    GroupMemoryBarrierWithGroupSync();
-
-    if (tid == 0) {
-        float sum = 0.0f;
+    if (tid == 0u) {
+        float v = red[0];
         [loop]
-        for (uint p = 0u; p < n_kv; ++p)
-            sum += s[p];
-        s_sum = sum;
+        for (uint j = 1u; j < 16u; ++j)
+            v = max(v, red[j]);
+        s_scalar = v;
     }
     GroupMemoryBarrierWithGroupSync();
 
-    const float inv = 1.0f / s_sum;
+    const float mx = s_scalar;
+    float local_sum = 0.0f;
+    for (uint p = tid; p < n_kv; p += NUM_THREADS) {
+        const float e = exp(s[p] - mx);
+        s[p] = e;
+        local_sum += e;
+    }
+    red[tid] = local_sum;
+    GroupMemoryBarrierWithGroupSync();
+
+    if (tid < 16u) {
+        float v = red[tid];
+        [loop]
+        for (uint j = tid + 16u; j < NUM_THREADS; j += 16u)
+            v += red[j];
+        red[tid] = v;
+    }
+    GroupMemoryBarrierWithGroupSync();
+
+    if (tid == 0u) {
+        float v = red[0];
+        [loop]
+        for (uint j = 1u; j < 16u; ++j)
+            v += red[j];
+        s_scalar = v;
+    }
+    GroupMemoryBarrierWithGroupSync();
+
+    const float inv = 1.0f / s_scalar;
     for (uint p = tid; p < n_kv; p += NUM_THREADS)
         Y[xb + p] = s[p] * inv;
 }

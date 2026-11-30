@@ -4214,12 +4214,10 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
             ggml_nrows(op) > kD3d12MaxGroups)
             return false;
         if (m) {
-            // The mask token index is row / op->ne[1]. That is the text layout
-            // [n_kv, n_head, n_tokens]; the CLIP layout is [n_kv, n_tokens,
-            // n_head]. Reject a non-broadcast vision mask instead of using the
-            // head as the token.
-            if (gpu().vision && m->ne[1] > 1)
-                return false;
+            // The mask token index is row / op->ne[1]. The text/LLM layout is
+            // [n_kv, n_head, n_tokens], where m->ne[1] == op->ne[2] (n_tokens).
+            // The CLIP layout [n_kv, n_tokens, n_head] would use the head as
+            // the token; reject it unless the mask is broadcast (ne[1] == 1).
             if (m->type != GGML_TYPE_F32 || !f32_host(m) || !ggml_is_contiguous(m) ||
                 m->ne[0] != x->ne[0] || (m->ne[1] != 1 && m->ne[1] != op->ne[2]) || m->ne[2] != 1 ||
                 m->ne[3] != 1 || m->nb[0] != sizeof(float) || m->nb[1] != x->ne[0] * sizeof(float))
