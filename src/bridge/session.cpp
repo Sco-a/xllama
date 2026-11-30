@@ -1478,6 +1478,17 @@ class LlamaSession final : public Session {
             return -1;
         const llama_vocab* vocab = llama_model_get_vocab(m_model.get());
         const SamplingConfig sc = gp.sampling();
+        // Greedy is a single first-wins argmax with a null accept callback. Skipping
+        // the 65,536-entry token_data array is bit-identical; a grammar needs the chain.
+        // Static so the knob is read once, not once per token.
+        static const bool greedy_fast = read_local_text("pithos-greedy-slow.txt").empty();
+        if (greedy_fast && sc.is_greedy() && gp.grammar.empty()) {
+            int best = 0;
+            for (int i = 1; i < n_vocab; ++i)
+                if (logits[i] > logits[best])
+                    best = i;
+            return best;
+        }
         // One chain per sampling+grammar signature, rebuilt only on change.
         std::string sig = std::to_string(sc.temperature) + "," + std::to_string(sc.top_p) + "," +
                           std::to_string(sc.top_k) + "," + std::to_string(sc.repetition_penalty) +
