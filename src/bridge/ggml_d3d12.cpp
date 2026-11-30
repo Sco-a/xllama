@@ -1199,6 +1199,8 @@ bool f32x_gemm(const Gpu& g, const ggml_tensor* node) {
     return f32x_available(g, node) && node->ne[1] >= kD3d12GemmTile;
 }
 
+bool f32_host(const ggml_tensor* t);
+
 // Batched F32 x F32 GEMM for the CLIP attention. W [K,N,H], X [K,M,H] and a
 // contiguous Y [N,M,H]; H lives in gid.z. The q/k views are strided, so the
 // strides are part of the contract.
