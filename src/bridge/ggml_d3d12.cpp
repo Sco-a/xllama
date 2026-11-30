@@ -1106,6 +1106,7 @@ struct Gpu {
     bool softmax = false; // d3d12-softmax.txt, independent opt-in
     bool swiglu = false;  // d3d12-swiglu.txt, independent opt-in
     int t1_param = -1;    // root parameter index of the optional t1 SRV
+    int t2_param = -1;    // root parameter index of the optional t2 SRV (layernorm/FA K)
     bool rmsnorm_ready = false, silu_ready = false, elem_add_ready = false;
     bool mul_ready = false, ssmconv_ready = false, softmax_ready = false;
     bool swiglu_ready = false;
@@ -1214,12 +1215,14 @@ bool attn_f32_shape_ok(const ggml_tensor* node) {
     if (w->type != GGML_TYPE_F32 || x->type != GGML_TYPE_F32 || node->type != GGML_TYPE_F32)
         return false;
     const std::int64_t K = w->ne[0], N = w->ne[1], M = x->ne[1], H = w->ne[2];
-    if (K <= 0 || N <= 0 || M <= 0 || H <= 1 || H > 64)
+    // The shader loads K in 32-element blocks without a tail guard.
+    if (K <= 0 || K % 32 != 0 || N <= 0 || M <= 0 || H <= 1 || H > 64)
         return false;
     if (x->ne[0] != K || x->ne[2] != H || w->ne[3] != 1 || x->ne[3] != 1)
         return false;
-    if (w->nb[0] != sizeof(float) || w->nb[1] % sizeof(float) != 0 ||
-        w->nb[2] % sizeof(float) != 0 || x->nb[0] != sizeof(float) ||
+    if (w->nb[0] != sizeof(float) || w->nb[1] == 0 || w->nb[2] == 0 ||
+        w->nb[1] % sizeof(float) != 0 || w->nb[2] % sizeof(float) != 0 ||
+        x->nb[0] != sizeof(float) || x->nb[1] == 0 || x->nb[2] == 0 ||
         x->nb[1] % sizeof(float) != 0 || x->nb[2] % sizeof(float) != 0)
         return false;
     if (node->ne[0] != N || node->ne[1] != M || node->ne[2] != H || node->ne[3] != 1 ||
@@ -1235,11 +1238,15 @@ bool attn_f32_shape_ok(const ggml_tensor* node) {
 bool attn_f32_available(const Gpu& g, const ggml_tensor* node) {
     if (!g.vision || !g.attn_f32_ready || !attn_f32_shape_ok(node))
         return false;
-    const auto ours = [](const ggml_tensor* t) {
-        return t && t->buffer &&
-               (t->buffer->buft == &kHostBuft || t->buffer->buft == &kWeightsBuft);
-    };
-    return ours(node->src[0]) && ours(node->src[1]) && ours(node);
+    const ggml_tensor* w = node->src[0];
+    const ggml_tensor* x = node->src[1];
+    // W is a root SRV (t0). X is bound as UAV u1 and Y as UAV u0, so both must
+    // live in D3D12_Host: D3D12_Weights is created without ALLOW_UNORDERED_ACCESS.
+    const bool w_ok =
+        w->buffer && (w->buffer->buft == &kHostBuft || w->buffer->buft == &kWeightsBuft);
+    const bool x_ok = x->buffer && x->buffer->buft == &kHostBuft;
+    const bool y_ok = node->buffer && node->buffer->buft == &kHostBuft;
+    return w_ok && x_ok && y_ok;
 }
 
 // `with_rope` adds u2 (ROPE table), `with_t1` adds an SRV in t1 (elementwise
@@ -1411,8 +1418,8 @@ bool init_gpu(Gpu& g) {
                 g.vision_max_ops = static_cast<int>(v);
         }
     }
-    const bool need_t1 =
-        g.elementwise || g.ssmconv || g.softmax || g.flash_attn || g.kv_ops || g.vision;
+    const bool need_t1 = g.elementwise || g.ssmconv || g.softmax || g.swiglu || g.flash_attn ||
+                         g.kv_ops || g.vision;
     g.root = make_root_sig(g.device.Get(), g.rope, need_t1, g.flash_attn, &err);
     if (!g.root && need_t1) {
         // Lose the optional SRVs before losing the backend altogether.
@@ -1433,10 +1440,12 @@ bool init_gpu(Gpu& g) {
     }
     if (!g.root)
         return false;
-    if (g.elementwise || g.ssmconv || g.softmax || g.flash_attn || g.kv_ops || g.vision) {
+    if (g.elementwise || g.ssmconv || g.softmax || g.swiglu || g.flash_attn || g.kv_ops ||
+        g.vision) {
         g.t1_param = g.rope ? 5 : 4;
+        g.t2_param = g.t1_param + 1;
         if (g.flash_attn) {
-            g.fa_k_param = g.t1_param + 1;
+            g.fa_k_param = g.t2_param;
             g.fa_v_param = g.t1_param + 2;
             g.fa_mask_param = g.t1_param + 3;
         }
@@ -2614,7 +2623,7 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                 const bool is_add = node->op == GGML_OP_ADD;
                 // An F32X matmul may read an activation another dispatch wrote
                 // in this command list; the UAV barrier is its only ordering.
-                const bool fenced = is_add || is_rope || op.elem != 0 || op.f32x;
+                const bool fenced = is_add || is_rope || op.elem != 0 || op.f32x || op.attn_f32;
                 if (prev && !dt && (fenced || prev_add))
                     cl->ResourceBarrier(1, &uav);
                 prev = true;
@@ -2775,11 +2784,15 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         }
                         cl->SetComputeRootShaderResourceView(static_cast<UINT>(g.t1_param), t1);
                     }
-                    if (op.elem == 14 && g.t1_param >= 0) {
+                    if (op.elem == 14) {
                         // The layernorm shader declares t2 (B); fxc may load it
                         // even with flags=0. Bind the input as a valid SRV.
-                        cl->SetComputeRootShaderResourceView(
-                            static_cast<UINT>(g.t1_param) + 1, src0_va);
+                        if (g.t2_param < 0) {
+                            missing_pso = true;
+                            return;
+                        }
+                        cl->SetComputeRootShaderResourceView(static_cast<UINT>(g.t2_param),
+                                                             src0_va);
                     }
                     if (op.elem == 8) {
                         static bool gate0_logged = false; // guarded by g.mu
@@ -3119,6 +3132,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
         case GGML_OP_FLASH_ATTN_EXT:
         case GGML_OP_SET_ROWS:
         case GGML_OP_CPY:
+        case GGML_OP_CONT:
         case GGML_OP_CONCAT:
             mm.push_back(node);
             break;
@@ -3365,6 +3379,19 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 // 3D strided copy: ne0/1/2 and nb0/1/2 in floats, total and
                 // the last valid source index. The destination is contiguous.
                 // A transposed 2D view (nb0 != 4) also takes this path.
+                if (!g.copy3d_ready || a->nb[0] == 0 || a->nb[1] == 0 || a->nb[2] == 0 ||
+                    a->nb[0] % sizeof(float) != 0 || a->nb[1] % sizeof(float) != 0 ||
+                    a->nb[2] % sizeof(float) != 0 || a->ne[3] > 1 || node->ne[3] > 1)
+                    return GGML_STATUS_FAILED;
+                const std::int64_t last =
+                    (static_cast<std::int64_t>(a->ne[0] - 1) * a->nb[0] +
+                     static_cast<std::int64_t>(a->ne[1] - 1) * a->nb[1] +
+                     static_cast<std::int64_t>(a->ne[2] - 1) * a->nb[2]) /
+                    static_cast<std::int64_t>(sizeof(float));
+                if (last < 0 ||
+                    last > static_cast<std::int64_t>(
+                               std::numeric_limits<std::uint32_t>::max() / 4))
+                    return GGML_STATUS_FAILED;
                 o.elem = 17;
                 o.sc_d = static_cast<std::uint32_t>(a->ne[0]);
                 o.sc_e = static_cast<std::uint32_t>(a->ne[1]);
@@ -3375,10 +3402,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 o.total = static_cast<std::uint32_t>(ggml_nelements(a));
                 // src_last is the largest byte offset/4, not total-1: a sparse
                 // 3x4x5 view with nb [4,48,240] reaches 278 while total is 60.
-                o.fa_mask_stride =
-                    static_cast<std::uint32_t>((a->ne[0] - 1) * a->nb[0] / sizeof(float) +
-                                               (a->ne[1] - 1) * a->nb[1] / sizeof(float) +
-                                               (a->ne[2] - 1) * a->nb[2] / sizeof(float));
+                o.fa_mask_stride = static_cast<std::uint32_t>(last);
             } else {
                 // The 2D copy shader has no nb[2]/nb[3]; nelements is ne0*ne1.
                 // COPY_MODE 0 reads src0_nb1 from c[4] (sc_s), not c[3].
@@ -3718,6 +3742,15 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
         }
         const ggml_tensor* w = node->src[0];
         const ggml_tensor* x = node->src[1];
+        // Attention-shaped F32 nodes are assigned here by supports_op before
+        // allocation. Refuse them before the buffer asserts if a compute-time
+        // operand is not one of our GPU-visible buffers: the quantized path
+        // aborts on F32.
+        if (node->op == GGML_OP_MUL_MAT && w->type == GGML_TYPE_F32 &&
+            attn_f32_shape_ok(node) && !attn_f32_available(g, node)) {
+            log_output("[xllama] d3d12: F32 attention refused at compute time\n");
+            return GGML_STATUS_FAILED;
+        }
         // mmproj tensors live in the default host buffer (see the Q8_0/F16
         // vision gate); the F32X kernels bind them as a root SRV.
         GGML_ASSERT(w->buffer && (w->buffer->buft == &kWeightsBuft ||
@@ -4167,6 +4200,12 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
             ggml_nrows(op) > kD3d12MaxGroups)
             return false;
         if (m) {
+            // The mask token index is row / op->ne[1]. That is the text layout
+            // [n_kv, n_head, n_tokens]; the CLIP layout is [n_kv, n_tokens,
+            // n_head]. Reject a non-broadcast vision mask instead of using the
+            // head as the token.
+            if (gpu().vision && m->ne[1] > 1)
+                return false;
             if (m->type != GGML_TYPE_F32 || !f32_host(m) || !ggml_is_contiguous(m) ||
                 m->ne[0] != x->ne[0] || (m->ne[1] != 1 && m->ne[1] != op->ne[2]) || m->ne[2] != 1 ||
                 m->ne[3] != 1 || m->nb[0] != sizeof(float) || m->nb[1] != x->ne[0] * sizeof(float))
@@ -4288,8 +4327,18 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
         const bool src3d = src->ne[2] > 1 || src->nb[0] != sizeof(float);
         if (src3d) {
             if (!gpu().copy3d_ready || src->ne[3] > 1 || op->ne[3] > 1 ||
+                src->nb[0] == 0 || src->nb[1] == 0 || src->nb[2] == 0 ||
                 src->nb[0] % sizeof(float) != 0 || src->nb[1] % sizeof(float) != 0 ||
                 src->nb[2] % sizeof(float) != 0)
+                return false;
+            const std::int64_t last =
+                (static_cast<std::int64_t>(src->ne[0] - 1) * src->nb[0] +
+                 static_cast<std::int64_t>(src->ne[1] - 1) * src->nb[1] +
+                 static_cast<std::int64_t>(src->ne[2] - 1) * src->nb[2]) /
+                static_cast<std::int64_t>(sizeof(float));
+            if (last < 0 ||
+                last > static_cast<std::int64_t>(
+                           std::numeric_limits<std::uint32_t>::max() / 4))
                 return false;
         } else if (!gpu().pso_copy_strided || src->ne[3] > 1 || op->ne[2] > 1 ||
                    op->ne[3] > 1 || src->nb[1] % sizeof(float) != 0) {
