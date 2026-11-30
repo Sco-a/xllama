@@ -31,6 +31,7 @@
     #include <mutex>
     #include <optional>
     #include <string>
+    #include <string_view>
     #include <utility>
     #include <vector>
 
@@ -47,9 +48,10 @@ MemoryVerdict admit_memory(const std::optional<SessionMemory>& need, int n_ctx);
 namespace {
 
 // llama-context.cpp:252 forces n_outputs_max = n_batch for encoder models, so
-// the logits reserve scales with the batch. Keep both small and bounded even
-// when the GGUF advertises a 128k context.
-constexpr int kVisionCtxCap = 2048;
+// the logits reserve scales with the batch. Keep the batch small; the context
+// itself is cheap in KV (SmolVLM: ~23 KB/token, LFM2.5-VL: ~16 KB/token) and
+// the console budget leaves room for 8192. The model GGUF still caps it.
+constexpr int kVisionCtxCap = 8192;
 constexpr int kVisionBatchCap = 512;
 // More than any current model's layer count; llama.cpp clamps to n_layer.
 constexpr int kVisionAllLayers = 1024;
@@ -80,6 +82,36 @@ void append_piece(std::string& out, const llama_vocab* vocab, llama_token token)
     n = llama_token_to_piece(vocab, token, large.data(), large.size(), 0, false);
     if (n > 0)
         out.append(large.data(), static_cast<size_t>(n));
+}
+
+// One log line must stay on one line: model pieces are arbitrary bytes.
+std::string escape_log(std::string_view in, std::size_t max) {
+    std::string out;
+    out.reserve(std::min(in.size(), max) + 8);
+    for (char c : in) {
+        if (out.size() >= max) {
+            out += "...";
+            break;
+        }
+        const unsigned char u = static_cast<unsigned char>(c);
+        if (c == '\\' || c == '"') {
+            out += '\\';
+            out += c;
+        } else if (c == '\n') {
+            out += "\\n";
+        } else if (c == '\r') {
+            out += "\\r";
+        } else if (c == '\t') {
+            out += "\\t";
+        } else if (u < 0x20 || u == 0x7f) {
+            char buf[8];
+            std::snprintf(buf, sizeof(buf), "\\x%02x", u);
+            out += buf;
+        } else {
+            out += c;
+        }
+    }
+    return out;
 }
 
 struct VisionState {
@@ -165,6 +197,7 @@ bool vision_load(const std::string& gguf_path, const std::string& mmproj_path, s
         const int applied = vision_cpu ? 0 : apply_gguf_gpu_layers(kVisionAllLayers, mp, gguf_path);
         log_output(std::string("[xllama] vision: llm_gpu=") + (applied > 0 ? "1" : "0") + "\n");
         int n_ctx = gguf_context_length(gguf_path);
+        const int model_ctx = n_ctx;
         if (n_ctx <= 0)
             n_ctx = kVisionCtxCap;
         n_ctx = std::min(n_ctx, kVisionCtxCap);
@@ -173,6 +206,13 @@ bool vision_load(const std::string& gguf_path, const std::string& mmproj_path, s
         cp.n_batch = static_cast<uint32_t>(std::min(kVisionBatchCap, n_ctx));
         cp.n_ubatch = cp.n_batch;
         apply_gguf_gpu_context(applied, cp, /*outputs_max=*/1);
+        log_output(
+            std::string("[xllama] vision: ctx=") + std::to_string(n_ctx) +
+            " model_ctx=" + std::to_string(model_ctx) + " batch=" + std::to_string(cp.n_batch) +
+            " threads=" + std::to_string(cp.n_threads) +
+            " threads_batch=" + std::to_string(cp.n_threads_batch) + " f32x=" +
+            (d3d12_flag_enabled(read_local_text("d3d12-f32x.txt")) ? "1" : "0") + " flash_attn=" +
+            (d3d12_flag_enabled(read_local_text("d3d12-flash-attn.txt")) ? "1" : "0") + "\n");
 
         // Admission runs before any real allocation (session.cpp:528-563).
         // A failed dry run fails closed: never load outside the console budget.
@@ -282,6 +322,9 @@ bool vision_generate(const VisionRequest& request, VisionResult* result) {
         if (nx <= 0 || ny <= 0 || nx > kVisionImageMaxDim || ny > kVisionImageMaxDim ||
             static_cast<std::size_t>(nx) * static_cast<std::size_t>(ny) > kVisionImageMaxPixels)
             return set_err("image too large: max 4096x4096 and 16 MP");
+        log_output(std::string("[xllama] vision: image=") + std::to_string(nx) + "x" +
+                   std::to_string(ny) + " channels=" + std::to_string(nc) +
+                   " bytes=" + std::to_string(request.image.size()) + "\n");
 
         // mtmd-helper.cpp:404 decodes with stb_image (3 channels) and calls
         // mtmd_bitmap_init(nx, ny, rgb) at line 406; it also sets a SHA-256 id.
@@ -340,25 +383,52 @@ bool vision_generate(const VisionRequest& request, VisionResult* result) {
             llama_batch_free(batch);
             return set_err("failed to allocate vision decode batch");
         }
+        const bool trace = d3d12_flag_enabled(read_local_text("d3d12-vision-oplog.txt"));
+        const int n_vocab = llama_vocab_n_tokens(r.state.vocab);
         log_output("[xllama] vision: sample\n");
         std::chrono::steady_clock::time_point t_first{};
         int n_out = 0;
         for (int i = 0; i < budget; ++i) {
-            llama_token tok = llama_sampler_sample(r.state.sampler.get(), r.state.ctx.get(), -1);
-            log_output("[xllama] vision: sampled\n");
+            const llama_token tok =
+                llama_sampler_sample(r.state.sampler.get(), r.state.ctx.get(), -1);
             llama_sampler_accept(r.state.sampler.get(), tok);
             if (llama_vocab_is_eog(r.state.vocab, tok))
                 break;
+            std::string piece;
+            append_piece(piece, r.state.vocab, tok);
+            out += piece;
             if (n_out == 0) {
                 t_first = std::chrono::steady_clock::now();
                 const double ttft = elapsed_ms(t_begin, t_first);
-                char msg[128];
-                std::snprintf(msg, sizeof(msg), "[xllama] vision: ttft_ms=%.0f\n", ttft);
+                char msg[192];
+                const float* logits = llama_get_logits_ith(r.state.ctx.get(), -1);
+                if (logits && n_vocab > 0 && tok >= 0 && tok < n_vocab) {
+                    int argmax = 0;
+                    float best = logits[0];
+                    for (int v = 1; v < n_vocab; ++v)
+                        if (logits[v] > best) {
+                            best = logits[v];
+                            argmax = v;
+                        }
+                    std::snprintf(msg, sizeof(msg),
+                                  "[xllama] vision: ttft_ms=%.0f first token=%d logit=%.3f "
+                                  "argmax=%d argmax_logit=%.3f\n",
+                                  ttft, tok, logits[tok], argmax, best);
+                } else {
+                    std::snprintf(msg, sizeof(msg),
+                                  "[xllama] vision: ttft_ms=%.0f first token=%d (no logits)\n",
+                                  ttft, tok);
+                }
                 log_output(msg);
             }
-            append_piece(out, r.state.vocab, tok);
             ++n_out;
-            log_output("[xllama] vision: piece\n");
+            if (trace) {
+                char msg[192];
+                const std::string shown = escape_log(piece, 40);
+                std::snprintf(msg, sizeof(msg), "[xllama] vision: token[%d] id=%d piece=\"%s\"\n",
+                              i, tok, shown.c_str());
+                log_output(msg);
+            }
             if (i + 1 == budget)
                 break;
             // llama_batch_get_one leaves pos/logits null; this loop needs both.
@@ -368,12 +438,18 @@ bool vision_generate(const VisionRequest& request, VisionResult* result) {
             batch.n_seq_id[0] = 1;
             batch.seq_id[0][0] = 0;
             batch.logits[0] = 1;
-            log_output("[xllama] vision: decode token\n");
+            log_output("[xllama] vision: decode token=" + std::to_string(tok) + "\n");
+            const auto t_dec = std::chrono::steady_clock::now();
             if (llama_decode(r.state.ctx.get(), batch) != 0) {
                 llama_batch_free(batch);
                 return set_err("vision decode failed");
             }
-            log_output("[xllama] vision: decoded token\n");
+            if (trace) {
+                char msg[128];
+                std::snprintf(msg, sizeof(msg), "[xllama] vision: decoded token=%d ms=%.1f\n", tok,
+                              elapsed_ms(t_dec, std::chrono::steady_clock::now()));
+                log_output(msg);
+            }
         }
         llama_batch_free(batch);
         {
@@ -384,6 +460,10 @@ bool vision_generate(const VisionRequest& request, VisionResult* result) {
                           "[xllama] vision: decode tokens=%d ms=%.0f tok_s=%.2f\n", n_out, ms,
                           ms > 0.0 ? static_cast<double>(n_out - 1) * 1000.0 / ms : 0.0);
             log_output(msg);
+        }
+        {
+            const std::string shown = escape_log(out, 240);
+            log_output("[xllama] vision: text=\"" + shown + "\"\n");
         }
         result->text = std::move(out);
         result->error.clear();
