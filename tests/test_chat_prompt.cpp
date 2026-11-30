@@ -645,12 +645,14 @@ TEST_CASE("smolvlm detection and chat template") {
     }
     CHECK_FALSE(model_is_smolvlm("smollm2-360m-cpu-int4"));
     CHECK_FALSE(model_is_smolvlm("SmolLM3-3B-Q4_K_M.gguf"));
-    // Golden follows llama-chat.cpp LLM_CHAT_TEMPLATE_SMOLVLM: BOS, system and
-    // a blank line, "User: …<end_of_utterance>", bare "Assistant:" header.
+    // Golden follows the GGUF's own Jinja template: BOS, no system turn, the
+    // user label gets a space only for text-first content, and generation
+    // starts at a bare "Assistant:" header.
     const ChatFormat f = chat_format_for("smolvlm-256m");
-    CHECK(f.render_system_prefix("sys") == "<|im_start|>sys\n\n");
-    CHECK(f.render_prompt("sys", {}, "hi") ==
-          "<|im_start|>sys\n\nUser: hi<end_of_utterance>\nAssistant:");
+    CHECK(f.render_system_prefix("sys") == "<|im_start|>");
+    CHECK(f.render_prompt("sys", {}, "hi") == "<|im_start|>User: hi<end_of_utterance>\nAssistant:");
+    CHECK(f.render_prompt("sys", {}, "<__media__>what does it say?") ==
+          "<|im_start|>User:<__media__>what does it say?<end_of_utterance>\nAssistant:");
     const std::vector<ChatTurn> history = {{"u1", "a1"}};
     CHECK(f.render_prompt("", history, "u2") ==
           "<|im_start|>User: u1<end_of_utterance>\nAssistant: "

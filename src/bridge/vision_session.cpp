@@ -349,6 +349,7 @@ bool vision_generate(const VisionRequest& request, VisionResult* result) {
         mtmd::input_chunks chunks(mtmd_input_chunks_init());
         if (!chunks.ptr)
             return set_err("failed to allocate input chunks");
+        log_output("[xllama] vision: prompt=\"" + escape_log(request.prompt, 512) + "\"\n");
         log_output("[xllama] vision: tokenize\n");
         if (mtmd_tokenize(r.state.mctx.get(), chunks.ptr.get(), &text, bitmaps, 1) != 0)
             return set_err("mtmd_tokenize failed");

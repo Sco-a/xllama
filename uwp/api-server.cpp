@@ -1164,6 +1164,22 @@ VisionInput read_vision_input(JsonObject const& root) {
     return out;
 }
 
+// SmolVLM's own template puts the image first in a user turn. A client that
+// sends [text, image] would otherwise leave the mtmd marker after the
+// question, and the model answers the image caption instead of the question.
+void move_media_marker_first(std::string& text) {
+    const std::string marker = ::xllama::kChatImageMarker;
+    const std::size_t pos = text.find(marker);
+    if (pos == std::string::npos) {
+        text.insert(0, marker);
+        return;
+    }
+    if (pos == 0)
+        return;
+    text.erase(pos, marker.size());
+    text.insert(0, marker);
+}
+
 // ---------------------------------------------------------------------------
 // OpenAI /v1/chat/completions
 // ---------------------------------------------------------------------------
@@ -1675,6 +1691,8 @@ std::string handle_chat_locked(JsonObject const& root, const std::string& body, 
             status = "400 Bad Request";
             return error_json("model '" + model + "' has no vision projector");
         }
+        if (::xllama::model_is_smolvlm(model))
+            move_media_marker_first(vision.user);
         const std::wstring mmproj_rel = ::xllama::manifest_mmproj_file(*entry);
         const std::string model_dir = ::xllama::resolve_model_path(model);
         const std::string gguf = ::xllama::first_gguf_in_dir(model_dir);

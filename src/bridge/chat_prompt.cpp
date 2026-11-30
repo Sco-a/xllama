@@ -5,6 +5,7 @@
 
 #include "xllama/reasoning_control.h"
 #include "xllama/thinking_split.h"
+#include "xllama/tool_request.h"
 
 #include <algorithm>
 #include <cctype>
@@ -382,9 +383,11 @@ std::string ChatFormat::render_system_prefix(const std::string& system) const {
                "\n\n## Custom Instructions\n\n" + instructions + "\n\n" + turn_close;
     }
     if (kind == ChatFormatKind::SmolVLM) {
-        // "<|im_start|>" is the BOS, then the system text and a blank line; no
-        // closing token (LLM_CHAT_TEMPLATE_SMOLVLM in llama-chat.cpp).
-        return system.empty() ? bos : bos + system + "\n\n";
+        // "<|im_start|>" is the BOS. The GGUF's own Jinja template has no
+        // system turn: a system string here becomes leading text inside the
+        // first User turn and measurably derails image questions, so drop it.
+        (void)system;
+        return bos;
     }
     if (system_style == SystemStyle::DedicatedTurn)
         return bos + turn_open + system_tag + role_sep + system + turn_close;
@@ -404,12 +407,16 @@ std::string ChatFormat::render_prompt(const std::string& system,
     if (kind == ChatFormatKind::SmolVLM) {
         // SmolVLM golden (llama-chat.cpp SMOLVLM): no per-turn open token; the
         // user/assistant labels carry the space and the generation header is a
-        // bare "Assistant:".
+        // bare "Assistant:". The GGUF template drops the space after "User:"
+        // when the turn starts with an image (the only ordering SmolVLM was
+        // trained on), so an image-first turn is "User:<marker>…".
         for (const ChatTurn& t : history) {
-            p += "User: " + t.user + "<end_of_utterance>\n";
-            p += "Assistant: " + t.assistant + "<end_of_utterance>\n";
+            p += "User: " + t.user + turn_close;
+            p += "Assistant: " + t.assistant + turn_close;
         }
-        p += "User: " + final_user + "<end_of_utterance>\nAssistant:";
+        const bool image_first = final_user.rfind(kChatImageMarker, 0) == 0;
+        p += image_first ? "User:" : "User: ";
+        p += final_user + turn_close + assistant_tag;
         return p;
     }
 
