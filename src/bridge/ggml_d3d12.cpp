@@ -1054,6 +1054,7 @@ struct Gpu {
     bool vision = false;
     bool vision_oplog = false;
     bool vision_submit_each = false;
+    int vision_max_ops = 6;
     bool f32x_gemm_q80_ready = false, f32x_mmv_q80_ready[2] = {false, false};
     bool f32x_gemm_f16_ready = false, f32x_mmv_f16_ready[2] = {false, false};
     bool f32x = false, f32x_gemm_ready = false;
@@ -1318,6 +1319,15 @@ bool init_gpu(Gpu& g) {
     g.vision = d3d12_flag_enabled(read_local_text("d3d12-vision.txt"));
     g.vision_oplog = !read_local_text("d3d12-vision-oplog.txt").empty();
     g.vision_submit_each = !read_local_text("d3d12-vision-submit-each.txt").empty();
+    {
+        const std::string raw = read_local_text("d3d12-vision-max-ops.txt");
+        if (!raw.empty()) {
+            char* end = nullptr;
+            const long v = std::strtol(raw.c_str(), &end, 10);
+            if (end && end != raw.c_str() && v > 0 && v <= 64)
+                g.vision_max_ops = static_cast<int>(v);
+        }
+    }
     const bool need_t1 =
         g.elementwise || g.ssmconv || g.softmax || g.flash_attn || g.kv_ops || g.vision;
     g.root = make_root_sig(g.device.Get(), g.rope, need_t1, g.flash_attn, &err);
@@ -2404,6 +2414,20 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
         for (const Op& o : ops) {
             const std::vector<Op> one{o};
             if (!submit_ops(g, one))
+                return false;
+        }
+        return true;
+    }
+    // The text path batches about 7 dispatches per command list; a 21-op clip
+    // batch is long enough to trip the console's GPU watchdog. Keep each vision
+    // submission at a text-sized window.
+    if (g.vision && g.vision_max_ops > 0 &&
+        ops.size() > static_cast<std::size_t>(g.vision_max_ops)) {
+        const std::size_t n = static_cast<std::size_t>(g.vision_max_ops);
+        for (std::size_t i = 0; i < ops.size(); i += n) {
+            const std::vector<Op> chunk(ops.begin() + i,
+                                        ops.begin() + std::min(i + n, ops.size()));
+            if (!submit_ops(g, chunk))
                 return false;
         }
         return true;
