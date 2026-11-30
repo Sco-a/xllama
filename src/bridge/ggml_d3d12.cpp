@@ -938,6 +938,10 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
             #define XLLAMA_D3D12_HAS_COPY3D 1
             #include "ggml_d3d12_copy_strided3d_f32_dxil.h"
         #endif
+        #if __has_include("ggml_d3d12_gemm_f32_attn_dxil.h")
+            #define XLLAMA_D3D12_HAS_ATTN_F32 1
+            #include "ggml_d3d12_gemm_f32_attn_dxil.h"
+        #endif
         #if __has_include("ggml_d3d12_set_rows_f32_f16_dxil.h") &&               \
                           __has_include("ggml_d3d12_copy_strided_f32_dxil.h") && \
                                         __has_include("ggml_d3d12_concat_f32_dxil.h")
@@ -1056,6 +1060,8 @@ struct Gpu {
     ComPtr<ID3D12PipelineState> pso_gemm_q4k_f32x, pso_mmv_q4k_f32x[2];
     ComPtr<ID3D12PipelineState> pso_ln, pso_gelu, pso_mulbcast, pso_addbcast;
     bool ln_ready = false, gelu_ready = false, mulbcast_ready = false, addbcast_ready = false;
+    ComPtr<ID3D12PipelineState> pso_attn_f32;
+    bool attn_f32_ready = false;
     ComPtr<ID3D12PipelineState> pso_gemm_q80_f32x, pso_mmv_q80_f32x[2];
     ComPtr<ID3D12PipelineState> pso_gemm_f16_f32x, pso_mmv_f16_f32x[2];
     bool vision = false;
@@ -1185,6 +1191,34 @@ bool f32x_available(const Gpu& g, const ggml_tensor* node) {
 
 bool f32x_gemm(const Gpu& g, const ggml_tensor* node) {
     return f32x_available(g, node) && node->ne[1] >= kD3d12GemmTile;
+}
+
+// Batched F32 x F32 GEMM for the CLIP attention. W [K,N,H], X [K,M,H] and a
+// contiguous Y [N,M,H]; H lives in gid.z. The q/k views are strided, so the
+// strides are part of the contract.
+bool attn_f32_available(const Gpu& g, const ggml_tensor* node) {
+    if (!g.vision || !g.attn_f32_ready || node->op != GGML_OP_MUL_MAT || !node->src[0] ||
+        !node->src[1])
+        return false;
+    const ggml_tensor* w = node->src[0];
+    const ggml_tensor* x = node->src[1];
+    if (w->type != GGML_TYPE_F32 || x->type != GGML_TYPE_F32 || node->type != GGML_TYPE_F32)
+        return false;
+    const std::int64_t K = w->ne[0], N = w->ne[1], M = x->ne[1], H = w->ne[2];
+    if (K <= 0 || N <= 0 || M <= 0 || H <= 0 || H > 64)
+        return false;
+    if (x->ne[0] != K || x->ne[2] != H || w->ne[3] != 1 || x->ne[3] != 1)
+        return false;
+    if (!f32_host(w) || !f32_host(x))
+        return false;
+    if (w->nb[0] != sizeof(float) || w->nb[1] % sizeof(float) != 0 ||
+        w->nb[2] % sizeof(float) != 0 || x->nb[0] != sizeof(float) ||
+        x->nb[1] % sizeof(float) != 0 || x->nb[2] % sizeof(float) != 0)
+        return false;
+    if (node->ne[0] != N || node->ne[1] != M || node->ne[2] != H || node->ne[3] != 1 ||
+        !ggml_is_contiguous(node) || node->nb[1] != N * 4 || node->nb[2] != N * M * 4)
+        return false;
+    return (N + 63) / 64 <= 65535 && (M + 63) / 64 <= 65535 && H <= 65535;
 }
 
 // `with_rope` adds u2 (ROPE table), `with_t1` adds an SRV in t1 (elementwise
@@ -1638,6 +1672,10 @@ bool init_gpu(Gpu& g) {
                                   "mul_broadcast", g.pso_mulbcast);
         g.addbcast_ready = make_v(kGgmlD3d12AddBcastF32Dxil, kGgmlD3d12AddBcastF32DxilSize,
                                   "add_broadcast", g.pso_addbcast);
+            #ifdef XLLAMA_D3D12_HAS_ATTN_F32
+        g.attn_f32_ready = make_v(kGgmlD3d12GemmF32AttnDxil, kGgmlD3d12GemmF32AttnDxilSize,
+                                  "gemm_f32_attn", g.pso_attn_f32);
+            #endif
     }
         #endif
         #ifdef XLLAMA_D3D12_HAS_FA
@@ -2235,6 +2273,10 @@ struct Op {
     std::uint32_t sc_d = 0, sc_e = 0, sc_t = 0, sc_s = 0; // SSM_CONV / SOFT_MAX constants
     bool has_mask = false;                                // SOFT_MAX: t1 holds a mask
     bool f32x = false; // Q4_0 F32X: u1 is raw F32, xq_row is its byte stride
+    // Batched F32 attention GEMM (CLIP): W/X strides and the 12-head batch.
+    std::uint32_t af_k = 0, af_n = 0, af_m = 0, af_h = 0;
+    std::uint32_t af_w1 = 0, af_w2 = 0, af_x1 = 0, af_x2 = 0;
+    bool attn_f32 = false;
     // FLASH_ATTN: Q=xq_off, K/V/mask=fa_k_off/fa_v_off/b_off; mask F16 staged.
     std::size_t fa_k_off = 0, fa_v_off = 0;
     std::uint32_t fa_dk = 64, fa_mask_stride = 0;
@@ -2814,6 +2856,18 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                     cl->SetComputeRootUnorderedAccessView(3, xq_va + op.xq_off);
                     cl->Dispatch(static_cast<UINT>(w->ne[0] / kD3d12Chunk),
                                  static_cast<UINT>(node->ne[1]), 1);
+                    after_dispatch();
+                    continue;
+                }
+                if (op.attn_f32) {
+                    const std::uint32_t c[8] = {op.af_k,  op.af_n,  op.af_m,  op.af_h,
+                                                op.af_w1, op.af_w2, op.af_x1, op.af_x2};
+                    cl->SetPipelineState(g.pso_attn_f32.Get());
+                    cl->SetComputeRoot32BitConstants(0, 8, c, 0);
+                    cl->SetComputeRootShaderResourceView(1, tensor_va(node->src[0]));
+                    cl->SetComputeRootUnorderedAccessView(2, tensor_va(node));
+                    cl->SetComputeRootUnorderedAccessView(3, tensor_va(node->src[1]));
+                    cl->Dispatch((op.af_n + 63u) / 64u, (op.af_m + 63u) / 64u, op.af_h);
                     after_dispatch();
                     continue;
                 }
@@ -3608,6 +3662,27 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             used += (bytes + 255) & ~std::size_t(255);
             continue;
         }
+        if (attn_f32_available(g, node)) {
+            // One attention GEMM per submission: the 64x64 tile and the
+            // 48 MiB kq keep it close to the fence deadline.
+            if (!flush())
+                return GGML_STATUS_FAILED;
+            Op o{node, 0, 0, true};
+            o.attn_f32 = true;
+            o.af_k = static_cast<std::uint32_t>(w->ne[0]);
+            o.af_n = static_cast<std::uint32_t>(w->ne[1]);
+            o.af_m = static_cast<std::uint32_t>(x->ne[1]);
+            o.af_h = static_cast<std::uint32_t>(w->ne[2]);
+            o.af_w1 = static_cast<std::uint32_t>(w->nb[1]);
+            o.af_w2 = static_cast<std::uint32_t>(w->nb[2]);
+            o.af_x1 = static_cast<std::uint32_t>(x->nb[1]);
+            o.af_x2 = static_cast<std::uint32_t>(x->nb[2]);
+            ops.push_back(o);
+            produced.push_back(base_of(node));
+            if (!flush())
+                return GGML_STATUS_FAILED;
+            continue;
+        }
         if (f32x_available(g, node)) {
             // Raw F32 activations: no q8 copy, no dependency flush. A UAV
             // barrier before the next dispatch orders this matmul when needed.
@@ -3823,6 +3898,8 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
         d.src0_contiguous = ggml_is_contiguous(w);
         d.src1_contiguous = ggml_is_contiguous(x);
         d.src0_in_weight_buffer = w->buffer && w->buffer->buft == &kWeightsBuft;
+        if (w->type == GGML_TYPE_F32 && attn_f32_available(gpu(), op))
+            return true;
         if (w->type == GGML_TYPE_Q8_0 || w->type == GGML_TYPE_F16) {
             // Vision mmproj weights live in the Host buffer type (clip.cpp
             // allocates with the backend default), and K is 1152/4304, so the
