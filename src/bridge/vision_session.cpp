@@ -204,6 +204,13 @@ bool vision_load(const std::string& gguf_path, const std::string& mmproj_path, s
         // needs the device registered before mtmd_init; apply_gguf_gpu_layers
         // does that as a side effect, but the vision CPU knob skips it.
         bool encoder_gpu = d3d12_flag_enabled(read_local_text("d3d12-vision.txt"));
+        // The backend's Q8_0/F16 matmul support is tied to d3d12-vision.txt, so
+        // the vision LLM can stay on D3D12 while the clip encoder falls back to
+        // the CPU for bring-up/comparison.
+        if (encoder_gpu && d3d12_flag_enabled(read_local_text("d3d12-vision-encoder-cpu.txt"))) {
+            encoder_gpu = false;
+            log_output("[xllama] vision: encoder forced to CPU by knob\n");
+        }
         if (encoder_gpu && !ggml_d3d12_register()) {
             encoder_gpu = false;
             log_output("[xllama] vision: encoder gpu=1 requested but D3D12 register failed\n");
