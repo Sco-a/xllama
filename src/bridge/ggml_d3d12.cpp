@@ -1240,8 +1240,9 @@ bool attn_f32_shape_ok(const ggml_tensor* node) {
     if (w->type != GGML_TYPE_F32 || x->type != GGML_TYPE_F32 || node->type != GGML_TYPE_F32)
         return false;
     const std::int64_t K = w->ne[0], N = w->ne[1], M = x->ne[1], H = w->ne[2];
-    // The shader loads K in 32-element blocks without a tail guard.
-    if (K <= 0 || K % 32 != 0 || N <= 0 || M <= 0 || H <= 1 || H > 64)
+    // K%32 uses the fast no-tail path; K%4 (d_head=72, overview 1008) uses the
+    // shader's zero-filled tail guard.
+    if (K <= 0 || K % 4 != 0 || N <= 0 || M <= 0 || H <= 1 || H > 64)
         return false;
     if (x->ne[0] != K || x->ne[2] != H || w->ne[3] != 1 || x->ne[3] != 1)
         return false;
@@ -2038,6 +2039,19 @@ template <typename F> bool run_now(Gpu& g, F&& record, D3d12PhaseStats* stats = 
         }
     }
     const auto t3 = clock::now();
+    // A removed device makes GetCompletedValue return UINT64_MAX; the fence
+    // wait can also time out without saying why. Record both before the caller
+    // turns this into a generic submit failure.
+    if (ok && g.backend_fence->GetCompletedValue() == UINT64_MAX) {
+        g.last_error = "device removed (fence UINT64_MAX)";
+        ok = false;
+    }
+    if (!ok && g.device) {
+        const HRESULT reason = g.device->GetDeviceRemovedReason();
+        if (FAILED(reason))
+            g.last_error +=
+                std::string(" reason=") + d3d12c::hr_message("GetDeviceRemovedReason", reason);
+    }
     if (stats) {
         stats->record_ms += std::chrono::duration<double, std::milli>(t1 - t0).count();
         stats->submit_ms += std::chrono::duration<double, std::milli>(t2 - t1).count();
@@ -4207,7 +4221,7 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
         std::memcpy(&eps, op->op_params, sizeof(eps));
         return op->type == GGML_TYPE_F32 && ggml_are_same_shape(a, op) && ggml_is_contiguous(op) &&
                a->nb[0] == sizeof(float) && op->nb[0] == sizeof(float) && a->ne[0] > 0 &&
-               a->ne[0] <= 2048 && ggml_nrows(op) > 0 && ggml_nrows(op) <= kD3d12MaxGroups &&
+               a->ne[0] <= 8192 && ggml_nrows(op) > 0 && ggml_nrows(op) <= kD3d12MaxGroups &&
                eps >= 0.0f;
     }
     case GGML_OP_UNARY: {
@@ -4481,17 +4495,23 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
             op->type != GGML_TYPE_F16)
             return false;
         const std::int32_t* p = op->op_params;
-        if (p[0] != 16 || p[1] != 16 || p[2] != 0 || p[3] != 0 || p[4] != 1 || p[5] != 1 ||
-            p[6] != 1)
+        const std::int64_t KW = w->ne[0], KH = w->ne[1], IC = w->ne[2];
+        if (KW <= 0 || KH <= 0 || IC <= 0 || w->ne[3] <= 0)
             return false;
-        if (w->ne[0] != 16 || w->ne[1] != 16 || w->ne[2] != 3 || w->ne[3] != 768)
+        if (KW != KH)
+            return false; // the shader uses KW on both axes
+        if (static_cast<std::int64_t>(p[0]) != KW || static_cast<std::int64_t>(p[1]) != KH ||
+            p[2] != 0 || p[3] != 0 || p[4] != 1 || p[5] != 1 || p[6] != 1)
             return false;
-        if (((w->ne[0] * w->ne[1] * w->ne[2]) % 2) != 0)
+        if (op->ne[0] != KW * KH * IC || op->ne[1] <= 0 || op->ne[2] <= 0 || op->ne[3] != 1)
+            return false;
+        if (img->ne[0] != op->ne[1] * KW || img->ne[1] != op->ne[2] * KH || img->ne[2] != IC ||
+            img->ne[3] != 1)
+            return false;
+        if ((op->ne[0] % 2) != 0)
             return false; // the kernel writes F16 pairs with one 32-bit store
-        if (img->ne[0] != 512 || img->ne[1] != 512 || img->ne[2] != 3 || img->ne[3] != 1)
-            return false;
-        if (op->ne[0] != 768 || op->ne[1] != 32 || op->ne[2] != 32 || op->ne[3] != 1)
-            return false;
+        if (op->ne[1] * op->ne[2] > 65535)
+            return false; // one dispatch group per output patch
         if (!f32_host(w) || !f32_host(img) || !ggml_is_contiguous(w) || !ggml_is_contiguous(img) ||
             op->nb[0] != 2)
             return false;

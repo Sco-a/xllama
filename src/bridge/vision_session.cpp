@@ -330,6 +330,20 @@ bool vision_generate(const VisionRequest& request, VisionResult* result) {
                                    std::chrono::steady_clock::time_point b) {
             return std::chrono::duration<double, std::milli>(b - a).count();
         };
+        // Phase stats: take_stats resets the backend counters, so the prefill
+        // line covers the encoder + LLM prefill and the decode line the loop.
+        const auto log_phase = [&](const char* phase) {
+            D3d12PhaseStats stats;
+            if (!ggml_d3d12_take_stats(&stats) || stats.calls == 0)
+                return;
+            log_output(format_d3d12_phase(phase, stats));
+            const std::string per = format_d3d12_dispatch_profile(phase, stats.dispatch);
+            if (!per.empty())
+                log_output(per);
+            const std::string layer = format_d3d12_layer_profile(phase, stats.layer);
+            if (!layer.empty())
+                log_output(layer);
+        };
         const char* marker = mtmd_get_marker(r.state.mctx.get());
         if (!marker || !*marker || request.prompt.find(marker) == std::string::npos)
             return set_err("prompt is missing the media marker");
@@ -398,6 +412,7 @@ bool vision_generate(const VisionRequest& request, VisionResult* result) {
                           ms > 0.0 ? static_cast<double>(n_past) * 1000.0 / ms : 0.0);
             log_output(msg);
         }
+        log_phase("vision_prefill");
 
         const int budget =
             std::max(1, std::min(request.max_tokens, r.state.n_ctx - static_cast<int>(n_past)));
@@ -476,6 +491,7 @@ bool vision_generate(const VisionRequest& request, VisionResult* result) {
             }
         }
         llama_batch_free(batch);
+        log_phase("vision_decode");
         {
             const auto t_end = std::chrono::steady_clock::now();
             const double ms = n_out > 1 ? elapsed_ms(t_first, t_end) : 0.0;

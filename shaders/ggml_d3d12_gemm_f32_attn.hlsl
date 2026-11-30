@@ -65,19 +65,27 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
         // W tile: [lane, kl .. kl+7]
         {
             const uint row = min(row0 + lane, N - 1u);
-            const uint base = row * w1 + w_head + (k0 + kl) * 4u;
+            const uint kk0 = k0 + kl;
             [unroll]
-            for (uint i = 0u; i < 8u; ++i)
-                sW[lane][kl + i] = asfloat(W.Load(base + i * 4u));
+            for (uint i = 0u; i < 8u; ++i) {
+                const uint kk = kk0 + i;
+                const uint safe = min(kk, K - 1u);
+                sW[lane][kl + i] =
+                    kk < K ? asfloat(W.Load(row * w1 + w_head + safe * 4u)) : 0.0f;
+            }
         }
 
         // X tile: [lane, kl .. kl+7]
         {
             const uint col = min(col0 + lane, M - 1u);
-            const uint base = col * x1 + x_head + (k0 + kl) * 4u;
+            const uint kk0 = k0 + kl;
             [unroll]
-            for (uint i = 0u; i < 8u; ++i)
-                sX[lane][kl + i] = asfloat(X.Load(base + i * 4u));
+            for (uint i = 0u; i < 8u; ++i) {
+                const uint kk = kk0 + i;
+                const uint safe = min(kk, K - 1u);
+                sX[lane][kl + i] =
+                    kk < K ? asfloat(X.Load(col * x1 + x_head + safe * 4u)) : 0.0f;
+            }
         }
 
         GroupMemoryBarrierWithGroupSync();
