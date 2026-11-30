@@ -1106,6 +1106,9 @@ struct Gpu {
     bool gemm_v2 = false;
     ComPtr<ID3D12PipelineState> pso_attn_f32_v2, pso_gemm_q80_v2;
     bool attn_f32_v2_ready = false, gemm_q80_v2_ready = false;
+    // NL-02: keep the CLIP attention GEMM inside the submission batch; the
+    // submit_ops UAV barrier already orders it. Opt-in until the 1080p gate.
+    bool attn_noflush = false;
     bool vision = false;
     // Bring-up isolation: force the clip layernorm or the F32 attention GEMM
     // back to the CPU without moving the whole encoder.
@@ -1452,6 +1455,7 @@ bool init_gpu(Gpu& g) {
         #endif
     g.vision = d3d12_flag_enabled(read_local_text("d3d12-vision.txt"));
     g.gemm_v2 = d3d12_flag_enabled(read_local_text("d3d12-gemm-v2.txt"));
+    g.attn_noflush = d3d12_flag_enabled(read_local_text("d3d12-attn-noflush.txt"));
     g.vision_norm_cpu = d3d12_flag_enabled(read_local_text("d3d12-vision-norm-cpu.txt"));
     g.vision_attn_cpu = d3d12_flag_enabled(read_local_text("d3d12-vision-attn-cpu.txt"));
     g.vision_im2col_cpu = d3d12_flag_enabled(read_local_text("d3d12-vision-im2col-cpu.txt"));
@@ -2530,8 +2534,14 @@ const char* dispatch_op_name(const ggml_tensor* node) {
         return "rope";
     case GGML_OP_RMS_NORM:
         return "rmsnorm";
+    case GGML_OP_NORM:
+        return "layernorm";
     case GGML_OP_UNARY:
-        return "silu";
+        return ggml_get_unary_op(node) == GGML_UNARY_OP_GELU ? "gelu" : "silu";
+    case GGML_OP_IM2COL:
+        return "im2col";
+    case GGML_OP_UPSCALE:
+        return "upscale";
     case GGML_OP_MUL:
         return "mul";
     case GGML_OP_SSM_CONV:
@@ -2565,13 +2575,16 @@ std::int64_t dispatch_columns(const ggml_tensor* node) {
 
 // What a dispatch is, for the per-dispatch profile.
 D3d12DispatchKind dispatch_kind(const ggml_tensor* node, bool cols2 = false, bool gemm = false,
-                                bool fx = false, bool fx_gemm = false) {
+                                bool fx = false, bool fx_gemm = false, bool attn = false) {
     const ggml_tensor* w = dispatch_weight(node);
     D3d12DispatchKind k;
     k.columns_per_group = (gemm || fx_gemm) ? kD3d12GemmTile : (cols2 ? 2 : 1);
     k.type = ggml_type_name(w->type);
     k.cols = d3d12_cols_class(dispatch_columns(node));
-    if (fx_gemm) {
+    if (attn) {
+        k.op = "gemm_f32_attn";
+        k.threads = kD3d12GemmThreads;
+    } else if (fx_gemm) {
         k.op = w->type == GGML_TYPE_Q4_K ? "gemm_q4k_f32x" : "gemm_q40_f32x";
         k.threads = kD3d12GemmThreads;
     } else if (gemm) {
@@ -2586,9 +2599,19 @@ D3d12DispatchKind dispatch_kind(const ggml_tensor* node, bool cols2 = false, boo
     } else if (node->op == GGML_OP_RMS_NORM) {
         k.op = "rmsnorm";
         k.threads = kD3d12RmsNormThreads;
+    } else if (node->op == GGML_OP_NORM) {
+        k.op = "layernorm";
+        k.threads = kD3d12RmsNormThreads;
+    } else if (node->op == GGML_OP_IM2COL) {
+        k.op = "im2col";
+        k.threads = kD3d12GemmThreads;
+    } else if (node->op == GGML_OP_UPSCALE) {
+        k.op = "upscale";
+        k.threads = 256;
     } else if (node->op == GGML_OP_UNARY) {
-        k.op = "silu";
-        k.threads = kD3d12ElemThreads;
+        const bool gelu = ggml_get_unary_op(node) == GGML_UNARY_OP_GELU;
+        k.op = gelu ? "gelu" : "silu";
+        k.threads = gelu ? 128 : kD3d12ElemThreads;
     } else if (node->op == GGML_OP_MUL) {
         k.op = "mul";
         k.threads = kD3d12ElemThreads;
@@ -3260,7 +3283,8 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                                      ? static_cast<double>(w->nb[1]) * node->ne[1]
                                      : static_cast<double>(w->nb[1]) * w->ne[1];
             g.phase.dispatch.add(dispatch_kind(node, use_cols2(node), use_gemm(node),
-                                               f32x_available(g, node), f32x_gemm(g, node)),
+                                               f32x_available(g, node), f32x_gemm(g, node),
+                                               ops[i].attn_f32),
                                  *ms, bytes, dispatch_columns(node));
         });
     if (mapped) {
@@ -3960,8 +3984,9 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
         }
         if (attn_f32_available(g, node)) {
             // One attention GEMM per submission: the 64x64 tile and the
-            // 48 MiB kq keep it close to the fence deadline.
-            if (!flush())
+            // 48 MiB kq keep it close to the fence deadline. NL-02 can keep
+            // it inside the batch; submit_ops fences it on both sides.
+            if (!g.attn_noflush && !flush())
                 return GGML_STATUS_FAILED;
             Op o{node, 0, 0, true};
             o.attn_f32 = true;
@@ -3975,7 +4000,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             o.af_x2 = static_cast<std::uint32_t>(x->nb[2]);
             ops.push_back(o);
             produced.push_back(base_of(node));
-            if (!flush())
+            if (!g.attn_noflush && !flush())
                 return GGML_STATUS_FAILED;
             continue;
         }
