@@ -2836,9 +2836,27 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         cl->SetPipelineState(g.pso_elem_add.Get());
                     if (op.elem == 8)
                         cl->SetComputeRoot32BitConstants(0, 16, op.fa_c, 0);
-                    else if (op.elem == 19)
+                    else if (op.elem == 19) {
                         cl->SetComputeRoot32BitConstants(0, 11, c, 0);
-                    else
+                        static bool logged = false;
+                        if (!logged) {
+                            logged = true;
+                            float sf0 = 0.0f, sf1 = 0.0f, off = 0.0f;
+                            std::memcpy(&sf0, &op.fa_dk, sizeof(sf0));
+                            std::memcpy(&sf1, &op.fa_mask_stride, sizeof(sf1));
+                            std::memcpy(&off, &op.af_k, sizeof(off));
+                            char msg[256];
+                            std::snprintf(
+                                msg, sizeof(msg),
+                                "[xllama] d3d12be: upscale va=%llx total=%u iw=%u ih=%u c=%u "
+                                "ow=%u oh=%u sf0=%.9g sf1=%.9g off=%.3g s=%u,%u,%u\n",
+                                static_cast<unsigned long long>(op.fused_bx_va), op.total, op.sc_d,
+                                op.sc_e, op.sc_t, op.sc_s, op.eps_bits, static_cast<double>(sf0),
+                                static_cast<double>(sf1), static_cast<double>(off), op.af_w1,
+                                op.af_w2, op.af_x1);
+                            log_output(msg);
+                        }
+                    } else
                         cl->SetComputeRoot32BitConstants(0, 8, c, 0);
                     const D3D12_GPU_VIRTUAL_ADDRESS src0_va =
                         op.elem == 18
@@ -5081,6 +5099,108 @@ D3d12SelftestRow run_mul_bcast_case(ggml_backend_t backend, int width, int colum
     return row;
 }
 
+// Bilinear UPSCALE of the LFM-VL pos_embd: the source is a [C, IH, IW] table
+// permuted to [IW, IH, C], exactly the view clip.cpp interpolates. The shader
+// takes explicit strides, so a mismatch here isolates the constant mapping and
+// the coordinate math from the encoder. ANTIALIAS is accepted because sf >= 1
+// reduces the area filter to the same four taps (checked against the copied
+// CPU formula in the loop below).
+D3d12SelftestRow run_upscale_case(ggml_backend_t backend) {
+    D3d12SelftestRow row;
+    row.type = "upscale";
+    const int IW = 16, IH = 16, C = 1152;
+    const int OW = 32, OH = 32;
+    row.n = IW;
+    row.k = IH;
+    row.ncols = C;
+    const ggml_init_params params = {8 * ggml_tensor_overhead() + ggml_graph_overhead(), nullptr,
+                                     true};
+    const std::unique_ptr<ggml_context, decltype(&ggml_free)> ctx(ggml_init(params), ggml_free);
+    if (!ctx) {
+        row.error = "context allocation failed";
+        return row;
+    }
+    ggml_tensor* src = ggml_new_tensor_3d(ctx.get(), GGML_TYPE_F32, C, IH, IW);
+    ggml_tensor* perm = ggml_permute(ctx.get(), src, 2, 0, 1, 3);
+    ggml_tensor* y = ggml_interpolate(ctx.get(), perm, OW, OH, C, 1,
+                                      GGML_SCALE_MODE_BILINEAR | GGML_SCALE_FLAG_ANTIALIAS);
+    ggml_set_name(y, "upscale_test");
+    const std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> buf(
+        ggml_backend_alloc_ctx_tensors_from_buft(ctx.get(), &kHostBuft), ggml_backend_buffer_free);
+    if (!buf) {
+        row.error = "buffer allocation failed";
+        return row;
+    }
+    const std::size_t n_src = static_cast<std::size_t>(C) * IH * IW;
+    const std::size_t n_dst = static_cast<std::size_t>(C) * OW * OH;
+    std::vector<float> srcv(n_src);
+    for (std::size_t i = 0; i < n_src; ++i)
+        srcv[i] = static_cast<float>(i % 997) * 0.01f + static_cast<float>(i / 997) * 0.25f;
+    ggml_backend_tensor_set(src, srcv.data(), 0, srcv.size() * sizeof(float));
+
+    // Same layout as the shader: (x, y, c) at c + x*C + y*C*IH.
+    const auto at = [&](int x, int y, int c) -> float {
+        return srcv[static_cast<std::size_t>(c) + static_cast<std::size_t>(x) * C +
+                    static_cast<std::size_t>(y) * C * IH];
+    };
+    const float sf0 = static_cast<float>(OW) / IW;
+    const float sf1 = static_cast<float>(OH) / IH;
+    const float off = 0.5f;
+    std::vector<float> expected(n_dst);
+    for (int oh = 0; oh < OH; ++oh) {
+        const float yf = (static_cast<float>(oh) + off) / sf1 - off;
+        int y0 = static_cast<int>(std::floor(yf));
+        int y1 = y0 + 1;
+        y0 = std::max(0, std::min(y0, IH - 1));
+        y1 = std::max(0, std::min(y1, IH - 1));
+        const float dy = std::max(0.0f, std::min(yf - static_cast<float>(y0), 1.0f));
+        for (int ow = 0; ow < OW; ++ow) {
+            const float xf = (static_cast<float>(ow) + off) / sf0 - off;
+            int x0 = static_cast<int>(std::floor(xf));
+            int x1 = x0 + 1;
+            x0 = std::max(0, std::min(x0, IW - 1));
+            x1 = std::max(0, std::min(x1, IW - 1));
+            const float dx = std::max(0.0f, std::min(xf - static_cast<float>(x0), 1.0f));
+            for (int c = 0; c < C; ++c) {
+                const float a = at(x0, y0, c), b = at(x1, y0, c);
+                const float cc = at(x0, y1, c), d = at(x1, y1, c);
+                expected[static_cast<std::size_t>(c) + static_cast<std::size_t>(ow) * C +
+                         static_cast<std::size_t>(oh) * C * OW] =
+                    a * (1.0f - dx) * (1.0f - dy) + b * dx * (1.0f - dy) + cc * (1.0f - dx) * dy +
+                    d * dx * dy;
+            }
+        }
+    }
+    ggml_cgraph* graph = ggml_new_graph(ctx.get());
+    ggml_build_forward_expand(graph, y);
+    row.d3d12_ran = ggml_backend_graph_compute(backend, graph) == GGML_STATUS_SUCCESS;
+    if (!row.d3d12_ran) {
+        row.error = gpu().last_error.empty() ? "graph_compute failed" : gpu().last_error;
+        return row;
+    }
+    row.gpu_ms = gpu().last_gpu_ms;
+    std::vector<float> actual(n_dst);
+    ggml_backend_tensor_get(y, actual.data(), 0, actual.size() * sizeof(float));
+    double max_diff = 0.0, max_ref = 0.0;
+    for (std::size_t i = 0; i < actual.size(); ++i) {
+        if (!std::isfinite(actual[i])) {
+            max_diff = std::numeric_limits<double>::infinity();
+            break;
+        }
+        max_diff = std::max(max_diff, std::fabs(static_cast<double>(actual[i]) - expected[i]));
+        max_ref = std::max(max_ref, std::fabs(static_cast<double>(expected[i])));
+    }
+    row.rel_err = max_ref > 0.0 ? max_diff / max_ref : max_diff;
+    row.ok = max_diff <= 1e-5 * std::max(1.0, max_ref);
+    if (!row.ok) {
+        char note[160];
+        std::snprintf(note, sizeof(note), "mismatch vs bilinear reference (exp=%.3f got=%.3f)",
+                      expected[0], actual[0]);
+        row.error = note;
+    }
+    return row;
+}
+
 // Run before the staged cases so a direct ADD cannot rely on an existing scratch buffer.
 D3d12SelftestRow run_bias_add_case(ggml_backend_t backend) {
     constexpr int width = 129;
@@ -5304,6 +5424,8 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
         out->push_back(run_mul_bcast_case(backend, 576, 64));
         out->push_back(run_mul_bcast_case(backend, 768, 1024));
     }
+    if (gpu().upscale_ready && include("upscale"))
+        out->push_back(run_upscale_case(backend));
     // The first ROPE of the process, before any matmul has allocated the staging
     // buffer: its cos/sin table is the first thing staged there.
     if (gpu().rope && include("rope")) {
