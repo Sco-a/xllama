@@ -1424,8 +1424,8 @@ bool init_gpu(Gpu& g) {
                 g.vision_max_ops = static_cast<int>(v);
         }
     }
-    const bool need_t1 = g.elementwise || g.ssmconv || g.softmax || g.swiglu || g.flash_attn ||
-                         g.kv_ops || g.vision;
+    const bool need_t1 =
+        g.elementwise || g.ssmconv || g.softmax || g.swiglu || g.flash_attn || g.kv_ops || g.vision;
     g.root = make_root_sig(g.device.Get(), g.rope, need_t1, g.flash_attn, &err);
     if (!g.root && need_t1) {
         // Lose the optional SRVs before losing the backend altogether.
@@ -1781,12 +1781,12 @@ bool init_gpu(Gpu& g) {
         log_output("[xllama] d3d12: KV op blobs absent; knob ignored\n");
     g.kv_ops = false;
         #endif
-    log_output(std::string("[xllama] d3d12: kv_ops=") + (g.kv_ops ? "1" : "0") + " kv_ready=" +
-               (g.kv_ops_ready ? "1" : "0") + " copy3d=" + (g.copy3d_ready ? "1" : "0") +
-               " attn32=" + (g.attn_f32_ready ? "1" : "0") +
-               " im2col=" + (g.im2col_ready ? "1" : "0") + " attn_cpu=" +
-               (g.vision_attn_cpu ? "1" : "0") + " norm_cpu=" + (g.vision_norm_cpu ? "1" : "0") +
-               "\n");
+    log_output(
+        std::string("[xllama] d3d12: kv_ops=") + (g.kv_ops ? "1" : "0") +
+        " kv_ready=" + (g.kv_ops_ready ? "1" : "0") + " copy3d=" + (g.copy3d_ready ? "1" : "0") +
+        " attn32=" + (g.attn_f32_ready ? "1" : "0") + " im2col=" + (g.im2col_ready ? "1" : "0") +
+        " attn_cpu=" + (g.vision_attn_cpu ? "1" : "0") +
+        " norm_cpu=" + (g.vision_norm_cpu ? "1" : "0") + "\n");
         #ifdef XLLAMA_D3D12_HAS_SHORTCONV_FUSED
     if (g.shortconv_fused && g.kv_ops_ready && g.ssmconv) {
         const auto make_sc_pso = [&](const void* blob, std::size_t size, const char* name,
@@ -2794,9 +2794,8 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         } else {
                             // UNARY/GELU has no src[1]; bind the input as a
                             // valid SRV instead of dereferencing null.
-                            t1 = op.b_off
-                                     ? xq_va + op.b_off
-                                     : (node->src[1] ? tensor_va(node->src[1]) : src0_va);
+                            t1 = op.b_off ? xq_va + op.b_off
+                                          : (node->src[1] ? tensor_va(node->src[1]) : src0_va);
                         }
                         cl->SetComputeRootShaderResourceView(static_cast<UINT>(g.t1_param), t1);
                     }
@@ -3337,8 +3336,8 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             done.clear();
             continue;
         }
-        if (node->op == GGML_OP_SET_ROWS || node->op == GGML_OP_CPY ||
-            node->op == GGML_OP_CONT || node->op == GGML_OP_CONCAT) {
+        if (node->op == GGML_OP_SET_ROWS || node->op == GGML_OP_CPY || node->op == GGML_OP_CONT ||
+            node->op == GGML_OP_CONCAT) {
             // C8: KV writes, CONT (clip attention v permute) and shortconv
             // state snapshots/copies. The sources are D3D12_Host views in
             // production (offload_kqv=true); the index vector of SET_ROWS may
@@ -3400,14 +3399,12 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                     a->nb[0] % sizeof(float) != 0 || a->nb[1] % sizeof(float) != 0 ||
                     a->nb[2] % sizeof(float) != 0 || a->ne[3] > 1 || node->ne[3] > 1)
                     return GGML_STATUS_FAILED;
-                const std::int64_t last =
-                    (static_cast<std::int64_t>(a->ne[0] - 1) * a->nb[0] +
-                     static_cast<std::int64_t>(a->ne[1] - 1) * a->nb[1] +
-                     static_cast<std::int64_t>(a->ne[2] - 1) * a->nb[2]) /
-                    static_cast<std::int64_t>(sizeof(float));
+                const std::int64_t last = (static_cast<std::int64_t>(a->ne[0] - 1) * a->nb[0] +
+                                           static_cast<std::int64_t>(a->ne[1] - 1) * a->nb[1] +
+                                           static_cast<std::int64_t>(a->ne[2] - 1) * a->nb[2]) /
+                                          static_cast<std::int64_t>(sizeof(float));
                 if (last < 0 ||
-                    last > static_cast<std::int64_t>(
-                               std::numeric_limits<std::uint32_t>::max() / 4))
+                    last > static_cast<std::int64_t>(std::numeric_limits<std::uint32_t>::max() / 4))
                     return GGML_STATUS_FAILED;
                 o.elem = 17;
                 o.sc_d = static_cast<std::uint32_t>(a->ne[0]);
@@ -3763,8 +3760,8 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
         // allocation. Refuse them before the buffer asserts if a compute-time
         // operand is not one of our GPU-visible buffers: the quantized path
         // aborts on F32.
-        if (node->op == GGML_OP_MUL_MAT && w->type == GGML_TYPE_F32 &&
-            attn_f32_shape_ok(node) && !attn_f32_available(g, node)) {
+        if (node->op == GGML_OP_MUL_MAT && w->type == GGML_TYPE_F32 && attn_f32_shape_ok(node) &&
+            !attn_f32_available(g, node)) {
             log_output("[xllama] d3d12: F32 attention refused at compute time\n");
             return GGML_STATUS_FAILED;
         }
@@ -4343,22 +4340,19 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
         // takes nb0/nb1/nb2 explicitly. The 2D kernel assumes nb0 == 4.
         const bool src3d = src->ne[2] > 1 || src->nb[0] != sizeof(float);
         if (src3d) {
-            if (!gpu().copy3d_ready || src->ne[3] > 1 || op->ne[3] > 1 ||
-                src->nb[0] == 0 || src->nb[1] == 0 || src->nb[2] == 0 ||
-                src->nb[0] % sizeof(float) != 0 || src->nb[1] % sizeof(float) != 0 ||
-                src->nb[2] % sizeof(float) != 0)
+            if (!gpu().copy3d_ready || src->ne[3] > 1 || op->ne[3] > 1 || src->nb[0] == 0 ||
+                src->nb[1] == 0 || src->nb[2] == 0 || src->nb[0] % sizeof(float) != 0 ||
+                src->nb[1] % sizeof(float) != 0 || src->nb[2] % sizeof(float) != 0)
                 return false;
-            const std::int64_t last =
-                (static_cast<std::int64_t>(src->ne[0] - 1) * src->nb[0] +
-                 static_cast<std::int64_t>(src->ne[1] - 1) * src->nb[1] +
-                 static_cast<std::int64_t>(src->ne[2] - 1) * src->nb[2]) /
-                static_cast<std::int64_t>(sizeof(float));
+            const std::int64_t last = (static_cast<std::int64_t>(src->ne[0] - 1) * src->nb[0] +
+                                       static_cast<std::int64_t>(src->ne[1] - 1) * src->nb[1] +
+                                       static_cast<std::int64_t>(src->ne[2] - 1) * src->nb[2]) /
+                                      static_cast<std::int64_t>(sizeof(float));
             if (last < 0 ||
-                last > static_cast<std::int64_t>(
-                           std::numeric_limits<std::uint32_t>::max() / 4))
+                last > static_cast<std::int64_t>(std::numeric_limits<std::uint32_t>::max() / 4))
                 return false;
-        } else if (!gpu().pso_copy_strided || src->ne[3] > 1 || op->ne[2] > 1 ||
-                   op->ne[3] > 1 || src->nb[1] % sizeof(float) != 0) {
+        } else if (!gpu().pso_copy_strided || src->ne[3] > 1 || op->ne[2] > 1 || op->ne[3] > 1 ||
+                   src->nb[1] % sizeof(float) != 0) {
             return false;
         }
         return ours(src) && ours(op) && src->ne[0] > 0 && src->ne[1] > 0 && total > 0 &&
