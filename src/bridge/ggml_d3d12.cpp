@@ -2449,8 +2449,7 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
         ops.size() > static_cast<std::size_t>(g.vision_max_ops)) {
         const std::size_t n = static_cast<std::size_t>(g.vision_max_ops);
         for (std::size_t i = 0; i < ops.size(); i += n) {
-            const std::vector<Op> chunk(ops.begin() + i,
-                                        ops.begin() + std::min(i + n, ops.size()));
+            const std::vector<Op> chunk(ops.begin() + i, ops.begin() + std::min(i + n, ops.size()));
             if (!submit_ops(g, chunk))
                 return false;
         }
@@ -4347,18 +4346,20 @@ D3d12SelftestRow run_case(ggml_backend_t backend, const SelftestCase& sc) {
     std::vector<float> yf(static_cast<std::size_t>(sc.n) * sc.ncols);
     ggml_backend_tensor_get(y, yf.data(), 0, yf.size() * sizeof(float));
     const double q8_ref_err = reference_rel_err(sc.type, q, w->nb[1], xf, yf, sc.n, sc.k, sc.ncols);
-    const bool f32x_case = gpu().f32x && sc.type == GGML_TYPE_Q4_0;
-    // F32X is more exact than the q8 reference: report that value but gate ok
-    // against a dequantized-F32 reference instead.
+    // The f32x kernels read raw F32 activations, so the q8 vec_dot reference
+    // measures the activation quantization, not the kernel. Gate Q8_0/F16 and
+    // Q4_0-with-f32x against the dequantized-F32 reference instead.
+    const bool f32x_case = gpu().f32x && (sc.type == GGML_TYPE_Q4_0 || sc.type == GGML_TYPE_Q8_0 ||
+                                          sc.type == GGML_TYPE_F16);
     row.rel_err = f32x_case
                       ? reference_rel_err_f32(sc.type, q, w->nb[1], xf, yf, sc.n, sc.k, sc.ncols)
                       : q8_ref_err;
     if (f32x_case) {
         char msg[192];
         std::snprintf(msg, sizeof(msg),
-                      "[xllama] d3d12be: f32x q4_0 n=%d k=%d ncols=%d q8_rel_err=%.3g "
+                      "[xllama] d3d12be: f32x %s n=%d k=%d ncols=%d q8_rel_err=%.3g "
                       "f32_rel_err=%.3g\n",
-                      sc.n, sc.k, sc.ncols, q8_ref_err, row.rel_err);
+                      sc.name, sc.n, sc.k, sc.ncols, q8_ref_err, row.rel_err);
         log_output(msg);
     }
     row.ok = row.rel_err <= kD3d12SelftestRelTol;
