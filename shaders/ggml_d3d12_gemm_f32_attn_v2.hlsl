@@ -64,7 +64,7 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
 
         // --- W tile: four N rows, two k values -------------------------------
         {
-            float w0[4], w1[4];
+            float wv0[4], wv1[4];
             [unroll]
             for (uint rr = 0u; rr < 4u; ++rr) {
                 const uint row = min(row0 + g4 * 4u + rr, N - 1u);
@@ -75,16 +75,16 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
                     if (kk + 1u < K)
                         v1 = asfloat(W.Load(base + 4u));
                 }
-                w0[rr] = v0;
-                w1[rr] = v1;
+                wv0[rr] = v0;
+                wv1[rr] = v1;
             }
-            sW[kk0][g4] = float4(w0[0], w0[1], w0[2], w0[3]);
-            sW[kk0 + 1u][g4] = float4(w1[0], w1[1], w1[2], w1[3]);
+            sW[kk0][g4] = float4(wv0[0], wv0[1], wv0[2], wv0[3]);
+            sW[kk0 + 1u][g4] = float4(wv1[0], wv1[1], wv1[2], wv1[3]);
         }
 
         // --- X tile: four M columns, two k values ----------------------------
         {
-            float x0[4], x1[4];
+            float xv0[4], xv1[4];
             [unroll]
             for (uint cc = 0u; cc < 4u; ++cc) {
                 const uint col = min(col0 + g4 * 4u + cc, M - 1u);
@@ -95,11 +95,11 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
                     if (kk + 1u < K)
                         v1 = asfloat(X.Load(base + 4u));
                 }
-                x0[cc] = v0;
-                x1[cc] = v1;
+                xv0[cc] = v0;
+                xv1[cc] = v1;
             }
-            sX[kk0][g4] = float4(x0[0], x0[1], x0[2], x0[3]);
-            sX[kk0 + 1u][g4] = float4(x1[0], x1[1], x1[2], x1[3]);
+            sX[kk0][g4] = float4(xv0[0], xv0[1], xv0[2], xv0[3]);
+            sX[kk0 + 1u][g4] = float4(xv1[0], xv1[1], xv1[2], xv1[3]);
         }
 
         GroupMemoryBarrierWithGroupSync();
