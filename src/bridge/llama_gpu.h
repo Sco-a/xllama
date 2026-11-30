@@ -42,6 +42,8 @@ inline void llama_bridge_log(ggml_log_level level, const char* text, void*) noex
         std::strstr(text, "graph splits") || std::strstr(text, "splits =") ||
         std::strstr(text, "D3D12") || std::strstr(text, "Flash Attention") ||
         std::strstr(text, "slice encoded") || std::strstr(text, "decoded (batch") ||
+        std::strstr(text, "MTMD_DEBUG") || std::strstr(text, "Token 0 (") ||
+        std::strstr(text, "Stats: mean=") ||
         (sched_debug && (std::strstr(text, "## SPLIT") || std::strstr(text, "node #")));
     if (!keep)
         return;
@@ -125,7 +127,7 @@ inline int gguf_context_length(const std::string& path) {
 // offloaded: 0 when none were asked for or the device is unavailable, in
 // which case the model loads exactly as before (CPU, no GPU device listed).
 inline int apply_gguf_gpu_layers(int requested, llama_model_params& mparams,
-                                 const std::string& model_path) {
+                                 const std::string& model_path, bool allow_q8_tied_embd = false) {
     static ggml_backend_dev_t no_devices[] = {nullptr};
     mparams.n_gpu_layers = 0;
     mparams.devices = no_devices;
@@ -155,7 +157,7 @@ inline int apply_gguf_gpu_layers(int requested, llama_model_params& mparams,
     ggml_type embd_type = GGML_TYPE_COUNT;
     bool has_output = true;
     if (gguf_embedding_info(model_path, &embd_type, &has_output) &&
-        d3d12_place_tied_embedding(embd_type, has_output)) {
+        d3d12_place_tied_embedding(embd_type, has_output, allow_q8_tied_embd)) {
         static llama_model_tensor_buft_override embd_on_gpu[] = {{"^token_embd\\.weight$", nullptr},
                                                                  {nullptr, nullptr}};
         embd_on_gpu[0].buft = ggml_d3d12_weights_buft();

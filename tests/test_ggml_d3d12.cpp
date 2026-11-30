@@ -347,6 +347,34 @@ TEST_CASE("ggml_d3d12: GET_ROWS emulation equals ggml's Q6_K dequantizer bit for
     }
 }
 
+TEST_CASE("ggml_d3d12: GET_ROWS emulation equals ggml's Q8_0 dequantizer bit for bit") {
+    const int k = 576, rows = 4; // SmolVLM embedding width: 18 Q8_0 blocks
+    std::mt19937 rng(11u);
+    std::uniform_real_distribution<float> uni(-1.f, 1.f);
+    std::vector<float> wf(static_cast<std::size_t>(rows) * k);
+    for (float& v : wf)
+        v = uni(rng);
+    const std::size_t row_bytes = ggml_row_size(GGML_TYPE_Q8_0, k);
+    std::vector<std::uint8_t> q(row_bytes * rows + 8);
+    ggml_quantize_chunk(GGML_TYPE_Q8_0, wf.data(), q.data(), 0, rows, k, nullptr);
+    const std::int32_t ids[] = {2, 0, 3, 2, 1};
+    const std::size_t y_stride = static_cast<std::size_t>(k) + 5;
+    std::vector<float> y(y_stride * 5, -7.f);
+    d3d12_get_rows_emulate(GGML_TYPE_Q8_0, q.data(), row_bytes, ids, 5, k, y.data(), y_stride);
+    std::vector<float> ref(static_cast<std::size_t>(k));
+    for (int i = 0; i < 5; ++i) {
+        ggml_get_type_traits(GGML_TYPE_Q8_0)
+            ->to_float(q.data() + ids[i] * row_bytes, ref.data(), k);
+        int mismatches = 0;
+        for (int j = 0; j < k; ++j)
+            mismatches += y[i * y_stride + j] != ref[j] ? 1 : 0;
+        CAPTURE(i);
+        CHECK(mismatches == 0);
+        for (std::size_t p = k; p < y_stride; ++p)
+            CHECK(y[i * y_stride + p] == -7.f);
+    }
+}
+
 TEST_CASE("ggml_d3d12: GET_ROWS rules and tied-embedding placement") {
     D3d12GetRowsDesc d;
     d.src0_type = GGML_TYPE_Q6_K;
@@ -360,6 +388,12 @@ TEST_CASE("ggml_d3d12: GET_ROWS rules and tied-embedding placement") {
     CHECK_FALSE(d3d12_get_rows_supported(t));
     t = d;
     t.src0_type = GGML_TYPE_Q8_0;
+    CHECK(d3d12_get_rows_supported(t));
+    t = d;
+    t.src0_type = GGML_TYPE_Q8_0;
+    t.ne00 = 576; // SmolVLM tied token_embd: 18 Q8_0 blocks
+    CHECK(d3d12_get_rows_supported(t));
+    t.ne00 = 577;
     CHECK_FALSE(d3d12_get_rows_supported(t));
     t = d;
     t.src1_type = GGML_TYPE_I64;
@@ -380,6 +414,8 @@ TEST_CASE("ggml_d3d12: GET_ROWS rules and tied-embedding placement") {
     CHECK(d3d12_place_tied_embedding(GGML_TYPE_Q6_K, /*has_output_weight=*/false));
     CHECK_FALSE(d3d12_place_tied_embedding(GGML_TYPE_Q6_K, /*has_output_weight=*/true));
     CHECK_FALSE(d3d12_place_tied_embedding(GGML_TYPE_Q8_0, false));
+    CHECK(d3d12_place_tied_embedding(GGML_TYPE_Q8_0, false, /*allow_q8_0=*/true));
+    CHECK_FALSE(d3d12_place_tied_embedding(GGML_TYPE_Q8_0, true, /*allow_q8_0=*/true));
 #if !defined(_WIN32)
     CHECK(ggml_d3d12_weights_buft() == nullptr);
 #endif

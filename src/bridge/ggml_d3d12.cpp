@@ -66,15 +66,16 @@ bool d3d12_mm_supported(const D3d12MatmulDesc& d, unsigned optional_ready) {
 }
 
 bool d3d12_get_rows_type_supported(ggml_type t) {
-    return t == GGML_TYPE_Q6_K;
+    return t == GGML_TYPE_Q6_K || t == GGML_TYPE_Q8_0;
 }
 
 bool d3d12_get_rows_supported(const D3d12GetRowsDesc& d) {
+    const std::int64_t chunk = d.src0_type == GGML_TYPE_Q8_0 ? 32 : kD3d12Chunk;
     return d3d12_get_rows_type_supported(d.src0_type) && d.src0_in_weight_buffer &&
            d.src0_contiguous && d.src1_contiguous && d.src1_type == GGML_TYPE_I32 &&
-           d.dst_type == GGML_TYPE_F32 && d.ne00 > 0 && d.ne00 % kD3d12Chunk == 0 && d.ne02 == 1 &&
+           d.dst_type == GGML_TYPE_F32 && d.ne00 > 0 && d.ne00 % chunk == 0 && d.ne02 == 1 &&
            d.ne03 == 1 && d.ne10 >= 0 && d.ne10 <= kD3d12MaxGroups && d.ne11 == 1 && d.ne12 == 1 &&
-           d.ne00 / kD3d12Chunk <= kD3d12MaxGroups;
+           d.ne00 / chunk <= kD3d12MaxGroups;
 }
 
 bool d3d12_add_supported(const D3d12AddDesc& d) {
@@ -137,8 +138,9 @@ void d3d12_rope_emulate(const D3d12RopeParams& p, int mode, std::int64_t ne0, st
     }
 }
 
-bool d3d12_place_tied_embedding(ggml_type embd_type, bool has_output_weight) {
-    return !has_output_weight && d3d12_get_rows_type_supported(embd_type);
+bool d3d12_place_tied_embedding(ggml_type embd_type, bool has_output_weight, bool allow_q8_0) {
+    return !has_output_weight &&
+           (embd_type == GGML_TYPE_Q6_K || (allow_q8_0 && embd_type == GGML_TYPE_Q8_0));
 }
 
 // --- Host emulation of shaders/ggml_d3d12_mmv_*.hlsl ---
@@ -433,10 +435,25 @@ void d3d12_mmv_emulate(ggml_type t, const std::uint8_t* w, std::size_t w_row_byt
 void d3d12_get_rows_emulate(ggml_type t, const std::uint8_t* w, std::size_t w_row_bytes,
                             const std::int32_t* ids, int n_ids, int k, float* y,
                             std::size_t y_stride) {
-    if (!w || !ids || !y || n_ids <= 0 || k <= 0 || k % kD3d12Chunk != 0 ||
+    const int chunk = t == GGML_TYPE_Q8_0 ? 32 : kD3d12Chunk;
+    if (!w || !ids || !y || n_ids <= 0 || k <= 0 || k % chunk != 0 ||
         !d3d12_get_rows_type_supported(t))
         return;
     auto ld8 = [&](std::uint32_t a) { return (ld32(w, a & ~3u) >> ((a & 3u) * 8u)) & 0xffu; };
+    if (t == GGML_TYPE_Q8_0) {
+        // One group per 32-element block and id: y = d * int8(q).
+        for (int i = 0; i < n_ids; ++i) {
+            for (std::uint32_t blk = 0; blk < static_cast<std::uint32_t>(k / 32); ++blk) {
+                const std::uint32_t bb =
+                    static_cast<std::uint32_t>(ids[i] * w_row_bytes) + blk * 34u;
+                const float d = h2f(ld16(w, bb));
+                float* out = y + static_cast<std::size_t>(i) * y_stride + blk * 32u;
+                for (std::uint32_t j = 0; j < 32u; ++j)
+                    out[j] = d * static_cast<float>(static_cast<std::int8_t>(ld8(bb + 2u + j)));
+            }
+        }
+        return;
+    }
     // One thread group per (256-element chunk, id); thread tid = 32v + l writes
     // elements 128v + l + {0, 32, 64, 96}, as dequantize_row_q6_K's inner loop.
     for (int i = 0; i < n_ids; ++i) {
@@ -870,6 +887,7 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
         #include "ggml-backend.h"
         #include "ggml_d3d12_add_bias_f32_dxil.h"
         #include "ggml_d3d12_get_rows_q6_k_dxil.h"
+        #include "ggml_d3d12_get_rows_q8_0_dxil.h"
         #include "ggml_d3d12_mmv_iq3_xxs_t128_dxil.h"
         #include "ggml_d3d12_mmv_iq3_xxs_t64_dxil.h"
         #include "ggml_d3d12_mmv_iq4_xs_t128_dxil.h"
@@ -1075,6 +1093,8 @@ struct Gpu {
     // back to the CPU without moving the whole encoder.
     bool vision_norm_cpu = false;
     bool vision_attn_cpu = false;
+    bool vision_im2col_cpu = false;
+    bool vision_gelu_cpu = false;
     bool vision_oplog = false;
     bool vision_submit_each = false;
     int vision_max_ops = 6;
@@ -1088,6 +1108,7 @@ struct Gpu {
     bool f32x_mmv_q4k_ready[2] = {false, false};
     unsigned optional_mmv = 0;                // kD3d12OptionalMmv* bits that created
     ComPtr<ID3D12PipelineState> pso_get_rows; // Q6_K
+    ComPtr<ID3D12PipelineState> pso_get_rows_q8_0;
     ComPtr<ID3D12PipelineState> pso_add_bias; // F32 bias ADD
     ComPtr<ID3D12PipelineState> pso_rope;     // F32 ROPE
     // A2 elementwise kernels. `elementwise` also means the root signature has
@@ -1413,6 +1434,8 @@ bool init_gpu(Gpu& g) {
     g.vision = d3d12_flag_enabled(read_local_text("d3d12-vision.txt"));
     g.vision_norm_cpu = d3d12_flag_enabled(read_local_text("d3d12-vision-norm-cpu.txt"));
     g.vision_attn_cpu = d3d12_flag_enabled(read_local_text("d3d12-vision-attn-cpu.txt"));
+    g.vision_im2col_cpu = d3d12_flag_enabled(read_local_text("d3d12-vision-im2col-cpu.txt"));
+    g.vision_gelu_cpu = d3d12_flag_enabled(read_local_text("d3d12-vision-gelu-cpu.txt"));
     g.vision_oplog = !read_local_text("d3d12-vision-oplog.txt").empty();
     g.vision_submit_each = !read_local_text("d3d12-vision-submit-each.txt").empty();
     {
@@ -1829,6 +1852,17 @@ bool init_gpu(Gpu& g) {
         pd.CS.pShaderBytecode = kGgmlD3d12GetRowsQ6KDxil;
         pd.CS.BytecodeLength = kGgmlD3d12GetRowsQ6KDxilSize;
         hr = g.device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&g.pso_get_rows));
+        if (FAILED(hr)) {
+            err = d3d12c::hr_message("CreateComputePipelineState", hr);
+            return false;
+        }
+    }
+    {
+        D3D12_COMPUTE_PIPELINE_STATE_DESC pd = {};
+        pd.pRootSignature = g.root.Get();
+        pd.CS.pShaderBytecode = kGgmlD3d12GetRowsQ8_0Dxil;
+        pd.CS.BytecodeLength = kGgmlD3d12GetRowsQ8_0DxilSize;
+        hr = g.device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&g.pso_get_rows_q8_0));
         if (FAILED(hr)) {
             err = d3d12c::hr_message("CreateComputePipelineState", hr);
             return false;
@@ -2652,11 +2686,12 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         c[0] = op.sc_d; // nc
                         c[1] = op.sc_e; // rows
                         c[2] = op.sc_t; // swapped
+                        c[3] = op.sc_s; // has_src1
                     } else if (op.elem == 8) {
                         c[0] = op.sc_d;     // n_kv
                         c[1] = op.sc_e;     // N
-                        c[2] = 32;          // n_head
-                        c[3] = 8;           // n_head_kv
+                        c[2] = op.sc_t;     // n_head
+                        c[3] = op.sc_s;     // n_head_kv
                         c[4] = op.fa_dk;    // 64
                         c[5] = op.eps_bits; // scale bits
                         c[6] = op.fa_mask_stride;
@@ -2770,7 +2805,8 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                                    : (op.staged ? xq_va + op.xq_off : tensor_va(node->src[0])));
                     cl->SetComputeRootShaderResourceView(1, src0_va);
                     if (op.elem == 3 || op.elem == 4 || op.elem == 5 || op.elem == 6 ||
-                        op.elem == 14 || op.elem == 16 || (op.elem >= 9 && op.elem != 17)) {
+                        op.elem == 7 || op.elem == 14 || op.elem == 16 ||
+                        (op.elem >= 9 && op.elem != 17)) {
                         if (g.t1_param < 0) {
                             missing_pso = true;
                             return;
@@ -2854,7 +2890,7 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         cl->Dispatch(static_cast<UINT>((node->ne[0] + 127) / 128),
                                      static_cast<UINT>(node->ne[2] * node->ne[1]), 1);
                     else if (op.elem == 8)
-                        cl->Dispatch(32, static_cast<UINT>((op.sc_e + 15) / 16), 1);
+                        cl->Dispatch(op.sc_t, static_cast<UINT>((op.sc_e + 15) / 16), 1);
                     else if (op.elem == 12)
                         cl->Dispatch(static_cast<UINT>((op.sc_d + 255) / 256),
                                      static_cast<UINT>(op.sc_e), 1);
@@ -2924,21 +2960,23 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                     continue;
                 }
                 if (node->op == GGML_OP_GET_ROWS) {
+                    const bool q8 = w->type == GGML_TYPE_Q8_0;
+                    const std::int64_t chunk = q8 ? 32 : kD3d12Chunk;
                     const std::uint32_t c[8] = {
                         static_cast<std::uint32_t>(node->ne[1]),
                         static_cast<std::uint32_t>(w->ne[0]),
-                        static_cast<std::uint32_t>(w->ne[0] / kD3d12Chunk),
+                        static_cast<std::uint32_t>(w->ne[0] / chunk),
                         static_cast<std::uint32_t>(w->nb[1]),
                         0,
                         static_cast<std::uint32_t>(node->nb[1] / sizeof(float)),
                         0,
                         0};
-                    cl->SetPipelineState(g.pso_get_rows.Get());
+                    cl->SetPipelineState(q8 ? g.pso_get_rows_q8_0.Get() : g.pso_get_rows.Get());
                     cl->SetComputeRoot32BitConstants(0, 8, c, 0);
                     cl->SetComputeRootShaderResourceView(1, tensor_va(w));
                     cl->SetComputeRootUnorderedAccessView(2, tensor_va(node));
                     cl->SetComputeRootUnorderedAccessView(3, xq_va + op.xq_off);
-                    cl->Dispatch(static_cast<UINT>(w->ne[0] / kD3d12Chunk),
+                    cl->Dispatch(static_cast<UINT>(w->ne[0] / chunk),
                                  static_cast<UINT>(node->ne[1]), 1);
                     after_dispatch();
                     continue;
@@ -3444,25 +3482,30 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             o.sc_e = static_cast<std::uint32_t>(node->ne[2]); // N
             o.fa_dk = 64;
             o.fa_mask_stride = static_cast<std::uint32_t>(k->ne[1]); // packed row stride
-            o.total = static_cast<std::uint32_t>(32 * node->ne[2]);
+            o.sc_t = static_cast<std::uint32_t>(q->ne[2]);           // n_head
+            o.sc_s = static_cast<std::uint32_t>(k->ne[2]);           // n_head_kv
+            o.total = static_cast<std::uint32_t>(q->ne[2] * node->ne[2]);
             o.rows = static_cast<std::uint32_t>(node->ne[2]);
             float scale = 1.0f;
             std::memcpy(&scale, node->op_params, sizeof(scale));
             std::memcpy(&o.eps_bits, &scale, sizeof(scale));
             const auto aligned = [](std::size_t n) { return (n + 255) & ~std::size_t(255); };
+            const std::size_t n_tokens = static_cast<std::size_t>(node->ne[2]);
+            const std::size_t n_kv = static_cast<std::size_t>(k->ne[1]);
+            const std::size_t mb = n_kv * n_tokens * sizeof(std::uint16_t);
             const FaMaskTable* cached = nullptr;
             for (const FaMaskTable& m : fa_masks)
-                if (m.data == mask->data && m.stride == static_cast<std::size_t>(k->ne[1])) {
+                if (m.data == mask->data && m.stride == n_kv && m.bytes == mb) {
                     cached = &m;
                     break;
                 }
-            const std::size_t n_tokens = static_cast<std::size_t>(node->ne[2]);
-            const std::size_t n_kv = static_cast<std::size_t>(k->ne[1]);
-            const std::size_t qb = 64 * n_tokens * 32 * sizeof(float);
-            const std::size_t kb = 64 * n_kv * 8 * sizeof(std::uint16_t);
+            const std::size_t n_head = static_cast<std::size_t>(q->ne[2]);
+            const std::size_t n_head_kv = static_cast<std::size_t>(k->ne[2]);
+            const std::size_t qb = 64 * n_tokens * n_head * sizeof(float);
+            const std::size_t kb = 64 * n_kv * n_head_kv * sizeof(std::uint16_t);
             const std::size_t vb = kb;
-            const std::size_t mb = cached ? 0 : n_kv * n_tokens * sizeof(std::uint16_t);
-            const std::size_t need = aligned(qb) + aligned(kb) + aligned(vb) + aligned(mb);
+            const std::size_t need =
+                aligned(qb) + aligned(kb) + aligned(vb) + aligned(cached ? 0 : mb);
             if (need && used + need > g.xq_bytes && !flush())
                 return GGML_STATUS_FAILED;
             if (need && !ensure_xq(g, used + need))
@@ -3471,7 +3514,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             o.xq_off = used;
             auto* qd = reinterpret_cast<float*>(g.xq_ptr + used);
             const auto* qb0 = static_cast<const std::uint8_t*>(q->data);
-            for (std::size_t h = 0; h < 32; ++h)
+            for (std::size_t h = 0; h < n_head; ++h)
                 for (std::size_t t = 0; t < n_tokens; ++t)
                     for (std::size_t d = 0; d < 64; ++d)
                         qd[(h * n_tokens + t) * 64 + d] = *reinterpret_cast<const float*>(
@@ -3481,7 +3524,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 *off = used;
                 auto* dst = reinterpret_cast<std::uint16_t*>(g.xq_ptr + used);
                 const auto* sb = static_cast<const std::uint8_t*>(src->data);
-                for (std::size_t h = 0; h < 8; ++h)
+                for (std::size_t h = 0; h < n_head_kv; ++h)
                     for (std::size_t kv = 0; kv < n_kv; ++kv)
                         for (std::size_t d = 0; d < 64; ++d)
                             dst[(h * n_kv + kv) * 64 + d] = *reinterpret_cast<const std::uint16_t*>(
@@ -3524,6 +3567,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             o.sc_d = static_cast<std::uint32_t>(node->ne[0]); // nc
             o.sc_e = static_cast<std::uint32_t>(node->ne[1]); // rows
             o.sc_t = node->op_params[1] != 0 ? 1u : 0u;       // swapped
+            o.sc_s = node->src[1] != nullptr ? 1u : 0u;       // has_src1
             o.total = static_cast<std::uint32_t>(ggml_nelements(node));
             o.rows = static_cast<std::uint32_t>(node->ne[1]);
             if (a->buffer->buft == &kHostBuft) {
@@ -4157,8 +4201,8 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
     case GGML_OP_UNARY: {
         const bool silu = ggml_get_unary_op(op) == GGML_UNARY_OP_SILU && gpu().silu_ready &&
                           (gpu().elem_mask & 2u) != 0;
-        const bool gelu =
-            ggml_get_unary_op(op) == GGML_UNARY_OP_GELU && gpu().vision && gpu().gelu_ready;
+        const bool gelu = ggml_get_unary_op(op) == GGML_UNARY_OP_GELU && gpu().vision &&
+                          !gpu().vision_gelu_cpu && gpu().gelu_ready;
         if ((!silu && !gelu) || !f32_host(op->src[0]))
             return false;
         // The GELU shader is 128-threaded; Dispatch() is limited to 65535
@@ -4253,17 +4297,19 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
                     ggml_backend_buffer_is_host(t->buffer));
         };
         const std::int64_t n_tokens = q->ne[1], n_kv = k->ne[1];
-        const bool ok =
-            op->type == GGML_TYPE_F32 && ggml_is_contiguous(op) &&
-            view_host(q, GGML_TYPE_F32, sizeof(float)) && q->ne[0] == 64 && q->ne[2] == 32 &&
-            q->ne[3] == 1 && n_tokens >= 32 && n_kv > 0 && n_kv <= 2048 && k->ne[1] == n_kv &&
-            view_host(k, GGML_TYPE_F16, sizeof(std::uint16_t)) && k->ne[0] == 64 && k->ne[2] == 8 &&
-            k->ne[3] == 1 && view_host(v, GGML_TYPE_F16, 0) && v->ne[0] == 64 && v->ne[2] == 8 &&
-            v->ne[3] == 1 && v->ne[1] == n_kv &&
-            view_host(mask, GGML_TYPE_F16, sizeof(std::uint16_t)) && mask->ne[0] == n_kv &&
-            mask->nb[1] == n_kv * sizeof(std::uint16_t) && mask->ne[1] == n_tokens &&
-            mask->ne[2] == 1 && mask->ne[3] <= 1 && op->ne[0] == 64 && op->ne[1] == 32 &&
-            op->ne[2] == n_tokens && op->ne[3] == 1;
+        const std::int64_t n_head = q->ne[2], n_head_kv = k->ne[2];
+        const bool ok = op->type == GGML_TYPE_F32 && ggml_is_contiguous(op) &&
+                        view_host(q, GGML_TYPE_F32, sizeof(float)) && q->ne[0] == 64 &&
+                        n_head > 0 && q->ne[3] == 1 && n_tokens >= 1 && n_kv > 0 && n_kv <= 2048 &&
+                        k->ne[1] == n_kv && n_head_kv > 0 && n_head % n_head_kv == 0 &&
+                        view_host(k, GGML_TYPE_F16, sizeof(std::uint16_t)) && k->ne[0] == 64 &&
+                        k->ne[2] == n_head_kv && k->ne[3] == 1 && view_host(v, GGML_TYPE_F16, 0) &&
+                        v->ne[0] == 64 && v->ne[2] == n_head_kv && v->ne[3] == 1 &&
+                        v->ne[1] == n_kv && view_host(mask, GGML_TYPE_F16, sizeof(std::uint16_t)) &&
+                        mask->ne[0] == n_kv && mask->nb[1] == n_kv * sizeof(std::uint16_t) &&
+                        mask->ne[1] == n_tokens && mask->ne[2] == 1 && mask->ne[3] <= 1 &&
+                        op->ne[0] == 64 && op->ne[1] == n_head && op->ne[2] == n_tokens &&
+                        op->ne[3] == 1;
         if (ok) {
             // Gate 0 (r47): prove the production strides reached the GPU path,
             // not a contiguous fallback. One line per process, under the knob.
@@ -4285,15 +4331,19 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
         return ok;
     }
     case GGML_OP_GLU: {
-        if (!gpu().swiglu_ready || ggml_get_glu_op(op) != GGML_GLU_OP_SWIGLU ||
-            op->src[1] != nullptr)
+        if (!gpu().swiglu_ready || ggml_get_glu_op(op) != GGML_GLU_OP_SWIGLU)
             return false;
         const ggml_tensor* a = op->src[0];
-        if (!f32_host(a))
+        const ggml_tensor* b = op->src[1];
+        if (!f32_host(a) || (b && !f32_host(b)))
             return false;
-        const std::int64_t nc = a->ne[0] / 2;
-        return op->type == GGML_TYPE_F32 && ggml_is_contiguous(op) && a->ne[0] > 0 &&
-               a->ne[0] % 2 == 0 && a->ne[1] > 0 && a->ne[2] == 1 && a->ne[3] == 1 &&
+        const bool split = b == nullptr;
+        if (!split && op->op_params[1] != 0)
+            return false; // swapped only exists in split mode
+        const std::int64_t nc = split ? a->ne[0] / 2 : a->ne[0];
+        return op->type == GGML_TYPE_F32 && ggml_is_contiguous(op) && nc > 0 &&
+               (!split || a->ne[0] % 2 == 0) && a->ne[1] > 0 && a->ne[2] == 1 && a->ne[3] == 1 &&
+               (!b || (b->ne[0] == nc && b->ne[1] == a->ne[1] && b->ne[2] == 1 && b->ne[3] == 1)) &&
                op->ne[0] == nc && op->ne[1] == a->ne[1] && op->ne[2] == 1 && op->ne[3] == 1 &&
                nc * a->ne[1] > 0 &&
                nc * a->ne[1] <= static_cast<std::int64_t>(kD3d12MaxGroups) * 64;
@@ -4411,7 +4461,7 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
         return d3d12_add_supported(d);
     }
     case GGML_OP_IM2COL: {
-        if (!gpu().vision || !gpu().im2col_ready)
+        if (!gpu().vision || gpu().vision_im2col_cpu || !gpu().im2col_ready)
             return false;
         const ggml_tensor* w = op->src[0];
         const ggml_tensor* img = op->src[1];

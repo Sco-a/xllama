@@ -27,6 +27,7 @@
     #include <climits>
     #include <cstddef>
     #include <cstdio>
+    #include <cstdlib>
     #include <cstring>
     #include <mutex>
     #include <optional>
@@ -161,6 +162,7 @@ void init_backend_once() {
     std::call_once(once, [] {
         install_llama_log();
         mtmd_helper_log_set(llama_bridge_log, nullptr);
+        mtmd_log_set(llama_bridge_log, nullptr);
         llama_backend_init();
     });
 }
@@ -199,7 +201,9 @@ bool vision_load(const std::string& gguf_path, const std::string& mmproj_path, s
         // d3d12-vision-cpu.txt forces the vision LLM onto the CPU while the
         // mtmd encoder is CPU anyway; used to isolate backend failures.
         const bool vision_cpu = d3d12_flag_enabled(read_local_text("d3d12-vision-cpu.txt"));
-        const int applied = vision_cpu ? 0 : apply_gguf_gpu_layers(kVisionAllLayers, mp, gguf_path);
+        const int applied = vision_cpu ? 0
+                                       : apply_gguf_gpu_layers(kVisionAllLayers, mp, gguf_path,
+                                                               /*allow_q8_tied_embd=*/true);
         log_output(std::string("[xllama] vision: llm_gpu=") + (applied > 0 ? "1" : "0") + "\n");
         int n_ctx = gguf_context_length(gguf_path);
         const int model_ctx = n_ctx;
@@ -269,6 +273,14 @@ bool vision_load(const std::string& gguf_path, const std::string& mmproj_path, s
         vp.warmup = false;
         vp.n_threads = kVisionCpuThreads;
         vp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_DISABLED;
+    #ifdef _WIN32
+        // Parity debugging: clip.cpp dumps the final image embeddings
+        // (shape/stats/first 16 values) when this env var is set. The knob
+        // keeps it off in production; mtmd_log_set routes the lines to the
+        // app log.
+        if (d3d12_flag_enabled(read_local_text("d3d12-vision-embd-dump.txt")))
+            _putenv_s("MTMD_DEBUG_EMBEDDINGS", "1");
+    #endif
         mtmd_context* raw_mctx = mtmd_init_from_file(mmproj_path.c_str(), r.state.model.get(), vp);
         if (!raw_mctx)
             return fail("failed to load mmproj");

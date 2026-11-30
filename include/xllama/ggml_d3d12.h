@@ -181,8 +181,11 @@ void d3d12_get_rows_emulate(ggml_type t, const std::uint8_t* w, std::size_t w_ro
 
 // Whether llama_gpu.h places a model's token_embd in D3D12_Weights: only a
 // tied embedding (no output.weight) of a type GET_ROWS supports, so the one
-// copy serves both the input lookup and the lm_head.
-bool d3d12_place_tied_embedding(ggml_type embd_type, bool has_output_weight);
+// copy serves both the input lookup and the lm_head. Q8_0 GET_ROWS is a vision
+// path (the Q8_0 matmul PSOs exist only with the vision backend), so the
+// caller opts in with allow_q8_0.
+bool d3d12_place_tied_embedding(ggml_type embd_type, bool has_output_weight,
+                                bool allow_q8_0 = false);
 
 // --- Bias ADD on a weight in D3D12_Weights ---
 // build_qkv and build_ffn add an F32 bias right after a projection. On the CPU

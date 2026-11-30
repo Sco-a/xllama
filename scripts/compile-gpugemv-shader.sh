@@ -106,6 +106,9 @@ compile_target() {
 	get_rows_q6_k) compile_one "$ROOT/shaders/ggml_d3d12_get_rows_q6_k.hlsl" \
 		"$ROOT/shaders/generated/ggml_d3d12_get_rows_q6_k_dxil.h" \
 		"shaders/ggml_d3d12_get_rows_q6_k.hlsl" "kGgmlD3d12GetRowsQ6KDxil" cs_6_0 ;;
+	get_rows_q8_0) compile_one "$ROOT/shaders/ggml_d3d12_get_rows_q8_0.hlsl" \
+		"$ROOT/shaders/generated/ggml_d3d12_get_rows_q8_0_dxil.h" \
+		"shaders/ggml_d3d12_get_rows_q8_0.hlsl" "kGgmlD3d12GetRowsQ8_0Dxil" cs_6_0 ;;
 	add_bias_f32) compile_one "$ROOT/shaders/ggml_d3d12_add_bias_f32.hlsl" \
 		"$ROOT/shaders/generated/ggml_d3d12_add_bias_f32_dxil.h" \
 		"shaders/ggml_d3d12_add_bias_f32.hlsl" "kGgmlD3d12AddBiasF32Dxil" \
@@ -115,7 +118,7 @@ compile_target() {
 		"shaders/ggml_d3d12_rope_f32.hlsl" "kGgmlD3d12RopeF32Dxil" \
 		cs_6_0 ;;
 	*)
-		echo "unknown target: $1 (naive|wave32|rows|dot4|mmv_q4_0|mmv_q4_k|mmv_q6_k|mmv_q5_k|mmv_iq4_xs|mmv_iq3_xxs|get_rows_q6_k|add_bias_f32|rope_f32)" >&2
+		echo "unknown target: $1 (naive|wave32|rows|dot4|mmv_q4_0|mmv_q4_k|mmv_q6_k|mmv_q5_k|mmv_iq4_xs|mmv_iq3_xxs|get_rows_q6_k|get_rows_q8_0|add_bias_f32|rope_f32)" >&2
 		exit 2
 		;;
 	esac
@@ -123,7 +126,7 @@ compile_target() {
 
 if [[ $# -eq 0 ]]; then
 	set -- naive wave32 rows dot4 mmv_q4_0 mmv_q4_k mmv_q6_k mmv_q5_k mmv_iq4_xs \
-		mmv_iq3_xxs get_rows_q6_k add_bias_f32 rope_f32
+		mmv_iq3_xxs get_rows_q6_k get_rows_q8_0 add_bias_f32 rope_f32
 fi
 for target in "$@"; do
 	compile_target "$target"

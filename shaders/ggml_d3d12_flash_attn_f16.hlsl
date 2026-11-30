@@ -1,11 +1,13 @@
-// Prefill FLASH_ATTN for LFM2.5 (r33). One group per (head, 16-query tile).
-// Q F32 [64,N,32] (t1), K/V F16 [64,n_kv,8] (t2/t3), mask F16 [n_kv,N] (t4),
-// out F32 [64,32,N] (u0). GQA kv_head = head >> 2. max_bias=0, softcap=0,
-// no sinks; the host rejects N<32 (decode stays on CPU).
+// Prefill/decode FLASH_ATTN (r33, generalized for GQA). One group per
+// (head, 16-query tile). Q F32 [64,N,n_head] (t1), K/V F16
+// [64,n_kv,n_head_kv] (t2/t3), mask F16 [n_kv,N] (t4), out F32
+// [64,n_head,N] (u0). kv_head = head / (n_head / n_head_kv) = head*n_head_kv/n_head.
+// max_bias=0, softcap=0, no sinks. N=1 decode is allowed (15 of the 16 query
+// rows are padded and masked out); n_kv <= 2048.
 //
 // b0: c[0]=n_kv, c[1]=N, c[2]=n_head, c[3]=n_head_kv, c[4]=dk=64,
 //     c[5]=asuint(scale), c[6]=mask_stride, c[7]=0.
-// Dispatch(32, ceil(N/16), 1). 256 threads: qrow=tid>>4, slot=tid&15.
+// Dispatch(n_head, ceil(N/16), 1). 256 threads: qrow=tid>>4, slot=tid&15.
 // F16 is a load format only; QK/softmax/AV stay in F32.
 
 #ifndef NUM_THREADS
@@ -52,7 +54,7 @@ float ldf16(ByteAddressBuffer B, uint elem) {
 void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
     const uint head = gid.x;
     const uint tile = gid.y;
-    const uint kv_head = head >> 2;
+    const uint kv_head = n_head_kv > 0u ? (head * n_head_kv) / n_head : 0u;
     const float scale = asfloat(scale_bits);
     const uint qrow = tid >> 4;
     const uint slot = tid & 15u;

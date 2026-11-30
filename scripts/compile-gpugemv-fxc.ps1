@@ -110,6 +110,9 @@ foreach ($type in @("q4_0", "q4_k", "q6_k", "q5_k", "iq4_xs", "iq3_xxs", "q8_0",
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_get_rows_q6_k.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_get_rows_q6_k_dxil.h") `
     -Source "shaders/ggml_d3d12_get_rows_q6_k.hlsl" -Symbol "kGgmlD3d12GetRowsQ6KDxil"
+Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_get_rows_q8_0.hlsl") `
+    -Out (Join-Path $Generated "ggml_d3d12_get_rows_q8_0_dxil.h") `
+    -Source "shaders/ggml_d3d12_get_rows_q8_0.hlsl" -Symbol "kGgmlD3d12GetRowsQ8_0Dxil"
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_add_bias_f32.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_add_bias_f32_dxil.h") `
     -Source "shaders/ggml_d3d12_add_bias_f32.hlsl" -Symbol "kGgmlD3d12AddBiasF32Dxil"
