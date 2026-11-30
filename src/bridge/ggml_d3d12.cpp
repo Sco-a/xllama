@@ -3416,6 +3416,14 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 o.sc_e = static_cast<std::uint32_t>(ggml_nrows(node));        // rows
                 o.sc_t = static_cast<std::uint32_t>(node->op_params[1]);      // swapped
             }
+            if (std::strcmp(node->name, "bcast_test") == 0) {
+                char msg[192];
+                std::snprintf(msg, sizeof(msg),
+                              "[xllama] d3d12be: bcast op=%s elem=%d eps=%u sc_d=%u sc_e=%u "
+                              "total=%u\n",
+                              ggml_op_name(node->op), o.elem, o.eps_bits, o.sc_d, o.sc_e, o.total);
+                log_output(msg);
+            }
             ops.push_back(o);
             produced.push_back(base_of(node));
             continue;
@@ -4510,6 +4518,7 @@ D3d12SelftestRow run_mul_bcast_case(ggml_backend_t backend, int width, int colum
     ggml_tensor* w = ggml_new_tensor_1d(weights.get(), GGML_TYPE_F32, width);
     ggml_tensor* x = ggml_new_tensor_2d(activations.get(), GGML_TYPE_F32, width, columns);
     ggml_tensor* y = ggml_mul(activations.get(), x, w);
+    ggml_set_name(y, "bcast_test");
     const std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> wbuf(
         ggml_backend_alloc_ctx_tensors_from_buft(weights.get(), &kHostBuft),
         ggml_backend_buffer_free);
