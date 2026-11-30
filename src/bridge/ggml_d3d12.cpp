@@ -1079,10 +1079,14 @@ struct Gpu {
     bool flash_attn = false, fa_ready = false;
     int fa_k_param = -1, fa_v_param = -1, fa_mask_param = -1; // t2/t3/t4 root indices
     bool elementwise = false; // elementwise knob, plus t1 when ssmconv/softmax is on
-    bool ssmconv = false;     // d3d12-ssmconv.txt, independent opt-in
-    bool softmax = false;     // d3d12-softmax.txt, independent opt-in
-    bool swiglu = false;      // d3d12-swiglu.txt, independent opt-in
-    int t1_param = -1;        // root parameter index of the optional t1 SRV
+    // Debug mask for the elementwise kernels, from d3d12-elementwise-mask.txt:
+    // bit0 RMS_NORM, bit1 SILU, bit2 same-shape ADD, bit3 same-shape MUL,
+    // bit4 broadcast MUL/ADD. Default all; a cleared bit keeps that op on CPU.
+    unsigned elem_mask = 0x1Fu;
+    bool ssmconv = false; // d3d12-ssmconv.txt, independent opt-in
+    bool softmax = false; // d3d12-softmax.txt, independent opt-in
+    bool swiglu = false;  // d3d12-swiglu.txt, independent opt-in
+    int t1_param = -1;    // root parameter index of the optional t1 SRV
     bool rmsnorm_ready = false, silu_ready = false, elem_add_ready = false;
     bool mul_ready = false, ssmconv_ready = false, softmax_ready = false;
     bool swiglu_ready = false;
@@ -1314,6 +1318,15 @@ bool init_gpu(Gpu& g) {
         #endif
         #ifdef XLLAMA_D3D12_HAS_ELEM
     g.elementwise = d3d12_flag_enabled(read_local_text("d3d12-elementwise.txt"));
+    {
+        const std::string raw = read_local_text("d3d12-elementwise-mask.txt");
+        if (!raw.empty()) {
+            char* end = nullptr;
+            const long v = std::strtol(raw.c_str(), &end, 0);
+            if (end && end != raw.c_str() && v >= 0)
+                g.elem_mask = static_cast<unsigned>(v) & 0x1Fu;
+        }
+    }
     g.ssmconv = d3d12_flag_enabled(read_local_text("d3d12-ssmconv.txt"));
     g.softmax = d3d12_flag_enabled(read_local_text("d3d12-softmax.txt"));
     g.swiglu = d3d12_flag_enabled(read_local_text("d3d12-swiglu.txt"));
@@ -1592,7 +1605,8 @@ bool init_gpu(Gpu& g) {
                " q80_mmv128=" + (g.f32x_mmv_q80_ready[1] ? "1" : "0") +
                " f16_gemm=" + (g.f32x_gemm_f16_ready ? "1" : "0") +
                " f16_mmv64=" + (g.f32x_mmv_f16_ready[0] ? "1" : "0") +
-               " f16_mmv128=" + (g.f32x_mmv_f16_ready[1] ? "1" : "0") + "\n");
+               " f16_mmv128=" + (g.f32x_mmv_f16_ready[1] ? "1" : "0") +
+               " elem_mask=" + std::to_string(g.elem_mask) + "\n");
         #ifdef XLLAMA_D3D12_HAS_VISION_OPS
     if (g.vision) {
         const auto make_v = [&](const void* code, std::size_t size, const char* name,
@@ -3850,7 +3864,7 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
     case GGML_OP_RMS_NORM: {
         // One group per row (ne[1..3] are all rows); each thread strides over
         // the whole row, so n is not limited by the group width.
-        if (!gpu().rmsnorm_ready || !f32_host(op->src[0]))
+        if (!gpu().rmsnorm_ready || (gpu().elem_mask & 1u) == 0 || !f32_host(op->src[0]))
             return false;
         const ggml_tensor* a = op->src[0];
         float eps = 0.0f;
@@ -3872,7 +3886,8 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
                eps >= 0.0f;
     }
     case GGML_OP_UNARY: {
-        const bool silu = ggml_get_unary_op(op) == GGML_UNARY_OP_SILU && gpu().silu_ready;
+        const bool silu = ggml_get_unary_op(op) == GGML_UNARY_OP_SILU && gpu().silu_ready &&
+                          (gpu().elem_mask & 2u) != 0;
         const bool gelu =
             ggml_get_unary_op(op) == GGML_UNARY_OP_GELU && gpu().vision && gpu().gelu_ready;
         if ((!silu && !gelu) || !f32_host(op->src[0]))
@@ -3888,10 +3903,10 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
     }
     case GGML_OP_MUL: {
         if (is_bcast_bin(op)) {
-            return gpu().vision && gpu().mulbcast_ready && f32_host(op->src[0]) &&
-                   f32_host(op->src[1]);
+            return gpu().vision && (gpu().elem_mask & 16u) != 0 && gpu().mulbcast_ready &&
+                   f32_host(op->src[0]) && f32_host(op->src[1]);
         }
-        if (!gpu().mul_ready)
+        if (!gpu().mul_ready || (gpu().elem_mask & 8u) == 0)
             return false;
         const ggml_tensor* a = op->src[0];
         const ggml_tensor* b = op->src[1];
@@ -4075,11 +4090,12 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
         const ggml_tensor* a = op->src[0];
         const ggml_tensor* b = op->src[1];
         if (is_bcast_bin(op)) {
-            return gpu().vision && gpu().mulbcast_ready && f32_host(a) && f32_host(b);
+            return gpu().vision && (gpu().elem_mask & 16u) != 0 && gpu().mulbcast_ready &&
+                   f32_host(a) && f32_host(b);
         }
         if (is_elem_add(op)) {
-            if (!gpu().elem_add_ready || !f32_host(a) || !f32_host(b) ||
-                op->type != GGML_TYPE_F32 || !ggml_is_contiguous(op) ||
+            if ((gpu().elem_mask & 4u) == 0 || !gpu().elem_add_ready || !f32_host(a) ||
+                !f32_host(b) || op->type != GGML_TYPE_F32 || !ggml_is_contiguous(op) ||
                 op->nb[0] != sizeof(float) || !elem_total_ok(op))
                 return false;
             return true;
@@ -4362,9 +4378,15 @@ D3d12SelftestRow run_case(ggml_backend_t backend, const SelftestCase& sc) {
                       sc.name, sc.n, sc.k, sc.ncols, q8_ref_err, row.rel_err);
         log_output(msg);
     }
-    row.ok = row.rel_err <= kD3d12SelftestRelTol;
+    // The Q8_0/F16 f32x reference is a sequential F32 dot over the whole row;
+    // the 49280-row output picks the worst accumulation order of the batch
+    // (1.1e-5 on the console). The vision plan's gate is 1e-4.
+    constexpr double kSelftestVisionRelTol = 1e-4;
+    const bool vision_case = sc.type == GGML_TYPE_Q8_0 || sc.type == GGML_TYPE_F16;
+    row.ok = row.rel_err <= (vision_case ? kSelftestVisionRelTol : kD3d12SelftestRelTol);
     if (!row.ok)
-        row.error = "mismatch vs the CPU backend (q8 vec_dot)";
+        row.error = vision_case ? "mismatch vs the dequantized-F32 reference"
+                                : "mismatch vs the CPU backend (q8 vec_dot)";
     cleanup();
     return row;
 }
