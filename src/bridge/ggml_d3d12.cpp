@@ -1283,7 +1283,7 @@ ComPtr<ID3D12RootSignature> make_root_sig(ID3D12Device* device, bool with_rope, 
     D3D12_ROOT_PARAMETER p[9] = {};
     p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     p[0].Constants.ShaderRegister = 0;
-    p[0].Constants.Num32BitValues = 8;
+    p[0].Constants.Num32BitValues = 16;
     p[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV; // t0 weights
     p[1].Descriptor.ShaderRegister = 0;
     p[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV; // u0 output
@@ -2382,6 +2382,8 @@ struct Op {
     // FLASH_ATTN: Q=xq_off, K/V/mask=fa_k_off/fa_v_off/b_off; mask F16 staged.
     std::size_t fa_k_off = 0, fa_v_off = 0;
     std::uint32_t fa_dk = 64, fa_mask_stride = 0;
+    // Strided zero-copy FA: the 16 root constants (strides in bytes).
+    std::uint32_t fa_c[16] = {};
 };
 
 // Room for `count` per-dispatch timestamps. Caller holds g.mu, nothing in flight.
@@ -2704,18 +2706,8 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         c[2] = op.sc_t; // swapped
                         c[3] = op.sc_s; // has_src1
                     } else if (op.elem == 8) {
-                        c[0] = op.sc_d;     // n_kv
-                        c[1] = op.sc_e;     // N
-                        c[2] = op.sc_t;     // n_head
-                        c[3] = op.sc_s;     // n_head_kv
-                        c[4] = op.fa_dk;    // 64
-                        c[5] = op.eps_bits; // scale bits
-                        c[6] = op.fa_mask_stride;
-                        // Forward-compatible past = n_kv - N, clamped: the v1
-                        // shader ignores c[7] and the mask is authoritative.
-                        c[7] = node->src[1]->ne[1] > node->ne[2]
-                                   ? static_cast<std::uint32_t>(node->src[1]->ne[1] - node->ne[2])
-                                   : 0u;
+                        // Strided zero-copy FA: the 16 dwords come from
+                        // op.fa_c at the root-constant write below.
                     } else if (op.elem == 12 || op.elem == 13) {
                         // C8 fused shortconv: shape, bx/weight/state strides.
                         c[0] = op.sc_d;           // n_embd
@@ -2812,7 +2804,10 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         cl->SetComputeRootUnorderedAccessView(3, xq_va + op.params_off);
                     } else
                         cl->SetPipelineState(g.pso_elem_add.Get());
-                    cl->SetComputeRoot32BitConstants(0, 8, c, 0);
+                    if (op.elem == 8)
+                        cl->SetComputeRoot32BitConstants(0, 16, op.fa_c, 0);
+                    else
+                        cl->SetComputeRoot32BitConstants(0, 8, c, 0);
                     const D3D12_GPU_VIRTUAL_ADDRESS src0_va =
                         op.elem == 18
                             ? tensor_va(node->src[1])
@@ -3496,87 +3491,39 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             const ggml_tensor* mask = node->src[3];
             if (ggml_nelements(node) == 0)
                 continue;
-            // ROPE and SET_ROWS for this layer are still queued in `ops`; the
-            // FA host packing below reads q/k/v through the host pointers, so
-            // submit and wait before touching them. (The zero-copy strided FA
-            // removes this flush; see the Agy P0.1.)
-            if (!flush())
-                return GGML_STATUS_FAILED;
-            Op o{node, 0, 0, true};
+            Op o{node, 0, 0, false};
             o.elem = 8;
             o.sc_d = static_cast<std::uint32_t>(k->ne[1]);    // n_kv
             o.sc_e = static_cast<std::uint32_t>(node->ne[2]); // N
             o.fa_dk = 64;
-            o.fa_mask_stride = static_cast<std::uint32_t>(k->ne[1]); // packed row stride
-            o.sc_t = static_cast<std::uint32_t>(q->ne[2]);           // n_head
-            o.sc_s = static_cast<std::uint32_t>(k->ne[2]);           // n_head_kv
+            o.fa_mask_stride = static_cast<std::uint32_t>(mask->nb[1]);
+            o.sc_t = static_cast<std::uint32_t>(q->ne[2]); // n_head
+            o.sc_s = static_cast<std::uint32_t>(k->ne[2]); // n_head_kv
             o.total = static_cast<std::uint32_t>(q->ne[2] * node->ne[2]);
             o.rows = static_cast<std::uint32_t>(node->ne[2]);
             float scale = 1.0f;
             std::memcpy(&scale, node->op_params, sizeof(scale));
-            std::memcpy(&o.eps_bits, &scale, sizeof(scale));
-            const auto aligned = [](std::size_t n) { return (n + 255) & ~std::size_t(255); };
-            const std::size_t n_tokens = static_cast<std::size_t>(node->ne[2]);
-            const std::size_t n_kv = static_cast<std::size_t>(k->ne[1]);
-            const std::size_t mb = n_kv * n_tokens * sizeof(std::uint16_t);
-            const FaMaskTable* cached = nullptr;
-            for (const FaMaskTable& m : fa_masks)
-                if (m.data == mask->data && m.stride == n_kv && m.bytes == mb) {
-                    cached = &m;
-                    break;
-                }
-            const std::size_t n_head = static_cast<std::size_t>(q->ne[2]);
-            const std::size_t n_head_kv = static_cast<std::size_t>(k->ne[2]);
-            const std::size_t qb = 64 * n_tokens * n_head * sizeof(float);
-            const std::size_t kb = 64 * n_kv * n_head_kv * sizeof(std::uint16_t);
-            const std::size_t vb = kb;
-            const std::size_t need =
-                aligned(qb) + aligned(kb) + aligned(vb) + aligned(cached ? 0 : mb);
-            if (need && used + need > g.xq_bytes && !flush())
-                return GGML_STATUS_FAILED;
-            if (need && !ensure_xq(g, used + need))
-                return GGML_STATUS_FAILED;
-            // Pack strided views into the shader's head-major compact layout.
-            o.xq_off = used;
-            auto* qd = reinterpret_cast<float*>(g.xq_ptr + used);
-            const auto* qb0 = static_cast<const std::uint8_t*>(q->data);
-            for (std::size_t h = 0; h < n_head; ++h)
-                for (std::size_t t = 0; t < n_tokens; ++t)
-                    for (std::size_t d = 0; d < 64; ++d)
-                        qd[(h * n_tokens + t) * 64 + d] = *reinterpret_cast<const float*>(
-                            qb0 + t * q->nb[1] + h * q->nb[2] + d * q->nb[0]);
-            used += aligned(qb);
-            const auto pack_kv = [&](const ggml_tensor* src, std::size_t* off) {
-                *off = used;
-                auto* dst = reinterpret_cast<std::uint16_t*>(g.xq_ptr + used);
-                const auto* sb = static_cast<const std::uint8_t*>(src->data);
-                for (std::size_t h = 0; h < n_head_kv; ++h)
-                    for (std::size_t kv = 0; kv < n_kv; ++kv)
-                        for (std::size_t d = 0; d < 64; ++d)
-                            dst[(h * n_kv + kv) * 64 + d] = *reinterpret_cast<const std::uint16_t*>(
-                                sb + kv * src->nb[1] + h * src->nb[2] + d * src->nb[0]);
-                used += aligned(kb);
-            };
-            pack_kv(k, &o.fa_k_off);
-            pack_kv(v, &o.fa_v_off);
-            if (cached) {
-                o.b_off = cached->off;
-            } else {
-                o.b_off = used;
-                auto* md = reinterpret_cast<std::uint16_t*>(g.xq_ptr + used);
-                const auto* mb0 = static_cast<const std::uint8_t*>(mask->data);
-                for (std::size_t t = 0; t < n_tokens; ++t)
-                    for (std::size_t kv = 0; kv < n_kv; ++kv) {
-                        const std::uint16_t v16 = *reinterpret_cast<const std::uint16_t*>(
-                            mb0 + t * mask->nb[1] + kv * mask->nb[0]);
-                        md[t * n_kv + kv] = v16 == 0xFC00u ? 0xFBFFu : v16;
-                    }
-                fa_masks.push_back({mask->data, mb, n_kv, o.b_off});
-                used += aligned(mb);
-            }
-            // #753: this op writes a tensor; any q8 copy made earlier in the
-            // same submission may alias it and must not be reused afterwards.
-            done.clear();
+            std::uint32_t scale_bits = 0;
+            std::memcpy(&scale_bits, &scale, sizeof(scale_bits));
+            o.eps_bits = scale_bits;
+            o.fa_c[0] = static_cast<std::uint32_t>(k->ne[1]);
+            o.fa_c[1] = static_cast<std::uint32_t>(node->ne[2]);
+            o.fa_c[2] = static_cast<std::uint32_t>(q->ne[2]);
+            o.fa_c[3] = static_cast<std::uint32_t>(k->ne[2]);
+            o.fa_c[4] = 64;
+            o.fa_c[5] = scale_bits;
+            o.fa_c[6] = static_cast<std::uint32_t>(q->nb[1]);
+            o.fa_c[7] = static_cast<std::uint32_t>(q->nb[2]);
+            o.fa_c[8] = static_cast<std::uint32_t>(k->nb[1]);
+            o.fa_c[9] = static_cast<std::uint32_t>(k->nb[2]);
+            o.fa_c[10] = static_cast<std::uint32_t>(v->nb[1]);
+            o.fa_c[11] = static_cast<std::uint32_t>(v->nb[2]);
+            o.fa_c[12] = static_cast<std::uint32_t>(mask->nb[1]);
+            o.fa_c[13] = 1;
+            // No CPU pack: submit_ops binds Q/K/V/mask as their tensor VAs.
+            // The ROPE/SET_ROWS writes in this command list are ordered by the
+            // UAV barrier before the FA dispatch.
+            done.clear(); // the FA writes a tensor; drop cached q8 aliases
             ops.push_back(o);
             produced.push_back(base_of(node));
             continue;
@@ -4311,31 +4258,29 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
         if (max_bias != 0.0f || softcap != 0.0f ||
             op->op_params[3] != static_cast<int32_t>(GGML_PREC_F32))
             return false;
-        // Q/K/V are strided views in production (r47 §1). The host packs them
-        // into a compact staging layout, so contiguity is not required; only
-        // element sizes, shapes and host visibility are checked here.
+        // Q/K/V are strided views in production (r47 §1). The strided shader
+        // reads them in place, so the byte strides must keep the Load4/Load2
+        // accesses aligned and the V dim stride must be 2 bytes.
         const auto view_host = [](const ggml_tensor* t, ggml_type type, std::size_t elem_bytes) {
-            // elem_bytes == 0 means the dim stride is arbitrary (V is dim-major
-            // in production: nb[0] = kv_size * 2, nb[1] = 2).
-            return t && t->type == type &&
-                   (elem_bytes == 0 || t->nb[0] == static_cast<std::int64_t>(elem_bytes)) &&
+            return t && t->type == type && t->nb[0] == static_cast<std::int64_t>(elem_bytes) &&
                    (!t->buffer || t->buffer->buft == &kHostBuft ||
                     ggml_backend_buffer_is_host(t->buffer));
         };
         const std::int64_t n_tokens = q->ne[1], n_kv = k->ne[1];
         const std::int64_t n_head = q->ne[2], n_head_kv = k->ne[2];
-        const bool ok = op->type == GGML_TYPE_F32 && ggml_is_contiguous(op) &&
-                        view_host(q, GGML_TYPE_F32, sizeof(float)) && q->ne[0] == 64 &&
-                        n_head > 0 && q->ne[3] == 1 && n_tokens >= 1 && n_kv > 0 && n_kv <= 2048 &&
-                        k->ne[1] == n_kv && n_head_kv > 0 && n_head % n_head_kv == 0 &&
-                        view_host(k, GGML_TYPE_F16, sizeof(std::uint16_t)) && k->ne[0] == 64 &&
-                        k->ne[2] == n_head_kv && k->ne[3] == 1 && view_host(v, GGML_TYPE_F16, 0) &&
-                        v->ne[0] == 64 && v->ne[2] == n_head_kv && v->ne[3] == 1 &&
-                        v->ne[1] == n_kv && view_host(mask, GGML_TYPE_F16, sizeof(std::uint16_t)) &&
-                        mask->ne[0] == n_kv && mask->nb[1] == n_kv * sizeof(std::uint16_t) &&
-                        mask->ne[1] == n_tokens && mask->ne[2] == 1 && mask->ne[3] <= 1 &&
-                        op->ne[0] == 64 && op->ne[1] == n_head && op->ne[2] == n_tokens &&
-                        op->ne[3] == 1;
+        const bool ok =
+            op->type == GGML_TYPE_F32 && ggml_is_contiguous(op) &&
+            view_host(q, GGML_TYPE_F32, sizeof(float)) && q->ne[0] == 64 && n_head > 0 &&
+            q->ne[3] == 1 && n_tokens >= 1 && n_kv > 0 && n_kv <= 8192 && k->ne[1] == n_kv &&
+            n_head_kv > 0 && n_head % n_head_kv == 0 && q->nb[1] % 4 == 0 && q->nb[2] % 4 == 0 &&
+            view_host(k, GGML_TYPE_F16, sizeof(std::uint16_t)) && k->ne[0] == 64 &&
+            k->ne[2] == n_head_kv && k->ne[3] == 1 && k->nb[1] % 4 == 0 && k->nb[2] % 4 == 0 &&
+            view_host(v, GGML_TYPE_F16, sizeof(std::uint16_t)) && v->ne[0] == 64 &&
+            v->ne[2] == n_head_kv && v->ne[3] == 1 && v->ne[1] == n_kv && v->nb[1] % 4 == 0 &&
+            v->nb[2] % 4 == 0 && view_host(mask, GGML_TYPE_F16, sizeof(std::uint16_t)) &&
+            mask->ne[0] == n_kv && mask->nb[1] == n_kv * sizeof(std::uint16_t) &&
+            mask->ne[1] == n_tokens && mask->ne[2] == 1 && mask->ne[3] <= 1 && op->ne[0] == 64 &&
+            op->ne[1] == n_head && op->ne[2] == n_tokens && op->ne[3] == 1;
         if (ok) {
             // Gate 0 (r47): prove the production strides reached the GPU path,
             // not a contiguous fallback. One line per process, under the knob.

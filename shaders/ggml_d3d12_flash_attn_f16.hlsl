@@ -1,12 +1,12 @@
-// Prefill/decode FLASH_ATTN (r33, generalized for GQA). One group per
-// (head, 16-query tile). Q F32 [64,N,n_head] (t1), K/V F16
-// [64,n_kv,n_head_kv] (t2/t3), mask F16 [n_kv,N] (t4), out F32
-// [64,n_head,N] (u0). kv_head = head / (n_head / n_head_kv) = head*n_head_kv/n_head.
-// max_bias=0, softcap=0, no sinks. N=1 decode is allowed (15 of the 16 query
-// rows are padded and masked out); n_kv <= 2048.
+// Strided zero-copy FLASH_ATTN (GQA, N >= 1, F16 K/V + F32 Q/Out).
+// Q is [dk, n_tokens, n_head] F32, K/V are F16 with their production strides,
+// and the mask is F16 [n_kv, n_tokens]. The host binds the tensor VAs (no CPU
+// pack_kv) and passes the byte strides; the pending ROPE/SET_ROWS writes are
+// ordered by the UAV barrier submit_ops inserts before this dispatch.
 //
-// b0: c[0]=n_kv, c[1]=N, c[2]=n_head, c[3]=n_head_kv, c[4]=dk=64,
-//     c[5]=asuint(scale), c[6]=mask_stride, c[7]=0.
+// b0: c[0]=n_kv c[1]=N c[2]=n_head c[3]=n_head_kv c[4]=dk=64 c[5]=scale bits
+//     c[6]=q_nb1 c[7]=q_nb2 c[8]=k_nb1 c[9]=k_nb2 c[10]=v_nb1 c[11]=v_nb2
+//     c[12]=mask_nb1 c[13]=has_mask c[14]=kv_step_pad c[15]=flags
 // Dispatch(n_head, ceil(N/16), 1). 256 threads: qrow=tid>>4, slot=tid&15.
 // F16 is a load format only; QK/softmax/AV stay in F32.
 
@@ -21,8 +21,16 @@ cbuffer Params : register(b0) {
     uint n_head_kv;
     uint dk;
     uint scale_bits;
-    uint mask_stride;
-    uint pad0;
+    uint q_nb1;
+    uint q_nb2;
+    uint k_nb1;
+    uint k_nb2;
+    uint v_nb1;
+    uint v_nb2;
+    uint m_nb1;
+    uint has_mask;
+    uint kv_step_pad;
+    uint flags;
 };
 
 ByteAddressBuffer Q : register(t1);
@@ -43,10 +51,9 @@ groupshared float mrow[QT];
 groupshared float lrow[QT];
 groupshared float alpha[QT];
 
-float ldf16(ByteAddressBuffer B, uint elem) {
-    const uint a = elem * 2u;
-    const uint w = B.Load(a & ~3u);
-    const uint h = (a & 2u) != 0u ? (w >> 16) : (w & 0xffffu);
+float ldf16_byte(ByteAddressBuffer B, uint byte_off) {
+    const uint w = B.Load(byte_off & ~3u);
+    const uint h = (byte_off & 2u) != 0u ? (w >> 16) : (w & 0xffffu);
     return f16tof32(h);
 }
 
@@ -62,12 +69,13 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
 
     // Q tile: 16 rows x 64 dims, 4 floats per thread.
     {
-        uint d = slot * 4u;
-        [unroll]
-        for (uint j = 0u; j < 4u; ++j) {
-            const uint dim = d + j;
-            qLds[qrow][dim] = token < N ? asfloat(Q.Load(((head * N + token) * DIM + dim) * 4u)) : 0.0f;
-        }
+        const uint d = slot * 4u;
+        const uint q_base = head * q_nb2 + min(token, N - 1u) * q_nb1;
+        const uint4 qv = token < N ? Q.Load4(q_base + d * 4u) : uint4(0u, 0u, 0u, 0u);
+        qLds[qrow][d + 0u] = asfloat(qv.x);
+        qLds[qrow][d + 1u] = asfloat(qv.y);
+        qLds[qrow][d + 2u] = asfloat(qv.z);
+        qLds[qrow][d + 3u] = asfloat(qv.w);
     }
     if (slot == 0u) {
         mrow[qrow] = -1.0e30f;
@@ -78,90 +86,98 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
 
     float acc0 = 0.0f, acc1 = 0.0f, acc2 = 0.0f, acc3 = 0.0f;
 
-    // No causal skip in v1: the relative-position test is wrong when
-    // n_kv > N (2nd/3rd prefill ubatch). The F16 mask already encodes
-    // causality; masked scores become exp(0) in the online softmax.
     for (uint kv0 = 0u; kv0 < n_kv; kv0 += KVSTEP) {
-        // K/V tile: 16 kv x 64 dims, 4 values per thread.
-        {
-            const uint kv = kv0 + (tid >> 4);
-            const uint d = (tid & 15u) * 4u;
-            const uint kb = (kv_head * n_kv + kv) * DIM;
+        const uint kv_local = tid >> 4;
+        const uint kv = kv0 + kv_local;
+        const uint d = (tid & 15u) * 4u;
+        const bool valid_kv = kv < n_kv;
+        const uint safe_kv = min(kv, n_kv - 1u);
+        const uint k_off = kv_head * k_nb2 + safe_kv * k_nb1 + d * 2u;
+        const uint v_off = kv_head * v_nb2 + safe_kv * v_nb1 + d * 2u;
+        const uint2 kpair = K.Load2(k_off);
+        const uint2 vpair = V.Load2(v_off);
+        kTile[d + 0u][kv_local] = valid_kv ? f16tof32(kpair.x & 0xffffu) : 0.0f;
+        kTile[d + 1u][kv_local] = valid_kv ? f16tof32(kpair.x >> 16) : 0.0f;
+        kTile[d + 2u][kv_local] = valid_kv ? f16tof32(kpair.y & 0xffffu) : 0.0f;
+        kTile[d + 3u][kv_local] = valid_kv ? f16tof32(kpair.y >> 16) : 0.0f;
+        vTile[kv_local][d + 0u] = valid_kv ? f16tof32(vpair.x & 0xffffu) : 0.0f;
+        vTile[kv_local][d + 1u] = valid_kv ? f16tof32(vpair.x >> 16) : 0.0f;
+        vTile[kv_local][d + 2u] = valid_kv ? f16tof32(vpair.y & 0xffffu) : 0.0f;
+        vTile[kv_local][d + 3u] = valid_kv ? f16tof32(vpair.y >> 16) : 0.0f;
+        GroupMemoryBarrierWithGroupSync();
+
+        const uint safe_tok = min(token, N - 1u);
+        const float mv = (has_mask != 0u)
+                             ? ((token < N && (kv0 + slot) < n_kv)
+                                    ? ldf16_byte(Mask, safe_tok * m_nb1 +
+                                                           min(kv0 + slot, n_kv - 1u) * 2u)
+                                    : -65504.0f)
+                             : ((token < N && (kv0 + slot) < n_kv) ? 0.0f : -65504.0f);
+
+        float dot_qk = 0.0f;
+        if (token < N && (kv0 + slot) < n_kv && mv > -60000.0f) {
             [unroll]
-            for (uint j = 0u; j < 4u; ++j) {
-                const uint dim = d + j;
-                const bool valid = kv < n_kv;
-                kTile[dim][tid >> 4] = valid ? ldf16(K, kb + dim) : 0.0f;
-                vTile[tid >> 4][dim] = valid ? ldf16(V, kb + dim) : 0.0f;
+            for (uint i = 0u; i < DIM; i += 4u) {
+                dot_qk += qLds[qrow][i + 0u] * kTile[i + 0u][slot] +
+                          qLds[qrow][i + 1u] * kTile[i + 1u][slot] +
+                          qLds[qrow][i + 2u] * kTile[i + 2u][slot] +
+                          qLds[qrow][i + 3u] * kTile[i + 3u][slot];
             }
+            dot_qk = dot_qk * scale + mv;
+        } else {
+            dot_qk = -1.0e30f;
         }
+        p[qrow][slot] = dot_qk;
         GroupMemoryBarrierWithGroupSync();
 
-        // QK: one thread owns one (qrow, kv) pair and scans all 64 dims.
-        {
-            const uint kv = kv0 + slot;
-            float s = 0.0f;
-            [unroll]
-            for (uint d = 0u; d < DIM; ++d)
-                s += qLds[qrow][d] * kTile[d][slot];
-            float mv = (token < N && kv < n_kv) ? ldf16(Mask, token * mask_stride + kv) : -65504.0f;
-            if (isinf(mv))
-                mv = -65504.0f;
-            p[qrow][slot] = s * scale + mv;
-        }
-        GroupMemoryBarrierWithGroupSync();
-
-        // Online softmax, one thread per qrow.
+        // Online softmax, one thread per qrow; [loop] avoids the fxc tree.
         if (slot == 0u) {
-            float mx = -1.0e30f;
-            [unroll]
-            for (uint k = 0u; k < KVSTEP; ++k)
-                mx = max(mx, p[qrow][k]);
-            const float oldm = mrow[qrow];
-            const float newm = max(oldm, mx);
-            const float a = exp(oldm - newm);
-            float sum = 0.0f;
-            [unroll]
-            for (uint k = 0u; k < KVSTEP; ++k) {
-                const float v = p[qrow][k];
-                const float e = v <= -60000.0f ? 0.0f : exp(v - newm);
-                p[qrow][k] = e;
-                sum += e;
+            float rmax = mrow[qrow];
+            [loop]
+            for (uint s = 0u; s < KVSTEP; ++s) {
+                if ((kv0 + s) < n_kv)
+                    rmax = max(rmax, p[qrow][s]);
             }
-            alpha[qrow] = a;
-            mrow[qrow] = newm;
-            lrow[qrow] = lrow[qrow] * a + sum;
+            const float corr = (mrow[qrow] > -1.0e29f) ? exp(mrow[qrow] - rmax) : 0.0f;
+            float lsum = lrow[qrow] * corr;
+            [loop]
+            for (uint s2 = 0u; s2 < KVSTEP; ++s2) {
+                float w = 0.0f;
+                if ((kv0 + s2) < n_kv && p[qrow][s2] > -1.0e29f)
+                    w = exp(p[qrow][s2] - rmax);
+                p[qrow][s2] = w;
+                lsum += w;
+            }
+            alpha[qrow] = corr;
+            mrow[qrow] = rmax;
+            lrow[qrow] = lsum;
         }
         GroupMemoryBarrierWithGroupSync();
 
-        // AV: acc[4] stays in registers; 16x4 FMA per tile.
-        {
-            const uint d = (tid & 15u) * 4u;
-            float a0 = 0.0f, a1 = 0.0f, a2 = 0.0f, a3 = 0.0f;
-            [unroll]
-            for (uint k = 0u; k < KVSTEP; ++k) {
-                const float w = p[qrow][k];
-                a0 += w * vTile[k][d];
-                a1 += w * vTile[k][d + 1u];
-                a2 += w * vTile[k][d + 2u];
-                a3 += w * vTile[k][d + 3u];
-            }
-            const float a = alpha[qrow];
-            acc0 = acc0 * a + a0;
-            acc1 = acc1 * a + a1;
-            acc2 = acc2 * a + a2;
-            acc3 = acc3 * a + a3;
+        const float a = alpha[qrow];
+        acc0 *= a;
+        acc1 *= a;
+        acc2 *= a;
+        acc3 *= a;
+        const uint dbase = slot * 4u;
+        [unroll]
+        for (uint s3 = 0u; s3 < KVSTEP; ++s3) {
+            const float w = p[qrow][s3];
+            acc0 += w * vTile[s3][dbase + 0u];
+            acc1 += w * vTile[s3][dbase + 1u];
+            acc2 += w * vTile[s3][dbase + 2u];
+            acc3 += w * vTile[s3][dbase + 3u];
         }
         GroupMemoryBarrierWithGroupSync();
     }
 
     if (token < N) {
-        const uint d = (tid & 15u) * 4u;
-        const uint out_base = (token * n_head + head) * DIM;
-        const float inv = lrow[qrow] > 0.0f ? 1.0f / lrow[qrow] : 0.0f;
-        Y[out_base + d] = acc0 * inv;
-        Y[out_base + d + 1u] = acc1 * inv;
-        Y[out_base + d + 2u] = acc2 * inv;
-        Y[out_base + d + 3u] = acc3 * inv;
+        const float inv = lrow[qrow] > 0.0f ? (1.0f / lrow[qrow]) : 0.0f;
+        const uint dbase = slot * 4u;
+        const uint out_off = (token * n_head + head) * DIM + dbase;
+        Y[out_off + 0u] = acc0 * inv;
+        Y[out_off + 1u] = acc1 * inv;
+        Y[out_off + 2u] = acc2 * inv;
+        Y[out_off + 3u] = acc3 * inv;
     }
 }
