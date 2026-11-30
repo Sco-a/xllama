@@ -2638,7 +2638,7 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                             return;
                         }
                         D3D12_GPU_VIRTUAL_ADDRESS t1 = xq_va; // always a valid SRV
-                        if (op.elem >= 9) {
+                        if (op.elem >= 9 && op.elem <= 13) {
                             // SET_ROWS binds ids in t1; CPY has no second input;
                             // CONCAT binds src1 in t1.
                             if (op.elem != 10 && node->src[1] && !op.staged1)
@@ -4553,7 +4553,10 @@ D3d12SelftestRow run_mul_bcast_case(ggml_backend_t backend, int width, int colum
             max_ref = std::max(max_ref, std::fabs(static_cast<double>(expected[i])));
         }
         row.rel_err = max_ref > 0.0 ? max_diff / max_ref : max_diff;
-        row.error = "mismatch vs F32 reference";
+        char note[160];
+        std::snprintf(note, sizeof(note), "mismatch vs F32 reference (exp=%.3f,%.3f got=%.3f,%.3f)",
+                      expected[0], expected[1], actual[0], actual[1]);
+        row.error = note;
     }
     return row;
 }
