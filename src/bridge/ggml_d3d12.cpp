@@ -3443,8 +3443,19 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             std::memcpy(&sf0b, &sf0, sizeof(sf0b));
             std::memcpy(&sf1b, &sf1, sizeof(sf1b));
             std::memcpy(&offb, &off, sizeof(offb));
+            // pos_embd is a permuted view. Its buffer is inherited from the
+            // root tensor after ggml_backend_view_init; resolve the root here
+            // too so a view the scheduler did not init still binds a valid VA.
+            const ggml_tensor* src0 = a;
+            while (!src0->buffer && src0->view_src)
+                src0 = src0->view_src;
+            if (!src0->buffer || !is_ours(src0->buffer->buft))
+                return GGML_STATUS_FAILED;
             Op o{node, 0, 0, false};
             o.elem = 19;
+            o.fused_bx_va = tensor_va(src0) +
+                            static_cast<std::size_t>(static_cast<const std::uint8_t*>(a->data) -
+                                                     static_cast<const std::uint8_t*>(src0->data));
             o.sc_d = static_cast<std::uint32_t>(IW);
             o.sc_e = static_cast<std::uint32_t>(IH);
             o.sc_t = static_cast<std::uint32_t>(C);
@@ -4579,15 +4590,25 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
         const ggml_tensor* a = op->src[0];
         const bool ready = gpu().vision && gpu().upscale_ready;
         const bool type = a && a->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F32;
-        const bool mode = (op->op_params[0] & 0xFF) == GGML_SCALE_MODE_BILINEAR;
         const std::int64_t IW = a ? a->ne[0] : 0, IH = a ? a->ne[1] : 0, C = a ? a->ne[2] : 0;
         const std::int64_t OW = op->ne[0], OH = op->ne[1];
+        // The CLIP default is BILINEAR | ANTIALIAS. With sf >= 1 the area
+        // filter reduces exactly to the bilinear kernel (weights sum to 1 and
+        // the out-of-range taps renormalize to edge replication), so accept
+        // the flag only when both axes upscale.
+        const std::uint32_t flags = static_cast<std::uint32_t>(op->op_params[0]);
+        const bool antialias = (flags & GGML_SCALE_FLAG_ANTIALIAS) != 0;
+        const bool mode =
+            (flags & 0xFF) == GGML_SCALE_MODE_BILINEAR && (!antialias || (OW >= IW && OH >= IH));
         const bool shape = IW > 0 && IH > 0 && C > 0 && OW > 0 && OH > 0 && op->ne[2] == C &&
                            a->ne[3] == 1 && op->ne[3] == 1;
         // pos_embd arrives as a permuted view of the [C, IH, IW] table, so the
         // shader takes explicit strides instead of a contiguous [IW, IH, C].
+        // supports_op runs before the scheduler allocates; a view carries its
+        // buffer only after ggml_backend_view_init (which inherits the root
+        // pos_embd buffer), so accept the null here as f32_host does.
         const bool buf =
-            a && a->buffer && (a->buffer->buft == &kHostBuft || a->buffer->buft == &kWeightsBuft);
+            a && (!a->buffer || a->buffer->buft == &kHostBuft || a->buffer->buft == &kWeightsBuft);
         const bool strides =
             a && (a->nb[0] % 4) == 0 && (a->nb[1] % 4) == 0 && (a->nb[2] % 4) == 0 &&
             (IW - 1) * (a->nb[0] / 4) + (IH - 1) * (a->nb[1] / 4) + (C - 1) * (a->nb[2] / 4) <=
@@ -4601,9 +4622,10 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
                 char msg[256];
                 std::snprintf(msg, sizeof(msg),
                               "[xllama] d3d12 vision UPSCALE refused ready=%d type=%d mode=%d "
-                              "shape=%d buf=%d strides=%d out=%d a=[%lld %lld %lld] o=[%lld %lld] "
-                              "nb=[%lld %lld %lld] total=%lld\n",
+                              "shape=%d buf=%d buft=%s strides=%d out=%d a=[%lld %lld %lld] "
+                              "o=[%lld %lld] nb=[%lld %lld %lld] total=%lld\n",
                               ready ? 1 : 0, type ? 1 : 0, mode ? 1 : 0, shape ? 1 : 0, buf ? 1 : 0,
+                              (a && a->buffer) ? ggml_backend_buft_name(a->buffer->buft) : "null",
                               strides ? 1 : 0, out ? 1 : 0, static_cast<long long>(IW),
                               static_cast<long long>(IH), static_cast<long long>(C),
                               static_cast<long long>(OW), static_cast<long long>(OH),
