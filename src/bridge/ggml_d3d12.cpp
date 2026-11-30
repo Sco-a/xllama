@@ -1199,12 +1199,13 @@ bool f32x_gemm(const Gpu& g, const ggml_tensor* node) {
     return f32x_available(g, node) && node->ne[1] >= kD3d12GemmTile;
 }
 
-bool f32_host(const ggml_tensor* t);
-
 // Batched F32 x F32 GEMM for the CLIP attention. W [K,N,H], X [K,M,H] and a
 // contiguous Y [N,M,H]; H lives in gid.z. The q/k views are strided, so the
 // strides are part of the contract.
 bool attn_f32_available(const Gpu& g, const ggml_tensor* node) {
+    const auto host = [](const ggml_tensor* t) {
+        return t && t->buffer && ggml_backend_buffer_is_host(t->buffer);
+    };
     if (!g.vision || !g.attn_f32_ready || node->op != GGML_OP_MUL_MAT || !node->src[0] ||
         !node->src[1])
         return false;
@@ -1217,7 +1218,7 @@ bool attn_f32_available(const Gpu& g, const ggml_tensor* node) {
         return false;
     if (x->ne[0] != K || x->ne[2] != H || w->ne[3] != 1 || x->ne[3] != 1)
         return false;
-    if (!f32_host(w) || !f32_host(x))
+    if (!host(w) || !host(x))
         return false;
     if (w->nb[0] != sizeof(float) || w->nb[1] % sizeof(float) != 0 ||
         w->nb[2] % sizeof(float) != 0 || x->nb[0] != sizeof(float) ||
