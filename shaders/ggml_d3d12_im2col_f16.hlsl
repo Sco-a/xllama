@@ -26,6 +26,38 @@ cbuffer Params : register(b0) {
 StructuredBuffer<float> Img : register(t0);
 RWByteAddressBuffer Out : register(u0);
 
+// Match ggml's F32->F16 round-to-nearest-even. The HLSL f32tof16 intrinsic
+// does not (the SET_ROWS kernel carries the same helper); the patch-value
+// difference is visible in the SmolVLM OCR.
+uint f32_to_h16_rne(float x) {
+    const uint u = asuint(x);
+    const uint sign = (u >> 16) & 0x8000u;
+    const uint exp = (u >> 23) & 0xffu;
+    uint mant = u & 0x7fffffu;
+    if (exp == 0u)
+        return sign; // zero/subnormal F32 rounds to a signed half zero
+    const int e = int(exp) - 127 + 15;
+    if (e >= 31)
+        return sign | 0x7c00u;
+    uint h;
+    if (e <= 0) {
+        if (e < -10)
+            return sign;
+        mant |= 0x800000u;
+        const uint v = mant >> uint(1 - e);
+        h = v >> 13;
+        const uint r = v & 0x1fffu;
+        if (r > 0x1000u || (r == 0x1000u && (h & 1u) != 0u))
+            ++h;
+        return sign | h;
+    }
+    h = (uint(e) << 10) | (mant >> 13);
+    const uint r = mant & 0x1fffu;
+    if (r > 0x1000u || (r == 0x1000u && (h & 1u) != 0u))
+        ++h;
+    return sign | h;
+}
+
 [numthreads(NUM_THREADS, 1, 1)]
 void CSMain(uint3 gid : SV_GroupID, uint tid : SV_GroupIndex) {
     const uint patch = gid.y;
@@ -44,5 +76,5 @@ void CSMain(uint3 gid : SV_GroupID, uint tid : SV_GroupIndex) {
     float val = 0.0f;
     if (ic < IC && iih < IH && iiw < IW)
         val = Img[ic * IW * IH + iih * IW + iiw];
-    Out.Store2((patch * K + k) * 2u, f32tof16(val));
+    Out.Store2((patch * K + k) * 2u, f32_to_h16_rne(val));
 }
