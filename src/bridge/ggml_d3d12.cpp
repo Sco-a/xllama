@@ -2780,7 +2780,11 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                             // bind a valid SRV, never a null descriptor.
                             t1 = src0_va;
                         } else {
-                            t1 = op.b_off ? xq_va + op.b_off : tensor_va(node->src[1]);
+                            // UNARY/GELU has no src[1]; bind the input as a
+                            // valid SRV instead of dereferencing null.
+                            t1 = op.b_off
+                                     ? xq_va + op.b_off
+                                     : (node->src[1] ? tensor_va(node->src[1]) : src0_va);
                         }
                         cl->SetComputeRootShaderResourceView(static_cast<UINT>(g.t1_param), t1);
                     }
