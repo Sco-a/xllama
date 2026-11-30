@@ -1201,24 +1201,22 @@ bool f32x_gemm(const Gpu& g, const ggml_tensor* node) {
 
 // Batched F32 x F32 GEMM for the CLIP attention. W [K,N,H], X [K,M,H] and a
 // contiguous Y [N,M,H]; H lives in gid.z. The q/k views are strided, so the
-// strides are part of the contract.
-bool attn_f32_available(const Gpu& g, const ggml_tensor* node) {
-    const auto host = [](const ggml_tensor* t) {
-        return t && t->buffer && ggml_backend_buffer_is_host(t->buffer);
-    };
-    if (!g.vision || !g.attn_f32_ready || node->op != GGML_OP_MUL_MAT || !node->src[0] ||
-        !node->src[1])
+// strides are part of the contract. H > 1 keeps the shader away from plain 2D
+// projections (H == 1) that the regular matmul path handles better.
+extern ggml_backend_buffer_type kHostBuft;
+extern ggml_backend_buffer_type kWeightsBuft;
+
+bool attn_f32_shape_ok(const ggml_tensor* node) {
+    if (!node || node->op != GGML_OP_MUL_MAT || !node->src[0] || !node->src[1])
         return false;
     const ggml_tensor* w = node->src[0];
     const ggml_tensor* x = node->src[1];
     if (w->type != GGML_TYPE_F32 || x->type != GGML_TYPE_F32 || node->type != GGML_TYPE_F32)
         return false;
     const std::int64_t K = w->ne[0], N = w->ne[1], M = x->ne[1], H = w->ne[2];
-    if (K <= 0 || N <= 0 || M <= 0 || H <= 0 || H > 64)
+    if (K <= 0 || N <= 0 || M <= 0 || H <= 1 || H > 64)
         return false;
     if (x->ne[0] != K || x->ne[2] != H || w->ne[3] != 1 || x->ne[3] != 1)
-        return false;
-    if (!host(w) || !host(x))
         return false;
     if (w->nb[0] != sizeof(float) || w->nb[1] % sizeof(float) != 0 ||
         w->nb[2] % sizeof(float) != 0 || x->nb[0] != sizeof(float) ||
@@ -1228,6 +1226,20 @@ bool attn_f32_available(const Gpu& g, const ggml_tensor* node) {
         !ggml_is_contiguous(node) || node->nb[1] != N * 4 || node->nb[2] != N * M * 4)
         return false;
     return (N + 63) / 64 <= 65535 && (M + 63) / 64 <= 65535 && H <= 65535;
+}
+
+// supports_op runs before the scheduler allocates the tensors, so the shape
+// check must accept null buffers. At compute time the operands are views whose
+// buffer is the base allocation; tensor_va only works for our two buffer
+// types, never for a CPU host buffer.
+bool attn_f32_available(const Gpu& g, const ggml_tensor* node) {
+    if (!g.vision || !g.attn_f32_ready || !attn_f32_shape_ok(node))
+        return false;
+    const auto ours = [](const ggml_tensor* t) {
+        return t && t->buffer &&
+               (t->buffer->buft == &kHostBuft || t->buffer->buft == &kWeightsBuft);
+    };
+    return ours(node->src[0]) && ours(node->src[1]) && ours(node);
 }
 
 // `with_rope` adds u2 (ROPE table), `with_t1` adds an SRV in t1 (elementwise
@@ -1255,11 +1267,17 @@ ComPtr<ID3D12RootSignature> make_root_sig(ID3D12Device* device, bool with_rope, 
         p[nparams].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV; // t1 elementwise ADD / FA Q
         p[nparams].Descriptor.ShaderRegister = 1;
         ++nparams;
+        // t2 is the layernorm bias (flags=0 today, but fxc may still load it)
+        // and the FA K tensor. It must exist even without FA, or the layernorm
+        // PSO fails with E_INVALIDARG.
+        p[nparams].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+        p[nparams].Descriptor.ShaderRegister = 2;
+        ++nparams;
     }
     if (with_fa) {
-        for (UINT reg = 2; reg <= 4; ++reg) {
+        for (UINT reg = 3; reg <= 4; ++reg) {
             p[nparams].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
-            p[nparams].Descriptor.ShaderRegister = reg; // t2 K, t3 V, t4 mask
+            p[nparams].Descriptor.ShaderRegister = reg; // t3 V, t4 mask
             ++nparams;
         }
     }
@@ -1749,7 +1767,9 @@ bool init_gpu(Gpu& g) {
     g.kv_ops = false;
         #endif
     log_output(std::string("[xllama] d3d12: kv_ops=") + (g.kv_ops ? "1" : "0") + " kv_ready=" +
-               (g.kv_ops_ready ? "1" : "0") + " copy3d=" + (g.copy3d_ready ? "1" : "0") + "\n");
+               (g.kv_ops_ready ? "1" : "0") + " copy3d=" + (g.copy3d_ready ? "1" : "0") +
+               " attn32=" + (g.attn_f32_ready ? "1" : "0") +
+               " im2col=" + (g.im2col_ready ? "1" : "0") + "\n");
         #ifdef XLLAMA_D3D12_HAS_SHORTCONV_FUSED
     if (g.shortconv_fused && g.kv_ops_ready && g.ssmconv) {
         const auto make_sc_pso = [&](const void* blob, std::size_t size, const char* name,
@@ -2755,6 +2775,12 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         }
                         cl->SetComputeRootShaderResourceView(static_cast<UINT>(g.t1_param), t1);
                     }
+                    if (op.elem == 14 && g.t1_param >= 0) {
+                        // The layernorm shader declares t2 (B); fxc may load it
+                        // even with flags=0. Bind the input as a valid SRV.
+                        cl->SetComputeRootShaderResourceView(
+                            static_cast<UINT>(g.t1_param) + 1, src0_va);
+                    }
                     if (op.elem == 8) {
                         static bool gate0_logged = false; // guarded by g.mu
                         if (!gate0_logged) {
@@ -3280,10 +3306,12 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             done.clear();
             continue;
         }
-        if (node->op == GGML_OP_SET_ROWS || node->op == GGML_OP_CPY || node->op == GGML_OP_CONCAT) {
-            // C8: KV writes and shortconv state snapshots/copies. The sources
-            // are D3D12_Host views in production (offload_kqv=true); the index
-            // vector of SET_ROWS may come from a CPU host buffer and is staged.
+        if (node->op == GGML_OP_SET_ROWS || node->op == GGML_OP_CPY ||
+            node->op == GGML_OP_CONT || node->op == GGML_OP_CONCAT) {
+            // C8: KV writes, CONT (clip attention v permute) and shortconv
+            // state snapshots/copies. The sources are D3D12_Host views in
+            // production (offload_kqv=true); the index vector of SET_ROWS may
+            // come from a CPU host buffer and is staged.
             const ggml_tensor* a = node->src[0];
             const bool set_rows = node->op == GGML_OP_SET_ROWS;
             const bool concat = node->op == GGML_OP_CONCAT;
@@ -3333,9 +3361,10 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 o.sc_s = static_cast<std::uint32_t>(a->nb[1] / sizeof(float));
                 o.eps_bits = static_cast<std::uint32_t>(second->nb[0] / sizeof(float));
                 o.fa_dk = static_cast<std::uint32_t>(second->nb[1] / sizeof(float));
-            } else if (a->ne[2] > 1) {
+            } else if (a->ne[2] > 1 || a->nb[0] != sizeof(float)) {
                 // 3D strided copy: ne0/1/2 and nb0/1/2 in floats, total and
                 // the last valid source index. The destination is contiguous.
+                // A transposed 2D view (nb0 != 4) also takes this path.
                 o.elem = 17;
                 o.sc_d = static_cast<std::uint32_t>(a->ne[0]);
                 o.sc_e = static_cast<std::uint32_t>(a->ne[1]);
@@ -3949,7 +3978,9 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
         d.src0_contiguous = ggml_is_contiguous(w);
         d.src1_contiguous = ggml_is_contiguous(x);
         d.src0_in_weight_buffer = w->buffer && w->buffer->buft == &kWeightsBuft;
-        if (w->type == GGML_TYPE_F32 && attn_f32_available(gpu(), op))
+        // supports_op runs before allocation: use the shape contract only.
+        if (w->type == GGML_TYPE_F32 && gpu().vision && gpu().attn_f32_ready &&
+            attn_f32_shape_ok(op))
             return true;
         if (w->type == GGML_TYPE_Q8_0 || w->type == GGML_TYPE_F16) {
             // Vision mmproj weights live in the Host buffer type (clip.cpp
@@ -4239,7 +4270,8 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
                pairs * src->ne[1] <=
                    static_cast<std::int64_t>(kD3d12MaxGroups) * kD3d12SetRowsThreads;
     }
-    case GGML_OP_CPY: {
+    case GGML_OP_CPY:
+    case GGML_OP_CONT: {
         if (!gpu().kv_ops_ready)
             return false;
         const ggml_tensor* src = op->src[0];
@@ -4250,17 +4282,19 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
             return !t->buffer || t->buffer->buft == &kHostBuft;
         };
         const std::int64_t total = ggml_nelements(src);
-        const bool src3d = src->ne[2] > 1;
+        // A transposed 2D view has nb0 != 4; route it to the 3D kernel, which
+        // takes nb0/nb1/nb2 explicitly. The 2D kernel assumes nb0 == 4.
+        const bool src3d = src->ne[2] > 1 || src->nb[0] != sizeof(float);
         if (src3d) {
             if (!gpu().copy3d_ready || src->ne[3] > 1 || op->ne[3] > 1 ||
+                src->nb[0] % sizeof(float) != 0 || src->nb[1] % sizeof(float) != 0 ||
                 src->nb[2] % sizeof(float) != 0)
                 return false;
-        } else if (!gpu().pso_copy_strided || !ggml_is_contiguous(src) || src->ne[2] > 1 ||
-                   src->ne[3] > 1 || op->ne[2] > 1 || op->ne[3] > 1) {
+        } else if (!gpu().pso_copy_strided || src->ne[3] > 1 || op->ne[2] > 1 ||
+                   op->ne[3] > 1 || src->nb[1] % sizeof(float) != 0) {
             return false;
         }
-        return ours(src) && ours(op) && src->nb[0] == sizeof(float) &&
-               src->nb[1] % sizeof(float) == 0 && src->ne[0] > 0 && src->ne[1] > 0 && total > 0 &&
+        return ours(src) && ours(op) && src->ne[0] > 0 && src->ne[1] > 0 && total > 0 &&
                total == ggml_nelements(op) &&
                total <= static_cast<std::int64_t>(kD3d12MaxGroups) * kD3d12CopyThreads;
     }
