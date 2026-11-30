@@ -2200,7 +2200,9 @@ ggml_backend_buffer_t alloc_buf(ggml_backend_buffer_type_t buft, size_t size, bo
 }
 
 ggml_backend_buffer_t host_alloc(ggml_backend_buffer_type_t buft, size_t size) {
-    return alloc_buf(buft, size, true);
+    // The Q8_0 kernels issue a 4-byte read past the last block; keep 16 B of
+    // headroom so the root SRV never reads past the resource.
+    return alloc_buf(buft, size + 16, true);
 }
 ggml_backend_buffer_t weights_alloc(ggml_backend_buffer_type_t buft, size_t size) {
     return alloc_buf(buft, size, false);
@@ -2672,8 +2674,10 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         c[4] = op.eps_bits;       // bx channel stride (floats)
                         c[5] = op.fa_mask_stride; // weight channel stride
                         c[6] = op.fa_dk;          // state channel stride (floats)
-                    } else if (op.elem >= 9) {
+                    } else if (op.elem >= 9 && op.elem <= 13) {
                         // C8 KV/state kernels: total, shape, two strides.
+                        // Keep 14..18 out of this branch: they have their own
+                        // constant layouts below.
                         c[0] = op.total;
                         c[1] = op.sc_d;
                         c[2] = op.sc_e;
