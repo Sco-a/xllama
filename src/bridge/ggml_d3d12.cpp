@@ -2589,11 +2589,12 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                     } else if (op.elem == 15) {
                         c[0] = op.total;
                     } else if (op.elem == 16) {
-                        // fxc /Od does not map the first two cbuffer dwords
-                        // reliably (the selftest measured width=rows); pack C
-                        // and N into dword 0, 16 bits each, and read only that.
-                        c[0] = (op.sc_d & 0xffffu) | ((op.sc_e & 0xffffu) << 16);
-                        c[1] = 0;
+                        // fxc /Od maps the shader's first cbuffer field to the
+                        // second root-constant dword (width=c[1], rows=c[0]).
+                        // Pack C and N into c[1], 16 bits each, and read only
+                        // that one field.
+                        c[0] = 0;
+                        c[1] = (op.sc_d & 0xffffu) | ((op.sc_e & 0xffffu) << 16);
                         c[2] = 0;
                         c[3] = 0;
                     } else {
