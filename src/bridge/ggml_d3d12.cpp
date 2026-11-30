@@ -2205,13 +2205,14 @@ const ggml_tensor* base_of(const ggml_tensor* t) {
 // place from D3D12_Host, or staged in g.xq when it lives elsewhere).
 struct Op {
     const ggml_tensor* node;
-    std::size_t xq_off;      // staged input in g.xq
-    std::uint32_t xq_row;    // bytes per quantized column (MUL_MAT)
-    bool staged = true;      // ADD/ROPE: false = u1 is src[0] itself
-    bool staged1 = true;     // SET_ROWS ids / CONCAT src1: false = t2 is the tensor
-    std::size_t tab_off = 0; // ROPE: cos/sin table in g.xq
-    int n_dims = 0;          // ROPE
-    int mode = 0;            // ROPE
+    std::size_t xq_off;         // staged input in g.xq
+    std::uint32_t xq_row;       // bytes per quantized column (MUL_MAT)
+    bool staged = true;         // ADD/ROPE: false = u1 is src[0] itself
+    bool staged1 = true;        // SET_ROWS ids / CONCAT src1: false = t2 is the tensor
+    std::size_t tab_off = 0;    // ROPE: cos/sin table in g.xq
+    std::size_t params_off = 0; // broadcast MUL/ADD: packed C/N in g.xq (u1)
+    int n_dims = 0;             // ROPE
+    int mode = 0;               // ROPE
     // 0 none, 1 RMS_NORM, 2 SiLU, 3 ADD, 4 MUL, 5 SSM_CONV, 6 SOFT_MAX,
     // 7 SWIGLU, 8 FLASH_ATTN, 9 SET_ROWS, 10 CPY, 11 CONCAT,
     // 12 fused shortconv, 13 fused shortconv state write.
@@ -2589,14 +2590,9 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                     } else if (op.elem == 15) {
                         c[0] = op.total;
                     } else if (op.elem == 16) {
-                        // fxc /Od maps the shader's first cbuffer field to the
-                        // second root-constant dword (width=c[1], rows=c[0]).
-                        // Pack C and N into c[1], 16 bits each, and read only
-                        // that one field.
+                        // The shader reads the packed C/N from u1; the cbuffer
+                        // dword layout is not stable under fxc /Od on GCN2.
                         c[0] = 0;
-                        c[1] = (op.sc_d & 0xffffu) | ((op.sc_e & 0xffffu) << 16);
-                        c[2] = 0;
-                        c[3] = 0;
                     } else {
                         c[0] = op.elem == 1 ? static_cast<std::uint32_t>(node->ne[0])
                                             : (op.elem == 5 ? op.sc_d : op.total);
@@ -2632,10 +2628,11 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         cl->SetPipelineState(g.pso_ln.Get());
                     else if (op.elem == 15)
                         cl->SetPipelineState(g.pso_gelu.Get());
-                    else if (op.elem == 16)
+                    else if (op.elem == 16) {
                         cl->SetPipelineState(
                             (node->op == GGML_OP_ADD ? g.pso_addbcast : g.pso_mulbcast).Get());
-                    else
+                        cl->SetComputeRootUnorderedAccessView(3, xq_va + op.params_off);
+                    } else
                         cl->SetPipelineState(g.pso_elem_add.Get());
                     cl->SetComputeRoot32BitConstants(0, 8, c, 0);
                     const D3D12_GPU_VIRTUAL_ADDRESS src0_va =
@@ -3414,6 +3411,14 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 o.sc_d = static_cast<std::uint32_t>(node->ne[0]); // C
                 o.sc_e = static_cast<std::uint32_t>(ggml_nrows(node));
                 o.eps_bits = node->op == GGML_OP_ADD ? 1u : 0u;
+                const std::uint32_t packed = (o.sc_d & 0xffffu) | ((o.sc_e & 0xffffu) << 16);
+                if (used + sizeof(packed) > g.xq_bytes && !flush())
+                    return GGML_STATUS_FAILED;
+                if (!ensure_xq(g, used + sizeof(packed)))
+                    return GGML_STATUS_FAILED;
+                std::memcpy(g.xq_ptr + used, &packed, sizeof(packed));
+                o.params_off = used;
+                used += 256;
             }
             if (o.elem == 6) {
                 o.sc_d = static_cast<std::uint32_t>(node->ne[0]); // n_kv
