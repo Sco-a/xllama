@@ -960,6 +960,14 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
             #define XLLAMA_D3D12_HAS_ATTN_F32 1
             #include "ggml_d3d12_gemm_f32_attn_dxil.h"
         #endif
+        #if __has_include("ggml_d3d12_gemm_f32_attn_v2_dxil.h")
+            #define XLLAMA_D3D12_HAS_ATTN_F32_V2 1
+            #include "ggml_d3d12_gemm_f32_attn_v2_dxil.h"
+        #endif
+        #if __has_include("ggml_d3d12_gemm_q8_0_v2_dxil.h")
+            #define XLLAMA_D3D12_HAS_GEMM_Q80_V2 1
+            #include "ggml_d3d12_gemm_q8_0_v2_dxil.h"
+        #endif
         #if __has_include("ggml_d3d12_im2col_f16_dxil.h")
             #define XLLAMA_D3D12_HAS_IM2COL 1
             #include "ggml_d3d12_im2col_f16_dxil.h"
@@ -1094,6 +1102,10 @@ struct Gpu {
     bool upscale_ready = false;
     ComPtr<ID3D12PipelineState> pso_gemm_q80_f32x, pso_mmv_q80_f32x[2];
     ComPtr<ID3D12PipelineState> pso_gemm_f16_f32x, pso_mmv_f16_f32x[2];
+    // P1.2: transposed float4-LDS GEMM variants, behind d3d12-gemm-v2.txt.
+    bool gemm_v2 = false;
+    ComPtr<ID3D12PipelineState> pso_attn_f32_v2, pso_gemm_q80_v2;
+    bool attn_f32_v2_ready = false, gemm_q80_v2_ready = false;
     bool vision = false;
     // Bring-up isolation: force the clip layernorm or the F32 attention GEMM
     // back to the CPU without moving the whole encoder.
@@ -1439,6 +1451,7 @@ bool init_gpu(Gpu& g) {
     g.swiglu = d3d12_flag_enabled(read_local_text("d3d12-swiglu.txt"));
         #endif
     g.vision = d3d12_flag_enabled(read_local_text("d3d12-vision.txt"));
+    g.gemm_v2 = d3d12_flag_enabled(read_local_text("d3d12-gemm-v2.txt"));
     g.vision_norm_cpu = d3d12_flag_enabled(read_local_text("d3d12-vision-norm-cpu.txt"));
     g.vision_attn_cpu = d3d12_flag_enabled(read_local_text("d3d12-vision-attn-cpu.txt"));
     g.vision_im2col_cpu = d3d12_flag_enabled(read_local_text("d3d12-vision-im2col-cpu.txt"));
@@ -1760,6 +1773,36 @@ bool init_gpu(Gpu& g) {
             #endif
     }
         #endif
+        #if defined(XLLAMA_D3D12_HAS_GEMM_Q80_V2) || defined(XLLAMA_D3D12_HAS_ATTN_F32_V2)
+    if (g.vision && g.gemm_v2) {
+        const auto make_v2 = [&](const void* code, std::size_t size, const char* name,
+                                 ComPtr<ID3D12PipelineState>& out) {
+            D3D12_COMPUTE_PIPELINE_STATE_DESC pd = {};
+            pd.pRootSignature = g.root.Get();
+            pd.CS.pShaderBytecode = code;
+            pd.CS.BytecodeLength = size;
+            const HRESULT vhr = g.device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&out));
+            if (FAILED(vhr)) {
+                log_output(std::string("[xllama] d3d12: gemm v2 PSO ") + name + " unavailable: " +
+                           d3d12c::hr_message("CreateComputePipelineState", vhr) + "\n");
+                out.Reset();
+                return false;
+            }
+            return true;
+        };
+            #ifdef XLLAMA_D3D12_HAS_GEMM_Q80_V2
+        g.gemm_q80_v2_ready = make_v2(kGgmlD3d12GemmQ80V2Dxil, kGgmlD3d12GemmQ80V2DxilSize,
+                                      "gemm_q8_0_v2", g.pso_gemm_q80_v2);
+            #endif
+            #ifdef XLLAMA_D3D12_HAS_ATTN_F32_V2
+        g.attn_f32_v2_ready = make_v2(kGgmlD3d12GemmF32AttnV2Dxil, kGgmlD3d12GemmF32AttnV2DxilSize,
+                                      "gemm_f32_attn_v2", g.pso_attn_f32_v2);
+            #endif
+    }
+        #endif
+    log_output(std::string("[xllama] d3d12: gemm_v2=") + (g.gemm_v2 ? "1" : "0") +
+               " q80_v2=" + (g.gemm_q80_v2_ready ? "1" : "0") +
+               " attn_v2=" + (g.attn_f32_v2_ready ? "1" : "0") + "\n");
         #ifdef XLLAMA_D3D12_HAS_FA
     if (g.flash_attn) {
         D3D12_COMPUTE_PIPELINE_STATE_DESC pd = {};
@@ -3051,7 +3094,9 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                 if (op.attn_f32) {
                     const std::uint32_t c[8] = {op.af_k,  op.af_n,  op.af_m,  op.af_h,
                                                 op.af_w1, op.af_w2, op.af_x1, op.af_x2};
-                    cl->SetPipelineState(g.pso_attn_f32.Get());
+                    cl->SetPipelineState((g.gemm_v2 && g.attn_f32_v2_ready)
+                                             ? g.pso_attn_f32_v2.Get()
+                                             : g.pso_attn_f32.Get());
                     cl->SetComputeRoot32BitConstants(0, 8, c, 0);
                     cl->SetComputeRootShaderResourceView(1, tensor_va(node->src[0]));
                     cl->SetComputeRootUnorderedAccessView(2, tensor_va(node));
@@ -3120,7 +3165,9 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         cl->SetPipelineState(fx_gemm ? g.pso_gemm_q4k_f32x.Get()
                                                      : g.pso_mmv_q4k_f32x[wide].Get());
                     else if (w->type == GGML_TYPE_Q8_0)
-                        cl->SetPipelineState(fx_gemm ? g.pso_gemm_q80_f32x.Get()
+                        cl->SetPipelineState(fx_gemm ? ((g.gemm_v2 && g.gemm_q80_v2_ready)
+                                                            ? g.pso_gemm_q80_v2.Get()
+                                                            : g.pso_gemm_q80_f32x.Get())
                                                      : g.pso_mmv_q80_f32x[wide].Get());
                     else if (w->type == GGML_TYPE_F16)
                         cl->SetPipelineState(fx_gemm ? g.pso_gemm_f16_f32x.Get()

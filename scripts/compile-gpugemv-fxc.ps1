@@ -69,17 +69,27 @@ function Compile-One {
         [string]$Out,
         [string]$Source,
         [string]$Symbol,
-        [string[]]$Defines = @()
+        [string[]]$Defines = @(),
+        # P1.2 v2 kernels opt into /O2 /Gfp per call; the rest of the backend
+        # keeps the coherent /Od baseline. Rollback is d3d12-gemm-v2.txt=0.
+        [switch]$FastMath
     )
 
     $tmp = [System.IO.Path]::GetTempFileName()
     try {
         $safeDefines = @()
-        if ($Optimization -eq "/O2" -or $Optimization -eq "/O3") {
+        $opt = $Optimization
+        $fast = @()
+        if ($FastMath) {
+            $opt = "/O2"
+            $fast = @("/Gfp")
             $safeDefines = @("/D", "FXC_O2_SAFE=1")
         }
-        $fxcArgs = @("/nologo", "/T", "cs_5_1", "/E", "CSMain", $Optimization,
-                     "/I", $Shaders) + $safeDefines + $Defines + @("/Fo", $tmp, $Hlsl)
+        elseif ($Optimization -eq "/O2" -or $Optimization -eq "/O3") {
+            $safeDefines = @("/D", "FXC_O2_SAFE=1")
+        }
+        $fxcArgs = @("/nologo", "/T", "cs_5_1", "/E", "CSMain", $opt,
+                     "/I", $Shaders) + $fast + $safeDefines + $Defines + @("/Fo", $tmp, $Hlsl)
         & $Fxc @fxcArgs
         if ($LASTEXITCODE -ne 0) {
             throw "fxc failed for $Hlsl"
@@ -163,6 +173,9 @@ foreach ($threads in @(64, 128)) {
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q8_0.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_gemm_q8_0_dxil.h") `
     -Source "shaders/ggml_d3d12_gemm_q8_0.hlsl" -Symbol "kGgmlD3d12GemmQ80Dxil"
+Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q8_0_v2.hlsl") `
+    -Out (Join-Path $Generated "ggml_d3d12_gemm_q8_0_v2_dxil.h") `
+    -Source "shaders/ggml_d3d12_gemm_q8_0_v2.hlsl" -Symbol "kGgmlD3d12GemmQ80V2Dxil" -FastMath
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_f16.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_gemm_f16_dxil.h") `
     -Source "shaders/ggml_d3d12_gemm_f16.hlsl" -Symbol "kGgmlD3d12GemmF16Dxil"
@@ -188,6 +201,10 @@ Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_f32_attn.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_gemm_f32_attn_dxil.h") `
     -Source "shaders/ggml_d3d12_gemm_f32_attn.hlsl" `
     -Symbol "kGgmlD3d12GemmF32AttnDxil"
+Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_f32_attn_v2.hlsl") `
+    -Out (Join-Path $Generated "ggml_d3d12_gemm_f32_attn_v2_dxil.h") `
+    -Source "shaders/ggml_d3d12_gemm_f32_attn_v2.hlsl" `
+    -Symbol "kGgmlD3d12GemmF32AttnV2Dxil" -FastMath
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_im2col_f16.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_im2col_f16_dxil.h") `
     -Source "shaders/ggml_d3d12_im2col_f16.hlsl" `
