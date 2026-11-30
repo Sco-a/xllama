@@ -3134,6 +3134,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
         case GGML_OP_CPY:
         case GGML_OP_CONT:
         case GGML_OP_CONCAT:
+        case GGML_OP_IM2COL:
             mm.push_back(node);
             break;
         case GGML_OP_UNARY:
