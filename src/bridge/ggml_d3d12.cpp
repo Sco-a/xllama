@@ -4489,6 +4489,75 @@ void log_cold_scratch(const char* what) {
                "\n");
 }
 
+// Broadcast MUL (the norm weight path): y[i] = x[i] * w[i % width]. x and w
+// live in D3D12_Host, the same buffers the vision LLM uses. Bit-exact against
+// the host loop; a failure here isolates the mul_bcast shader from the graph.
+D3d12SelftestRow run_mul_bcast_case(ggml_backend_t backend, int width, int columns) {
+    D3d12SelftestRow row;
+    row.type = "bcast";
+    row.n = width;
+    row.k = columns;
+    row.ncols = 1;
+    const ggml_init_params params = {8 * ggml_tensor_overhead() + ggml_graph_overhead(), nullptr,
+                                     true};
+    const std::unique_ptr<ggml_context, decltype(&ggml_free)> weights(ggml_init(params), ggml_free);
+    const std::unique_ptr<ggml_context, decltype(&ggml_free)> activations(ggml_init(params),
+                                                                          ggml_free);
+    if (!weights || !activations) {
+        row.error = "context allocation failed";
+        return row;
+    }
+    ggml_tensor* w = ggml_new_tensor_1d(weights.get(), GGML_TYPE_F32, width);
+    ggml_tensor* x = ggml_new_tensor_2d(activations.get(), GGML_TYPE_F32, width, columns);
+    ggml_tensor* y = ggml_mul(activations.get(), x, w);
+    const std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> wbuf(
+        ggml_backend_alloc_ctx_tensors_from_buft(weights.get(), &kHostBuft),
+        ggml_backend_buffer_free);
+    const std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> xbuf(
+        ggml_backend_alloc_ctx_tensors_from_buft(activations.get(), &kHostBuft),
+        ggml_backend_buffer_free);
+    if (!wbuf || !xbuf) {
+        row.error = "buffer allocation failed";
+        return row;
+    }
+    std::vector<float> wv(static_cast<std::size_t>(width));
+    std::vector<float> xv(static_cast<std::size_t>(width) * columns);
+    std::vector<float> expected(xv.size());
+    for (int i = 0; i < width; ++i)
+        wv[static_cast<std::size_t>(i)] = static_cast<float>(i - 64) * 0.25f;
+    for (int i = 0; i < width * columns; ++i) {
+        xv[static_cast<std::size_t>(i)] = static_cast<float>(i - width) * 0.125f;
+        expected[static_cast<std::size_t>(i)] = xv[static_cast<std::size_t>(i)] * wv[i % width];
+    }
+    ggml_backend_tensor_set(w, wv.data(), 0, wv.size() * sizeof(float));
+    ggml_backend_tensor_set(x, xv.data(), 0, xv.size() * sizeof(float));
+    ggml_cgraph* graph = ggml_new_graph(activations.get());
+    ggml_build_forward_expand(graph, y);
+    row.d3d12_ran = ggml_backend_graph_compute(backend, graph) == GGML_STATUS_SUCCESS;
+    if (!row.d3d12_ran) {
+        row.error = gpu().last_error.empty() ? "graph_compute failed" : gpu().last_error;
+        return row;
+    }
+    row.gpu_ms = gpu().last_gpu_ms;
+    std::vector<float> actual(expected.size());
+    ggml_backend_tensor_get(y, actual.data(), 0, actual.size() * sizeof(float));
+    row.ok = std::memcmp(actual.data(), expected.data(), actual.size() * sizeof(float)) == 0;
+    if (!row.ok) {
+        double max_diff = 0.0, max_ref = 0.0;
+        for (std::size_t i = 0; i < actual.size(); ++i) {
+            if (!std::isfinite(actual[i])) {
+                max_diff = std::numeric_limits<double>::infinity();
+                break;
+            }
+            max_diff = std::max(max_diff, std::fabs(static_cast<double>(actual[i]) - expected[i]));
+            max_ref = std::max(max_ref, std::fabs(static_cast<double>(expected[i])));
+        }
+        row.rel_err = max_ref > 0.0 ? max_diff / max_ref : max_diff;
+        row.error = "mismatch vs F32 reference";
+    }
+    return row;
+}
+
 // Run before the staged cases so a direct ADD cannot rely on an existing scratch buffer.
 D3d12SelftestRow run_bias_add_case(ggml_backend_t backend) {
     constexpr int width = 129;
@@ -4698,6 +4767,9 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
         return;
     }
     ggml_backend_t backend = dev_init_backend(&kDevice, nullptr);
+    // The selftest exercises every kernel; the vision bring-up mask only
+    // applies to model graphs.
+    gpu().elem_mask = 0x1Fu;
     const std::string selected = read_local_text("d3d12-selftest-cases.txt");
     const bool no_filter = selected.find_first_not_of(" \t\r\n,") == std::string::npos;
     const auto include = [&](const char* type, int n = 0, int k = 0, int ncols = 0) {
@@ -4705,6 +4777,10 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
     };
     if (gpu().bias_add && include("add_f32"))
         out->push_back(run_bias_add_case(backend));
+    if (gpu().mulbcast_ready && include("bcast")) {
+        out->push_back(run_mul_bcast_case(backend, 576, 64));
+        out->push_back(run_mul_bcast_case(backend, 768, 1024));
+    }
     // The first ROPE of the process, before any matmul has allocated the staging
     // buffer: its cos/sin table is the first thing staged there.
     if (gpu().rope && include("rope")) {
