@@ -6,6 +6,10 @@
 
 #include "ggml_d3d12_common.hlsli"
 
+uint ld8(uint a) {
+    return (W.Load(a & ~3u) >> ((a & 3u) * 8u)) & 0xffu;
+}
+
 [numthreads(32, 1, 1)]
 void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
     const uint row = X.Load(gid.y * 4u);
