@@ -1584,7 +1584,13 @@ bool init_gpu(Gpu& g) {
                " mmv128=" + (g.f32x_mmv_ready[1] ? "1" : "0") +
                " q4k_gemm=" + (g.f32x_gemm_q4k_ready ? "1" : "0") +
                " q4k_mmv64=" + (g.f32x_mmv_q4k_ready[0] ? "1" : "0") +
-               " q4k_mmv128=" + (g.f32x_mmv_q4k_ready[1] ? "1" : "0") + "\n");
+               " q4k_mmv128=" + (g.f32x_mmv_q4k_ready[1] ? "1" : "0") +
+               " q80_gemm=" + (g.f32x_gemm_q80_ready ? "1" : "0") +
+               " q80_mmv64=" + (g.f32x_mmv_q80_ready[0] ? "1" : "0") +
+               " q80_mmv128=" + (g.f32x_mmv_q80_ready[1] ? "1" : "0") +
+               " f16_gemm=" + (g.f32x_gemm_f16_ready ? "1" : "0") +
+               " f16_mmv64=" + (g.f32x_mmv_f16_ready[0] ? "1" : "0") +
+               " f16_mmv128=" + (g.f32x_mmv_f16_ready[1] ? "1" : "0") + "\n");
         #ifdef XLLAMA_D3D12_HAS_VISION_OPS
     if (g.vision) {
         const auto make_v = [&](const void* code, std::size_t size, const char* name,
@@ -4648,11 +4654,34 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
         // 98-byte rows, 2-byte aligned. Correctness only: packed GB/s is not
         // a throughput signal (d3d12_selftest_speed_gated).
         {GGML_TYPE_IQ3_XXS, "iq3_xxs", 3, 256, 1},
+        // Vision LLM (SmolVLM-256M Q8_0) shapes: K=576 is three 256-chunks
+        // with a 64-element tail, which is where the per-block guard in the
+        // q8_0 MMV matters. ncols=64 exercises the GEMM path.
+        {GGML_TYPE_Q8_0, "q8_0", 576, 576, 1},
+        {GGML_TYPE_Q8_0, "q8_0", 576, 576, 64},
+        {GGML_TYPE_Q8_0, "q8_0", 192, 576, 1},
+        {GGML_TYPE_Q8_0, "q8_0", 1536, 576, 64},
+        {GGML_TYPE_Q8_0, "q8_0", 576, 1536, 1},
+        {GGML_TYPE_Q8_0, "q8_0", 576, 49280, 1},
+        // F16 is the mmproj/vision-weight path; K=4304 ends with a 16-element
+        // tail that only lanes 0..12 of the last chunk may read.
+        {GGML_TYPE_F16, "f16", 1152, 4304, 1},
+        {GGML_TYPE_F16, "f16", 1152, 4304, 64},
     };
+    const bool vision_mm = gpu().vision && gpu().f32x;
+    bool warned_vision_mm = false;
     for (const auto& sc : cases) {
         if (!d3d12_optional_mmv_ready(sc.type, gpu().optional_mmv) ||
             !include(sc.name, sc.n, sc.k, sc.ncols))
             continue;
+        if ((sc.type == GGML_TYPE_Q8_0 || sc.type == GGML_TYPE_F16) && !vision_mm) {
+            if (!warned_vision_mm) {
+                log_output("[xllama] d3d12be: q8_0/f16 cases need d3d12-vision.txt and "
+                           "d3d12-f32x.txt\n");
+                warned_vision_mm = true;
+            }
+            continue;
+        }
         out->push_back(run_case(backend, sc));
     }
     if (include("get_rows")) {
