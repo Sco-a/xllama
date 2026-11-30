@@ -3,7 +3,9 @@
 // (align_corners=false) or 0.0 (align_corners=true); the host passes the
 // effective sf0/sf1. One thread per output element of [OW, OH, C].
 // b0: c[0]=IW c[1]=IH c[2]=C c[3]=OW c[4]=OH c[5]=sf0 bits
-//     c[6]=sf1 bits c[7]=pixel_offset bits.
+//     c[6]=sf1 bits c[7]=pixel_offset bits c[8..10]=input strides in elements.
+// The input can be a permuted view (pos_embd is [C, IH, IW] permuted to
+// [IW, IH, C]), so the strides are explicit: contiguous is (1, IW, IW*IH).
 // Dispatch(ceil(OW*OH*C/256), 1, 1). t0 X, u0 Y.
 
 #ifndef NUM_THREADS
@@ -19,6 +21,9 @@ cbuffer Params : register(b0) {
     uint sf0_bits;
     uint sf1_bits;
     uint off_bits;
+    uint s0;
+    uint s1;
+    uint s2;
 };
 
 StructuredBuffer<float> X : register(t0);
@@ -49,10 +54,15 @@ void CSMain(uint i : SV_DispatchThreadID) {
     const float dx = clamp(x - (float)x0, 0.0f, 1.0f);
     const float dy = clamp(y - (float)y0, 0.0f, 1.0f);
 
-    const float a = X[c + (uint)x0 * C + (uint)y0 * C * IW];
-    const float b = X[c + (uint)x1 * C + (uint)y0 * C * IW];
-    const float cc = X[c + (uint)x0 * C + (uint)y1 * C * IW];
-    const float d = X[c + (uint)x1 * C + (uint)y1 * C * IW];
+    const uint base = c * s2;
+    const uint o00 = base + (uint)x0 * s0 + (uint)y0 * s1;
+    const uint o10 = base + (uint)x1 * s0 + (uint)y0 * s1;
+    const uint o01 = base + (uint)x0 * s0 + (uint)y1 * s1;
+    const uint o11 = base + (uint)x1 * s0 + (uint)y1 * s1;
+    const float a = X[o00];
+    const float b = X[o10];
+    const float cc = X[o01];
+    const float d = X[o11];
     Y[i] = a * (1.0f - dx) * (1.0f - dy) + b * dx * (1.0f - dy) +
            cc * (1.0f - dx) * dy + d * dx * dy;
 }

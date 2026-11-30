@@ -2462,13 +2462,19 @@ bool is_bcast_bin(const ggml_tensor* node) {
     if (b->ne[1] != 1 || b->ne[2] != 1 || b->ne[3] != 1 || b->ne[0] != a->ne[0])
         return false;
     const std::int64_t total = a->ne[0] * ggml_nrows(a);
+    // The broadcast kernel runs 256 threads per group (kD3d12AddThreads); using
+    // the 64-thread A2 bound here refused the 1080p FFN bias ADD [4304 1024].
     return a->ne[0] > 0 && a->ne[0] <= 0xffff && ggml_nrows(a) <= 0xffff && total > 0 &&
-           (total + kD3d12ElemThreads - 1) / kD3d12ElemThreads <= kD3d12MaxGroups;
+           (total + kD3d12AddThreads - 1) / kD3d12AddThreads <= kD3d12MaxGroups;
+}
+
+bool elem_total_ok_n(const ggml_tensor* node, int threads) {
+    const std::int64_t total = ggml_nelements(node);
+    return total > 0 && (total + threads - 1) / threads <= kD3d12MaxGroups;
 }
 
 bool elem_total_ok(const ggml_tensor* node) {
-    const std::int64_t total = ggml_nelements(node);
-    return total > 0 && (total + kD3d12ElemThreads - 1) / kD3d12ElemThreads <= kD3d12MaxGroups;
+    return elem_total_ok_n(node, kD3d12ElemThreads);
 }
 
 const char* dispatch_op_name(const ggml_tensor* node) {
@@ -2701,7 +2707,7 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                 prev = true;
                 prev_add = fenced;
                 if (op.elem) {
-                    std::uint32_t c[8] = {};
+                    std::uint32_t c[11] = {};
                     if (op.elem == 6) {
                         c[0] = op.sc_d;
                         c[1] = op.sc_e;
@@ -2778,6 +2784,9 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         c[5] = op.fa_dk;          // sf0 bits
                         c[6] = op.fa_mask_stride; // sf1 bits
                         c[7] = op.af_k;           // pixel_offset bits
+                        c[8] = op.af_w1;          // input stride dim0 (elements)
+                        c[9] = op.af_w2;          // input stride dim1
+                        c[10] = op.af_x1;         // input stride dim2
                     } else {
                         c[0] = op.elem == 1 ? static_cast<std::uint32_t>(node->ne[0])
                                             : (op.elem == 5 ? op.sc_d : op.total);
@@ -2827,6 +2836,8 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         cl->SetPipelineState(g.pso_elem_add.Get());
                     if (op.elem == 8)
                         cl->SetComputeRoot32BitConstants(0, 16, op.fa_c, 0);
+                    else if (op.elem == 19)
+                        cl->SetComputeRoot32BitConstants(0, 11, c, 0);
                     else
                         cl->SetComputeRoot32BitConstants(0, 8, c, 0);
                     const D3D12_GPU_VIRTUAL_ADDRESS src0_va =
@@ -3442,6 +3453,9 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             o.fa_dk = sf0b;
             o.fa_mask_stride = sf1b;
             o.af_k = offb;
+            o.af_w1 = static_cast<std::uint32_t>(a->nb[0] / sizeof(float));
+            o.af_w2 = static_cast<std::uint32_t>(a->nb[1] / sizeof(float));
+            o.af_x1 = static_cast<std::uint32_t>(a->nb[2] / sizeof(float));
             o.total = static_cast<std::uint32_t>(OW * OH * C);
             ops.push_back(o);
             produced.push_back(base_of(node));
@@ -4236,28 +4250,26 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
                           !gpu().vision_gelu_cpu && gpu().gelu_ready;
         if ((!silu && !gelu) || !f32_host(op->src[0]))
             return false;
-        // The GELU shader is 128-threaded; Dispatch() is limited to 65535
-        // groups per axis, so a 12M-element tensor (SmolVLM ffn_up) would
-        // overflow it. elem_total_ok() assumes the 256-thread elementwise
-        // kernels; keep the GELU on the CPU past that limit instead.
-        if (gelu && ggml_nelements(op) > static_cast<std::int64_t>(kD3d12MaxGroups) * 128) {
-            return false;
-        }
+        // The GELU shader is 128-threaded, SiLU 64. elem_total_ok() assumes the
+        // 64-thread A2 bound and refused the 1080p FFN GELU [4304 1024]; the
+        // same check keeps a 12M-element GELU (SmolVLM ffn_up) on the CPU.
+        const int unary_threads = gelu ? 128 : kD3d12ElemThreads;
         const bool ret = op->type == GGML_TYPE_F32 && ggml_are_same_shape(op->src[0], op) &&
-                         ggml_is_contiguous(op) && op->nb[0] == sizeof(float) && elem_total_ok(op);
+                         ggml_is_contiguous(op) && op->nb[0] == sizeof(float) &&
+                         elem_total_ok_n(op, unary_threads);
         if (!ret && gpu().vision && ggml_nelements(op) > 1000000) {
             static bool logged = false;
             if (!logged) {
                 logged = true;
                 char msg[256];
-                std::snprintf(msg, sizeof(msg),
-                              "[xllama] d3d12 vision UNARY refused total=%lld silu=%d gelu=%d "
-                              "elem_ok=%d host=%d same=%d contig=%d nb0=%lld type=%s\n",
-                              static_cast<long long>(ggml_nelements(op)), silu ? 1 : 0,
-                              gelu ? 1 : 0, elem_total_ok(op) ? 1 : 0, f32_host(op->src[0]) ? 1 : 0,
-                              ggml_are_same_shape(op->src[0], op) ? 1 : 0,
-                              ggml_is_contiguous(op) ? 1 : 0, static_cast<long long>(op->nb[0]),
-                              ggml_type_name(op->type));
+                std::snprintf(
+                    msg, sizeof(msg),
+                    "[xllama] d3d12 vision UNARY refused total=%lld silu=%d gelu=%d "
+                    "elem_ok=%d host=%d same=%d contig=%d nb0=%lld type=%s\n",
+                    static_cast<long long>(ggml_nelements(op)), silu ? 1 : 0, gelu ? 1 : 0,
+                    elem_total_ok_n(op, unary_threads) ? 1 : 0, f32_host(op->src[0]) ? 1 : 0,
+                    ggml_are_same_shape(op->src[0], op) ? 1 : 0, ggml_is_contiguous(op) ? 1 : 0,
+                    static_cast<long long>(op->nb[0]), ggml_type_name(op->type));
                 log_output(msg);
             }
         }
@@ -4564,21 +4576,45 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
         return ggml_nelements(op) <= 65535 * 128;
     }
     case GGML_OP_UPSCALE: {
-        if (!gpu().vision || !gpu().upscale_ready)
-            return false;
         const ggml_tensor* a = op->src[0];
-        if (!a || a->type != GGML_TYPE_F32 || op->type != GGML_TYPE_F32)
-            return false;
-        if ((op->op_params[0] & 0xFF) != GGML_SCALE_MODE_BILINEAR)
-            return false;
-        const std::int64_t IW = a->ne[0], IH = a->ne[1], C = a->ne[2];
+        const bool ready = gpu().vision && gpu().upscale_ready;
+        const bool type = a && a->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F32;
+        const bool mode = (op->op_params[0] & 0xFF) == GGML_SCALE_MODE_BILINEAR;
+        const std::int64_t IW = a ? a->ne[0] : 0, IH = a ? a->ne[1] : 0, C = a ? a->ne[2] : 0;
         const std::int64_t OW = op->ne[0], OH = op->ne[1];
-        if (IW <= 0 || IH <= 0 || C <= 0 || OW <= 0 || OH <= 0 || op->ne[2] != C || a->ne[3] != 1 ||
-            op->ne[3] != 1)
-            return false;
-        if (!f32_host(a) || !ggml_is_contiguous(op) || op->nb[0] != 4)
-            return false;
-        return elem_total_ok(op);
+        const bool shape = IW > 0 && IH > 0 && C > 0 && OW > 0 && OH > 0 && op->ne[2] == C &&
+                           a->ne[3] == 1 && op->ne[3] == 1;
+        // pos_embd arrives as a permuted view of the [C, IH, IW] table, so the
+        // shader takes explicit strides instead of a contiguous [IW, IH, C].
+        const bool buf =
+            a && a->buffer && (a->buffer->buft == &kHostBuft || a->buffer->buft == &kWeightsBuft);
+        const bool strides =
+            a && (a->nb[0] % 4) == 0 && (a->nb[1] % 4) == 0 && (a->nb[2] % 4) == 0 &&
+            (IW - 1) * (a->nb[0] / 4) + (IH - 1) * (a->nb[1] / 4) + (C - 1) * (a->nb[2] / 4) <=
+                0xFFFFFFFFull;
+        const bool out = ggml_is_contiguous(op) && op->nb[0] == 4 && elem_total_ok_n(op, 256);
+        const bool ret = ready && type && mode && shape && buf && strides && out;
+        if (!ret && gpu().vision) {
+            static bool logged = false;
+            if (!logged) {
+                logged = true;
+                char msg[256];
+                std::snprintf(msg, sizeof(msg),
+                              "[xllama] d3d12 vision UPSCALE refused ready=%d type=%d mode=%d "
+                              "shape=%d buf=%d strides=%d out=%d a=[%lld %lld %lld] o=[%lld %lld] "
+                              "nb=[%lld %lld %lld] total=%lld\n",
+                              ready ? 1 : 0, type ? 1 : 0, mode ? 1 : 0, shape ? 1 : 0, buf ? 1 : 0,
+                              strides ? 1 : 0, out ? 1 : 0, static_cast<long long>(IW),
+                              static_cast<long long>(IH), static_cast<long long>(C),
+                              static_cast<long long>(OW), static_cast<long long>(OH),
+                              static_cast<long long>(a ? a->nb[0] : 0),
+                              static_cast<long long>(a ? a->nb[1] : 0),
+                              static_cast<long long>(a ? a->nb[2] : 0),
+                              static_cast<long long>(ggml_nelements(op)));
+                log_output(msg);
+            }
+        }
+        return ret;
     }
     default:
         return false;
