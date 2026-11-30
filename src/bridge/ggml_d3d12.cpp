@@ -1055,6 +1055,8 @@ struct Gpu {
     bool vision_oplog = false;
     bool vision_submit_each = false;
     int vision_max_ops = 6;
+    // One line per unique q8_0/f16 matmul signature under d3d12-vision-oplog.
+    std::vector<std::string> vision_mm_seen;
     bool f32x_gemm_q80_ready = false, f32x_mmv_q80_ready[2] = {false, false};
     bool f32x_gemm_f16_ready = false, f32x_mmv_f16_ready[2] = {false, false};
     bool f32x = false, f32x_gemm_ready = false;
@@ -2407,6 +2409,22 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
             s += ggml_op_name(o.node->op);
             s += ":";
             s += o.node->name;
+            if (o.node->op == GGML_OP_MUL_MAT && o.node->src[0]) {
+                const ggml_tensor* w = o.node->src[0];
+                s += "[";
+                s += ggml_type_name(w->type);
+                s += " " + std::to_string(w->ne[0]) + "x" + std::to_string(w->ne[1]) +
+                     " nc=" + std::to_string(o.node->ne[1]);
+                if (o.f32x)
+                    s += " f32x";
+                if (o.staged)
+                    s += " staged";
+                s += "]";
+            } else if (o.node->op == GGML_OP_CPY && o.node->src[0]) {
+                const ggml_tensor* src = o.node->src[0];
+                s += "[src=" + std::to_string(src->ne[0]) + "x" + std::to_string(src->ne[1]) + "x" +
+                     std::to_string(src->ne[2]) + " nb2=" + std::to_string(src->nb[2]) + "]";
+            }
         }
         return s;
     };
@@ -3168,10 +3186,13 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 o.eps_bits = static_cast<std::uint32_t>(second->nb[0] / sizeof(float));
                 o.fa_dk = static_cast<std::uint32_t>(second->nb[1] / sizeof(float));
             } else {
+                // The 2D copy shader has no nb[2]/nb[3]; dev_supports_op only
+                // admits a contiguous 2D source, so nelements is ne0*ne1.
+                GGML_ASSERT(a->ne[2] <= 1 && a->ne[3] <= 1);
                 o.sc_d = static_cast<std::uint32_t>(a->ne[0]);
                 o.sc_e = static_cast<std::uint32_t>(a->ne[1]);
                 o.sc_t = static_cast<std::uint32_t>(a->nb[1] / sizeof(float));
-                o.total = static_cast<std::uint32_t>(a->ne[0] * a->ne[1]);
+                o.total = static_cast<std::uint32_t>(ggml_nelements(a));
             }
             ops.push_back(o);
             produced.push_back(base_of(node));
@@ -3530,6 +3551,23 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 o.xq_off = used;
                 used += (bytes + 255) & ~std::size_t(255);
             }
+            if (g.vision_oplog && (w->type == GGML_TYPE_Q8_0 || w->type == GGML_TYPE_F16)) {
+                const bool gemm = f32x_gemm(g, node);
+                char sig[512];
+                std::snprintf(sig, sizeof(sig),
+                              "[xllama] d3d12 mm %s %s K=%lld N=%lld ncols=%lld %s t=%d "
+                              "x=%s staged=%d nb1=%lld w_nb1=%lld",
+                              ggml_type_name(w->type), node->name, static_cast<long long>(w->ne[0]),
+                              static_cast<long long>(w->ne[1]), static_cast<long long>(node->ne[1]),
+                              gemm ? "gemm" : "mmv", d3d12_mm_threads(w->ne[0]),
+                              x->buffer->buft == &kHostBuft ? "host" : "own", o.staged ? 1 : 0,
+                              static_cast<long long>(x->nb[1]), static_cast<long long>(w->nb[1]));
+                if (std::find(g.vision_mm_seen.begin(), g.vision_mm_seen.end(), sig) ==
+                    g.vision_mm_seen.end()) {
+                    g.vision_mm_seen.emplace_back(sig);
+                    log_output(std::string(sig) + "\n");
+                }
+            }
             ops.push_back(o);
             produced.push_back(base_of(node));
             continue;
@@ -3721,7 +3759,29 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
                                   w->ne[3] == 1 && x->ne[2] == 1 && x->ne[3] == 1 &&
                                   w->ne[0] == x->ne[0] &&
                                   w->ne[0] % (w->type == GGML_TYPE_Q8_0 ? 32 : 16) == 0;
-            return gpu().vision && shape_ok && f32x_available(gpu(), op);
+            const bool avail = gpu().vision && shape_ok && f32x_available(gpu(), op);
+            static int logged_vision = 0;
+            if (!avail && gpu().vision && logged_vision < 8) {
+                ++logged_vision;
+                const bool q80 = w->type == GGML_TYPE_Q8_0;
+                char msg[320];
+                std::snprintf(
+                    msg, sizeof(msg),
+                    "[xllama] d3d12 vision MUL_MAT refused: %s K=%lld N=%lld ncols=%lld "
+                    "shape=%d f32x_avail=%d w_buf=%s x_buf=%s contig_x=%d gemm=%d mmv64=%d "
+                    "mmv128=%d\n",
+                    ggml_type_name(w->type), static_cast<long long>(w->ne[0]),
+                    static_cast<long long>(w->ne[1]), static_cast<long long>(x->ne[1]),
+                    shape_ok ? 1 : 0, f32x_available(gpu(), op) ? 1 : 0,
+                    w->buffer && w->buffer->buft == &kWeightsBuft ? "weights" : "host",
+                    x->buffer && x->buffer->buft == &kHostBuft ? "host" : "own",
+                    ggml_is_contiguous(x) ? 1 : 0,
+                    (q80 ? gpu().f32x_gemm_q80_ready : gpu().f32x_gemm_f16_ready) ? 1 : 0,
+                    (q80 ? gpu().f32x_mmv_q80_ready[0] : gpu().f32x_mmv_f16_ready[0]) ? 1 : 0,
+                    (q80 ? gpu().f32x_mmv_q80_ready[1] : gpu().f32x_mmv_f16_ready[1]) ? 1 : 0);
+                log_output(msg);
+            }
+            return avail;
         }
         const bool ok = d3d12_mm_supported(d, gpu().optional_mmv);
         // A refused matmul whose weight already sits in D3D12_Weights means a
@@ -3987,7 +4047,8 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
         };
         return ours(src) && ours(op) && src->nb[0] == sizeof(float) &&
                src->nb[1] % sizeof(float) == 0 && op->ne[2] <= 1 && op->ne[3] <= 1 &&
-               src->ne[0] > 0 && src->ne[1] > 0 && ggml_nelements(src) == ggml_nelements(op) &&
+               ggml_is_contiguous(src) && src->ne[2] <= 1 && src->ne[3] <= 1 && src->ne[0] > 0 &&
+               src->ne[1] > 0 && ggml_nelements(src) == ggml_nelements(op) &&
                src->ne[0] * src->ne[1] <=
                    static_cast<std::int64_t>(kD3d12MaxGroups) * kD3d12CopyThreads;
     }
