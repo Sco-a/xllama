@@ -3380,11 +3380,12 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                                                (a->ne[1] - 1) * a->nb[1] / sizeof(float) +
                                                (a->ne[2] - 1) * a->nb[2] / sizeof(float));
             } else {
-                // The 2D copy shader has no nb[2]/nb[3]; dev_supports_op only
-                // admits a contiguous 2D source, so nelements is ne0*ne1.
+                // The 2D copy shader has no nb[2]/nb[3]; nelements is ne0*ne1.
+                // COPY_MODE 0 reads src0_nb1 from c[4] (sc_s), not c[3].
                 o.sc_d = static_cast<std::uint32_t>(a->ne[0]);
                 o.sc_e = static_cast<std::uint32_t>(a->ne[1]);
                 o.sc_t = static_cast<std::uint32_t>(a->nb[1] / sizeof(float));
+                o.sc_s = static_cast<std::uint32_t>(a->nb[1] / sizeof(float));
                 o.total = static_cast<std::uint32_t>(ggml_nelements(a));
             }
             ops.push_back(o);
