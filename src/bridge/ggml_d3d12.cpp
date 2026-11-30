@@ -1443,7 +1443,9 @@ bool init_gpu(Gpu& g) {
         if (!raw.empty()) {
             char* end = nullptr;
             const long v = std::strtol(raw.c_str(), &end, 10);
-            if (end && end != raw.c_str() && v > 0 && v <= 64)
+            // 0 disables the per-submit cut (submit_ops checks > 0); the old
+            // v > 0 silently kept the default 6 and sliced every graph.
+            if (end && end != raw.c_str() && v >= 0 && v <= 4096)
                 g.vision_max_ops = static_cast<int>(v);
         }
     }
@@ -3480,6 +3482,12 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             const ggml_tensor* mask = node->src[3];
             if (ggml_nelements(node) == 0)
                 continue;
+            // ROPE and SET_ROWS for this layer are still queued in `ops`; the
+            // FA host packing below reads q/k/v through the host pointers, so
+            // submit and wait before touching them. (The zero-copy strided FA
+            // removes this flush; see the Agy P0.1.)
+            if (!flush())
+                return GGML_STATUS_FAILED;
             Op o{node, 0, 0, true};
             o.elem = 8;
             o.sc_d = static_cast<std::uint32_t>(k->ne[1]);    // n_kv

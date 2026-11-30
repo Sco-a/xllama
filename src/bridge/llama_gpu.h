@@ -154,15 +154,19 @@ inline int apply_gguf_gpu_layers(int requested, llama_model_params& mparams,
     // input copy on the CPU and duplicate it into D3D12_Weights (244 MiB on
     // Coder-3B). Placing it in D3D12_Weights, where GET_ROWS also runs, leaves
     // one copy: the duplicate finds the original in the same buffer context.
+    // A vision model may also have a separate output.weight (SmolVLM Q8_0);
+    // place the untied token_embd there too so GET_ROWS stays on the GPU.
     ggml_type embd_type = GGML_TYPE_COUNT;
     bool has_output = true;
     if (gguf_embedding_info(model_path, &embd_type, &has_output) &&
-        d3d12_place_tied_embedding(embd_type, has_output, allow_q8_tied_embd)) {
+        (d3d12_place_tied_embedding(embd_type, has_output, allow_q8_tied_embd) ||
+         (allow_q8_tied_embd && d3d12_get_rows_type_supported(embd_type)))) {
         static llama_model_tensor_buft_override embd_on_gpu[] = {{"^token_embd\\.weight$", nullptr},
                                                                  {nullptr, nullptr}};
         embd_on_gpu[0].buft = ggml_d3d12_weights_buft();
         mparams.tensor_buft_overrides = embd_on_gpu;
-        log_output("[xllama] gguf gpu layers: tied token_embd in D3D12_Weights\n");
+        log_output(std::string("[xllama] gguf gpu layers: ") + (has_output ? "vision" : "tied") +
+                   " token_embd in D3D12_Weights\n");
     }
     log_gguf_ws("after d3d12 init");
     log_output("[xllama] gguf gpu layers: " + std::to_string(requested) + " on D3D12\n");
