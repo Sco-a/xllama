@@ -2346,6 +2346,14 @@ ggml_backend_buffer_type kWeightsBuft = {
     /* .context = */ nullptr,
 };
 
+// Called from the clip.cpp patch (patches/0009): the mmproj is immutable, so
+// allocate its 556 MiB on the DEFAULT heap instead of the CPU-snooped host
+// heap. The CLIP compute buffers keep the default kHostBuft.
+extern "C" ggml_backend_buffer_type_t
+xllama_clip_weights_buft(ggml_backend_buffer_type_t fallback) {
+    return fallback == &kHostBuft ? &kWeightsBuft : fallback;
+}
+
 bool is_ours(ggml_backend_buffer_type_t buft) {
     return buft == &kHostBuft || buft == &kWeightsBuft;
 }
@@ -4194,6 +4202,13 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
                (!t->buffer || t->buffer->buft == &kHostBuft ||
                 ggml_backend_buffer_is_host(t->buffer));
     };
+    // A read-only operand (bias / norm weight / patch weight) may live in the
+    // D3D12_Weights heap: the kernels bind it as a root SRV, never as UAV.
+    const auto f32_read = [](const ggml_tensor* t) {
+        return t && t->type == GGML_TYPE_F32 && ggml_is_contiguous(t) &&
+               (!t->buffer || t->buffer->buft == &kHostBuft || t->buffer->buft == &kWeightsBuft ||
+                ggml_backend_buffer_is_host(t->buffer));
+    };
     switch (op->op) {
     case GGML_OP_NONE:
     case GGML_OP_RESHAPE:
@@ -4382,7 +4397,7 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
     case GGML_OP_MUL: {
         if (is_bcast_bin(op)) {
             return gpu().vision && (gpu().elem_mask & 16u) != 0 && gpu().mulbcast_ready &&
-                   f32_host(op->src[0]) && f32_host(op->src[1]);
+                   f32_host(op->src[0]) && f32_read(op->src[1]);
         }
         if (!gpu().mul_ready || (gpu().elem_mask & 8u) == 0)
             return false;
@@ -4595,7 +4610,7 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
         const ggml_tensor* b = op->src[1];
         if (is_bcast_bin(op)) {
             const bool ret = gpu().vision && (gpu().elem_mask & 16u) != 0 && gpu().addbcast_ready &&
-                             f32_host(a) && f32_host(b);
+                             f32_host(a) && f32_read(b);
             if (!ret && gpu().vision && ggml_nelements(op) > 1000000) {
                 static bool logged = false;
                 if (!logged) {
@@ -4674,7 +4689,7 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
             return false; // the kernel writes F16 pairs with one 32-bit store
         if (op->ne[1] * op->ne[2] > 65535)
             return false; // one dispatch group per output patch
-        if (!f32_host(w) || !f32_host(img) || !ggml_is_contiguous(w) || !ggml_is_contiguous(img) ||
+        if (!f32_read(w) || !f32_host(img) || !ggml_is_contiguous(w) || !ggml_is_contiguous(img) ||
             op->nb[0] != 2)
             return false;
         return ggml_nelements(op) <= 65535 * 128;
