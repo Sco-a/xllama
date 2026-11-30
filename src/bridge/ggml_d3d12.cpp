@@ -3165,9 +3165,12 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         cl->SetPipelineState(fx_gemm ? g.pso_gemm_q4k_f32x.Get()
                                                      : g.pso_mmv_q4k_f32x[wide].Get());
                     else if (w->type == GGML_TYPE_Q8_0)
-                        cl->SetPipelineState(fx_gemm ? ((g.gemm_v2 && g.gemm_q80_v2_ready)
-                                                            ? g.pso_gemm_q80_v2.Get()
-                                                            : g.pso_gemm_q80_f32x.Get())
+                        // The v2 Q8_0 fill (4 rows x 2 k) measured 10% slower
+                        // than v1 on the 1080p encoder (9.32 s vs 8.43 s): the
+                        // kernel is DRAM/L2-bound, not LDS-bound. Keep v2 for
+                        // the F32 attention only; the v2 q8_0 shader stays for
+                        // a future batched/streaming variant.
+                        cl->SetPipelineState(fx_gemm ? g.pso_gemm_q80_f32x.Get()
                                                      : g.pso_mmv_q80_f32x[wide].Get());
                     else if (w->type == GGML_TYPE_F16)
                         cl->SetPipelineState(fx_gemm ? g.pso_gemm_f16_f32x.Get()
