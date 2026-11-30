@@ -5164,8 +5164,8 @@ D3d12SelftestRow run_upscale_case(ggml_backend_t backend) {
             for (int c = 0; c < C; ++c) {
                 const float a = at(x0, y0, c), b = at(x1, y0, c);
                 const float cc = at(x0, y1, c), d = at(x1, y1, c);
-                expected[static_cast<std::size_t>(c) + static_cast<std::size_t>(ow) * C +
-                         static_cast<std::size_t>(oh) * C * OW] =
+                expected[static_cast<std::size_t>(ow) + static_cast<std::size_t>(oh) * OW +
+                         static_cast<std::size_t>(c) * OW * OH] =
                     a * (1.0f - dx) * (1.0f - dy) + b * dx * (1.0f - dy) + cc * (1.0f - dx) * dy +
                     d * dx * dy;
             }

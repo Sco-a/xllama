@@ -34,9 +34,12 @@ void CSMain(uint i : SV_DispatchThreadID) {
     const uint total = C * OW * OH;
     if (i >= total)
         return;
-    const uint c = i % C;
-    const uint ow = (i / C) % OW;
-    const uint oh = i / (C * OW);
+    // The output is [OW, OH, C], ggml's ne0-fastest layout: ow + oh*OW +
+    // c*OW*OH. Decomposing channel-fastest (c + ow*C + oh*C*OW) instead
+    // transposed the pos_embd and broke both LFM-VL image tests.
+    const uint ow = i % OW;
+    const uint oh = (i / OW) % OH;
+    const uint c = i / (OW * OH);
     const float sf0 = asfloat(sf0_bits);
     const float sf1 = asfloat(sf1_bits);
     const float off = asfloat(off_bits);
