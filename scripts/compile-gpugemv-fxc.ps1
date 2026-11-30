@@ -175,7 +175,12 @@ Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gelu_f32.hlsl") `
     -Symbol "kGgmlD3d12GeluQuickF32Dxil" -Defines @("/D", "GELU_QUICK=1")
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_mul_broadcast_f32.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_mul_broadcast_f32_dxil.h") `
-    -Source "shaders/ggml_d3d12_mul_broadcast_f32.hlsl" -Symbol "kGgmlD3d12MulBcastF32Dxil"
+    -Source "shaders/ggml_d3d12_mul_broadcast_f32.hlsl -D BCAST_MODE=0" `
+    -Symbol "kGgmlD3d12MulBcastF32Dxil" -Defines @("/D", "BCAST_MODE=0")
+Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_mul_broadcast_f32.hlsl") `
+    -Out (Join-Path $Generated "ggml_d3d12_add_broadcast_f32_dxil.h") `
+    -Source "shaders/ggml_d3d12_mul_broadcast_f32.hlsl -D BCAST_MODE=1" `
+    -Symbol "kGgmlD3d12AddBcastF32Dxil" -Defines @("/D", "BCAST_MODE=1")
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_copy_strided3d_f32.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_copy_strided3d_f32_dxil.h") `
     -Source "shaders/ggml_d3d12_copy_strided3d_f32.hlsl" -Symbol "kGgmlD3d12CopyStrided3dF32Dxil"

@@ -151,7 +151,12 @@ compile_one "$ROOT/shaders/ggml_d3d12_gelu_f32.hlsl" \
 	"kGgmlD3d12GeluQuickF32Dxil" /D "GELU_QUICK=1"
 compile_one "$ROOT/shaders/ggml_d3d12_mul_broadcast_f32.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_mul_broadcast_f32_dxil.h" \
-	"shaders/ggml_d3d12_mul_broadcast_f32.hlsl" "kGgmlD3d12MulBcastF32Dxil"
+	"shaders/ggml_d3d12_mul_broadcast_f32.hlsl -D BCAST_MODE=0" \
+	"kGgmlD3d12MulBcastF32Dxil" /D "BCAST_MODE=0"
+compile_one "$ROOT/shaders/ggml_d3d12_mul_broadcast_f32.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_add_broadcast_f32_dxil.h" \
+	"shaders/ggml_d3d12_mul_broadcast_f32.hlsl -D BCAST_MODE=1" \
+	"kGgmlD3d12AddBcastF32Dxil" /D "BCAST_MODE=1"
 compile_one "$ROOT/shaders/ggml_d3d12_copy_strided3d_f32.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_copy_strided3d_f32_dxil.h" \
 	"shaders/ggml_d3d12_copy_strided3d_f32.hlsl" "kGgmlD3d12CopyStrided3dF32Dxil"

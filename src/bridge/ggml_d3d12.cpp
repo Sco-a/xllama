@@ -948,10 +948,13 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
             #include "ggml_d3d12_shortconv_fused_f32_dxil.h"
             #include "ggml_d3d12_shortconv_state_f32_dxil.h"
         #endif
-        #if __has_include("ggml_d3d12_layernorm_f32_dxil.h") &&          \
-                          __has_include("ggml_d3d12_gelu_f32_dxil.h") && \
-                                        __has_include("ggml_d3d12_mul_broadcast_f32_dxil.h")
+        #if __has_include("ggml_d3d12_layernorm_f32_dxil.h") &&                       \
+                          __has_include(                                              \
+                              "ggml_d3d12_gelu_f32_dxil.h") &&                        \
+                              __has_include("ggml_d3d12_mul_broadcast_f32_dxil.h") && \
+                                            __has_include("ggml_d3d12_add_broadcast_f32_dxil.h")
             #define XLLAMA_D3D12_HAS_VISION_OPS 1
+            #include "ggml_d3d12_add_broadcast_f32_dxil.h"
             #include "ggml_d3d12_gelu_f32_dxil.h"
             #include "ggml_d3d12_layernorm_f32_dxil.h"
             #include "ggml_d3d12_mul_broadcast_f32_dxil.h"
@@ -1047,8 +1050,8 @@ struct Gpu {
     // Q4_0 F32X: X is read as raw F32 from u1; no CPU q8 quantization.
     ComPtr<ID3D12PipelineState> pso_gemm_q40_f32x, pso_mmv_q40_f32x[2];
     ComPtr<ID3D12PipelineState> pso_gemm_q4k_f32x, pso_mmv_q4k_f32x[2];
-    ComPtr<ID3D12PipelineState> pso_ln, pso_gelu, pso_mulbcast;
-    bool ln_ready = false, gelu_ready = false, mulbcast_ready = false;
+    ComPtr<ID3D12PipelineState> pso_ln, pso_gelu, pso_mulbcast, pso_addbcast;
+    bool ln_ready = false, gelu_ready = false, mulbcast_ready = false, addbcast_ready = false;
     ComPtr<ID3D12PipelineState> pso_gemm_q80_f32x, pso_mmv_q80_f32x[2];
     ComPtr<ID3D12PipelineState> pso_gemm_f16_f32x, pso_mmv_f16_f32x[2];
     bool vision = false;
@@ -1629,6 +1632,8 @@ bool init_gpu(Gpu& g) {
         g.gelu_ready = make_v(kGgmlD3d12GeluF32Dxil, kGgmlD3d12GeluF32DxilSize, "gelu", g.pso_gelu);
         g.mulbcast_ready = make_v(kGgmlD3d12MulBcastF32Dxil, kGgmlD3d12MulBcastF32DxilSize,
                                   "mul_broadcast", g.pso_mulbcast);
+        g.addbcast_ready = make_v(kGgmlD3d12AddBcastF32Dxil, kGgmlD3d12AddBcastF32DxilSize,
+                                  "add_broadcast", g.pso_addbcast);
     }
         #endif
         #ifdef XLLAMA_D3D12_HAS_FA
@@ -2623,7 +2628,8 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                     else if (op.elem == 15)
                         cl->SetPipelineState(g.pso_gelu.Get());
                     else if (op.elem == 16)
-                        cl->SetPipelineState(g.pso_mulbcast.Get());
+                        cl->SetPipelineState(
+                            (node->op == GGML_OP_ADD ? g.pso_addbcast : g.pso_mulbcast).Get());
                     else
                         cl->SetPipelineState(g.pso_elem_add.Get());
                     cl->SetComputeRoot32BitConstants(0, 8, c, 0);
@@ -4098,7 +4104,7 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
         const ggml_tensor* a = op->src[0];
         const ggml_tensor* b = op->src[1];
         if (is_bcast_bin(op)) {
-            return gpu().vision && (gpu().elem_mask & 16u) != 0 && gpu().mulbcast_ready &&
+            return gpu().vision && (gpu().elem_mask & 16u) != 0 && gpu().addbcast_ready &&
                    f32_host(a) && f32_host(b);
         }
         if (is_elem_add(op)) {
