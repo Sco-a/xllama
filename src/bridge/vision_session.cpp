@@ -201,9 +201,13 @@ bool vision_load(const std::string& gguf_path, const std::string& mmproj_path, s
         // d3d12-vision-cpu.txt forces the vision LLM onto the CPU while the
         // mtmd encoder is CPU anyway; used to isolate backend failures.
         const bool vision_cpu = d3d12_flag_enabled(read_local_text("d3d12-vision-cpu.txt"));
-        const int applied = vision_cpu ? 0
-                                       : apply_gguf_gpu_layers(kVisionAllLayers, mp, gguf_path,
-                                                               /*allow_q8_tied_embd=*/true);
+        // The Q8_0 matmul PSOs only exist with f32x; without them a Q8_0 tied
+        // embedding in D3D12_Weights would be unreadable by the CPU fallback.
+        const bool allow_q8_tied = d3d12_flag_enabled(read_local_text("d3d12-f32x.txt"));
+        const int applied = vision_cpu
+                                ? 0
+                                : apply_gguf_gpu_layers(kVisionAllLayers, mp, gguf_path,
+                                                        /*allow_q8_tied_embd=*/allow_q8_tied);
         log_output(std::string("[xllama] vision: llm_gpu=") + (applied > 0 ? "1" : "0") + "\n");
         int n_ctx = gguf_context_length(gguf_path);
         const int model_ctx = n_ctx;

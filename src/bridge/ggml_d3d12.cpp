@@ -2886,10 +2886,14 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         cl->Dispatch(static_cast<UINT>((op.sc_d * op.sc_e + 255) / 256), 1, 1);
                     else if (op.elem == 17)
                         cl->Dispatch(static_cast<UINT>((op.total + 255) / 256), 1, 1);
-                    else if (op.elem == 18)
+                    else if (op.elem == 18) {
+                        // The IM2COL shader reads the image through t0; src[0]
+                        // is the patch weight. The generic t0 binding above
+                        // points at src[0], so rebind the image here.
+                        cl->SetComputeRootShaderResourceView(1, tensor_va(node->src[1]));
                         cl->Dispatch(static_cast<UINT>((node->ne[0] + 127) / 128),
                                      static_cast<UINT>(node->ne[2] * node->ne[1]), 1);
-                    else if (op.elem == 8)
+                    } else if (op.elem == 8)
                         cl->Dispatch(op.sc_t, static_cast<UINT>((op.sc_e + 15) / 16), 1);
                     else if (op.elem == 12)
                         cl->Dispatch(static_cast<UINT>((op.sc_d + 255) / 256),
