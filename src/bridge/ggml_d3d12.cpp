@@ -934,6 +934,10 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
             #define XLLAMA_D3D12_HAS_FA 1
             #include "ggml_d3d12_flash_attn_f16_dxil.h"
         #endif
+        #if __has_include("ggml_d3d12_copy_strided3d_f32_dxil.h")
+            #define XLLAMA_D3D12_HAS_COPY3D 1
+            #include "ggml_d3d12_copy_strided3d_f32_dxil.h"
+        #endif
         #if __has_include("ggml_d3d12_set_rows_f32_f16_dxil.h") &&               \
                           __has_include("ggml_d3d12_copy_strided_f32_dxil.h") && \
                                         __has_include("ggml_d3d12_concat_f32_dxil.h")
@@ -1075,8 +1079,8 @@ struct Gpu {
     ComPtr<ID3D12PipelineState> pso_rmsnorm, pso_silu, pso_elem_add, pso_mul, pso_ssm_conv;
     ComPtr<ID3D12PipelineState> pso_softmax, pso_swiglu, pso_fa;
     // C8: KV/state writes in the graph's submission, opt-in until text is gated.
-    ComPtr<ID3D12PipelineState> pso_set_rows, pso_copy_strided, pso_concat;
-    bool kv_ops = false, kv_ops_ready = false;
+    ComPtr<ID3D12PipelineState> pso_set_rows, pso_copy_strided, pso_copy_strided3d, pso_concat;
+    bool kv_ops = false, kv_ops_ready = false, copy3d_ready = false;
     ComPtr<ID3D12PipelineState> pso_shortconv_fused, pso_shortconv_state;
     bool shortconv_fused = false, shortconv_fused_ready = false;
     bool flash_attn = false, fa_ready = false;
@@ -1682,14 +1686,19 @@ bool init_gpu(Gpu& g) {
         const bool cc = make_kv_pso(kGgmlD3d12ConcatF32Dxil, kGgmlD3d12ConcatF32DxilSize, "concat",
                                     g.pso_concat);
         g.kv_ops_ready = sr && cp && cc;
+            #ifdef XLLAMA_D3D12_HAS_COPY3D
+        g.copy3d_ready =
+            make_kv_pso(kGgmlD3d12CopyStrided3dF32Dxil, kGgmlD3d12CopyStrided3dF32DxilSize,
+                        "copy_strided3d", g.pso_copy_strided3d);
+            #endif
     }
         #else
     if (g.kv_ops)
         log_output("[xllama] d3d12: KV op blobs absent; knob ignored\n");
     g.kv_ops = false;
         #endif
-    log_output(std::string("[xllama] d3d12: kv_ops=") + (g.kv_ops ? "1" : "0") +
-               " kv_ready=" + (g.kv_ops_ready ? "1" : "0") + "\n");
+    log_output(std::string("[xllama] d3d12: kv_ops=") + (g.kv_ops ? "1" : "0") + " kv_ready=" +
+               (g.kv_ops_ready ? "1" : "0") + " copy3d=" + (g.copy3d_ready ? "1" : "0") + "\n");
         #ifdef XLLAMA_D3D12_HAS_SHORTCONV_FUSED
     if (g.shortconv_fused && g.kv_ops_ready && g.ssmconv) {
         const auto make_sc_pso = [&](const void* blob, std::size_t size, const char* name,
@@ -2593,6 +2602,15 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         // The shader reads the packed C/N from u1; the cbuffer
                         // dword layout is not stable under fxc /Od on GCN2.
                         c[0] = 0;
+                    } else if (op.elem == 17) {
+                        c[0] = op.sc_d;
+                        c[1] = op.sc_e;
+                        c[2] = op.sc_t;
+                        c[3] = op.sc_s;
+                        c[4] = op.eps_bits;
+                        c[5] = op.fa_dk;
+                        c[6] = op.total;
+                        c[7] = op.fa_mask_stride;
                     } else {
                         c[0] = op.elem == 1 ? static_cast<std::uint32_t>(node->ne[0])
                                             : (op.elem == 5 ? op.sc_d : op.total);
@@ -2620,6 +2638,8 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         cl->SetPipelineState(g.pso_copy_strided.Get());
                     else if (op.elem == 11)
                         cl->SetPipelineState(g.pso_concat.Get());
+                    else if (op.elem == 17)
+                        cl->SetPipelineState(g.pso_copy_strided3d.Get());
                     else if (op.elem == 12)
                         cl->SetPipelineState(g.pso_shortconv_fused.Get());
                     else if (op.elem == 13)
@@ -2640,7 +2660,7 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                                        : (op.staged ? xq_va + op.xq_off : tensor_va(node->src[0]));
                     cl->SetComputeRootShaderResourceView(1, src0_va);
                     if (op.elem == 3 || op.elem == 4 || op.elem == 5 || op.elem == 6 ||
-                        op.elem == 14 || op.elem == 16 || op.elem >= 9) {
+                        op.elem == 14 || op.elem == 16 || (op.elem >= 9 && op.elem != 17)) {
                         if (g.t1_param < 0) {
                             missing_pso = true;
                             return;
@@ -2705,6 +2725,8 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         cl->Dispatch(static_cast<UINT>((op.total + 127) / 128), 1, 1);
                     else if (op.elem == 16)
                         cl->Dispatch(static_cast<UINT>((op.sc_d * op.sc_e + 255) / 256), 1, 1);
+                    else if (op.elem == 17)
+                        cl->Dispatch(static_cast<UINT>((op.total + 255) / 256), 1, 1);
                     else if (op.elem == 8)
                         cl->Dispatch(32, static_cast<UINT>((op.sc_e + 15) / 16), 1);
                     else if (op.elem == 12)
@@ -3206,10 +3228,26 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 o.sc_s = static_cast<std::uint32_t>(a->nb[1] / sizeof(float));
                 o.eps_bits = static_cast<std::uint32_t>(second->nb[0] / sizeof(float));
                 o.fa_dk = static_cast<std::uint32_t>(second->nb[1] / sizeof(float));
+            } else if (a->ne[2] > 1) {
+                // 3D strided copy: ne0/1/2 and nb0/1/2 in floats, total and
+                // the last valid source index. The destination is contiguous.
+                o.elem = 17;
+                o.sc_d = static_cast<std::uint32_t>(a->ne[0]);
+                o.sc_e = static_cast<std::uint32_t>(a->ne[1]);
+                o.sc_t = static_cast<std::uint32_t>(a->ne[2]);
+                o.sc_s = static_cast<std::uint32_t>(a->nb[0] / sizeof(float));
+                o.eps_bits = static_cast<std::uint32_t>(a->nb[1] / sizeof(float));
+                o.fa_dk = static_cast<std::uint32_t>(a->nb[2] / sizeof(float));
+                o.total = static_cast<std::uint32_t>(ggml_nelements(a));
+                // src_last is the largest byte offset/4, not total-1: a sparse
+                // 3x4x5 view with nb [4,48,240] reaches 278 while total is 60.
+                o.fa_mask_stride =
+                    static_cast<std::uint32_t>((a->ne[0] - 1) * a->nb[0] / sizeof(float) +
+                                               (a->ne[1] - 1) * a->nb[1] / sizeof(float) +
+                                               (a->ne[2] - 1) * a->nb[2] / sizeof(float));
             } else {
                 // The 2D copy shader has no nb[2]/nb[3]; dev_supports_op only
                 // admits a contiguous 2D source, so nelements is ne0*ne1.
-                GGML_ASSERT(a->ne[2] <= 1 && a->ne[3] <= 1);
                 o.sc_d = static_cast<std::uint32_t>(a->ne[0]);
                 o.sc_e = static_cast<std::uint32_t>(a->ne[1]);
                 o.sc_t = static_cast<std::uint32_t>(a->nb[1] / sizeof(float));
@@ -4083,12 +4121,20 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
         const auto ours = [](const ggml_tensor* t) {
             return !t->buffer || t->buffer->buft == &kHostBuft;
         };
+        const std::int64_t total = ggml_nelements(src);
+        const bool src3d = src->ne[2] > 1;
+        if (src3d) {
+            if (!gpu().copy3d_ready || src->ne[3] > 1 || op->ne[3] > 1 ||
+                src->nb[2] % sizeof(float) != 0)
+                return false;
+        } else if (!gpu().pso_copy_strided || !ggml_is_contiguous(src) || src->ne[2] > 1 ||
+                   src->ne[3] > 1 || op->ne[2] > 1 || op->ne[3] > 1) {
+            return false;
+        }
         return ours(src) && ours(op) && src->nb[0] == sizeof(float) &&
-               src->nb[1] % sizeof(float) == 0 && op->ne[2] <= 1 && op->ne[3] <= 1 &&
-               ggml_is_contiguous(src) && src->ne[2] <= 1 && src->ne[3] <= 1 && src->ne[0] > 0 &&
-               src->ne[1] > 0 && ggml_nelements(src) == ggml_nelements(op) &&
-               src->ne[0] * src->ne[1] <=
-                   static_cast<std::int64_t>(kD3d12MaxGroups) * kD3d12CopyThreads;
+               src->nb[1] % sizeof(float) == 0 && src->ne[0] > 0 && src->ne[1] > 0 && total > 0 &&
+               total == ggml_nelements(op) &&
+               total <= static_cast<std::int64_t>(kD3d12MaxGroups) * kD3d12CopyThreads;
     }
     case GGML_OP_CONCAT: {
         if (!gpu().kv_ops_ready)
