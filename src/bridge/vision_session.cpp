@@ -53,6 +53,11 @@ namespace {
 // the console budget leaves room for 8192. The model GGUF still caps it.
 constexpr int kVisionCtxCap = 8192;
 constexpr int kVisionBatchCap = 512;
+// Game mode leaves six of the eight cores to the app; ggml livelocks at
+// t7/t8 (platform.h), so six is the ceiling for the CPU encoder and the CPU
+// fallback nodes. The process reports four through hardware_concurrency(), so
+// set it explicitly instead of relying on llama.cpp's min(4, hw) default.
+constexpr int kVisionCpuThreads = 6;
 // More than any current model's layer count; llama.cpp clamps to n_layer.
 constexpr int kVisionAllLayers = 1024;
 // A tiny compressed PNG can expand to hundreds of MB of RGB in the decoder.
@@ -205,6 +210,8 @@ bool vision_load(const std::string& gguf_path, const std::string& mmproj_path, s
         cp.n_ctx = static_cast<uint32_t>(n_ctx);
         cp.n_batch = static_cast<uint32_t>(std::min(kVisionBatchCap, n_ctx));
         cp.n_ubatch = cp.n_batch;
+        cp.n_threads = kVisionCpuThreads;
+        cp.n_threads_batch = kVisionCpuThreads;
         apply_gguf_gpu_context(applied, cp, /*outputs_max=*/1);
         log_output(
             std::string("[xllama] vision: ctx=") + std::to_string(n_ctx) +
@@ -260,7 +267,7 @@ bool vision_load(const std::string& gguf_path, const std::string& mmproj_path, s
         log_output(std::string("[xllama] vision: encoder_gpu=") + (encoder_gpu ? "1" : "0") + "\n");
         vp.print_timings = false;
         vp.warmup = false;
-        vp.n_threads = detect_threads_llama();
+        vp.n_threads = kVisionCpuThreads;
         vp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_DISABLED;
         mtmd_context* raw_mctx = mtmd_init_from_file(mmproj_path.c_str(), r.state.model.get(), vp);
         if (!raw_mctx)
