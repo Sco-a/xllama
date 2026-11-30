@@ -250,8 +250,8 @@ HttpRequest read_request(StreamSocket const& socket) {
     // from the bytes of the head the framing parser already accepted, before
     // the body is read: a 401 never needs the body or an inference slot.
     const std::size_t head_bytes = std::min(head.body_start, data.size());
-    req.authorization.assign(::xllama::http_header_value(
-        std::string_view(data.data(), head_bytes), "Authorization"));
+    req.authorization.assign(
+        ::xllama::http_header_value(std::string_view(data.data(), head_bytes), "Authorization"));
 
     const auto body_deadline = clock::now() + ::xllama::kHttpBodyDeadline;
     while (data.size() - head.body_start < head.content_length) {
@@ -2150,6 +2150,16 @@ std::string models_json() {
         m.has_sampling = !m.embedding && m.kind != "diffusion";
         // What /api/chat and /api/generate accept (api_ollama.h).
         m.ollama_chat = ::xllama::ollama_chat_model(id, m.kind == "gguf", m.embedding);
+        // Image input on /v1/chat/completions: the catalogue names a vision
+        // projector either explicitly (mmproj) or as a files[].role.
+        m.vision = false;
+        if (entry && !m.embedding) {
+            if (!entry->mmproj.empty())
+                m.vision = true;
+            for (const auto& file : entry->files)
+                if (file.role == L"mmproj")
+                    m.vision = true;
+        }
         m.sampling =
             ::xllama::resolve_sampling(entry ? entry->sampling : ::xllama::SamplingOverrides{});
         models.push_back(std::move(m));
@@ -2217,8 +2227,7 @@ std::string props_json() {
     root.Insert(L"total_slots", JsonValue::CreateNumberValue(1));
     const auto snapshot = activity().snapshot();
     root.Insert(L"is_busy", JsonValue::CreateBooleanValue(snapshot.in_flight.has_value()));
-    root.Insert(L"requests",
-                JsonValue::CreateNumberValue(static_cast<double>(snapshot.requests)));
+    root.Insert(L"requests", JsonValue::CreateNumberValue(static_cast<double>(snapshot.requests)));
     root.Insert(L"ok", JsonValue::CreateNumberValue(static_cast<double>(snapshot.ok)));
     root.Insert(L"failed", JsonValue::CreateNumberValue(static_cast<double>(snapshot.failed)));
     root.Insert(L"busy", JsonValue::CreateNumberValue(static_cast<double>(snapshot.busy)));
@@ -2236,13 +2245,12 @@ std::string props_json() {
         root.Insert(L"n_ctx", JsonValue::CreateNumberValue(n_ctx));
 
     JsonObject reasoning;
-    reasoning.Insert(L"default",
-                     JsonValue::CreateBooleanValue(::xllama::model_is_thinking(model)));
+    reasoning.Insert(L"default", JsonValue::CreateBooleanValue(::xllama::model_is_thinking(model)));
     reasoning.Insert(L"control", JsonValue::CreateBooleanValue(
                                      ::xllama::model_supports_reasoning_control(model)));
     JsonObject levels{nullptr}; // documented in api_discovery.h; C5 owns the budget
-    if (JsonObject::TryParse(
-            winrt::to_hstring(std::string(::xllama::api_reasoning_levels_json())), levels) &&
+    if (JsonObject::TryParse(winrt::to_hstring(std::string(::xllama::api_reasoning_levels_json())),
+                             levels) &&
         levels != nullptr)
         reasoning.Insert(L"levels", levels);
     root.Insert(L"reasoning", reasoning);
@@ -2262,8 +2270,7 @@ std::string handle_tokenize(const std::string& body, const char*& status) {
     if (!root.HasKey(L"content") ||
         root.GetNamedValue(L"content").ValueType() != JsonValueType::String) {
         status = "400 Bad Request";
-        return error_json_ex("'content' must be a string", 400, "invalid_request_error",
-                             "content");
+        return error_json_ex("'content' must be a string", 400, "invalid_request_error", "content");
     }
     const std::string text = winrt::to_string(root.GetNamedString(L"content"));
     if (text.size() > ::xllama::kHttpMaxBody) {
@@ -2347,9 +2354,8 @@ std::string handle_apply_template(const std::string& body, const char*& status) 
     }
     const std::string system =
         plain.system.empty() ? std::string(::xllama::kDefaultSystemPrompt) : plain.system;
-    const std::string prompt =
-        ::xllama::chat_format_for(model, reasoning.thinking)
-            .render_prompt(system, plain.history, plain.final_user);
+    const std::string prompt = ::xllama::chat_format_for(model, reasoning.thinking)
+                                   .render_prompt(system, plain.history, plain.final_user);
     JsonObject out;
     out.Insert(L"model", JsonValue::CreateStringValue(winrt::to_hstring(model)));
     out.Insert(L"prompt", JsonValue::CreateStringValue(winrt::to_hstring(prompt)));
@@ -2843,6 +2849,14 @@ std::string catalog_list_json() {
         e.pullable = ::xllama::api_pull_model_allowed(pull_descriptor(entry, trust)) &&
                      pull_entry_loads_as_bundled(entry, effective_manifest);
         e.embedding = ::xllama::role_is_embedding(e.role);
+        e.vision = false;
+        if (!e.embedding) {
+            if (!entry.mmproj.empty())
+                e.vision = true;
+            for (const auto& file : entry.files)
+                if (file.role == L"mmproj")
+                    e.vision = true;
+        }
         e.reasoning = ::xllama::model_is_thinking(e.id);
         e.has_sampling = !e.embedding;
         e.sampling = ::xllama::resolve_sampling(entry.sampling);
@@ -3117,25 +3131,24 @@ ChatDispatchResult dispatch_chat(JsonObject const& root, const std::string& body
     };
     if (!accepts_response_format(root)) {
         out.status = "400 Bad Request";
-        out.body = native_native
-                       ? ollama_error_json(
-                             "response_format must be an object with only type 'text'")
-                       : error_json("response_format must be an object with only type 'text'",
-                                    "unsupported_response_format", "response_format");
+        out.body =
+            native_native
+                ? ollama_error_json("response_format must be an object with only type 'text'")
+                : error_json("response_format must be an object with only type 'text'",
+                             "unsupported_response_format", "response_format");
         return out;
     }
     if (const std::string error = check_context_override(root); !error.empty()) {
         out.status = "400 Bad Request";
-        out.body = native_native
-                       ? ollama_error_json(error)
-                       : error_json(error, "invalid_value", "options.num_ctx");
+        out.body = native_native ? ollama_error_json(error)
+                                 : error_json(error, "invalid_value", "options.num_ctx");
         return out;
     }
     // reasoning_effort / chat_template_kwargs.enable_thinking (and Ollama's
     // `think`): a switch the model cannot honour is the client's error, so it
     // is refused before compute admission.
-    const ::xllama::ReasoningDecision reasoning = ::xllama::decide_reasoning(
-        request_model(root), ::xllama::read_reasoning_fields(body));
+    const ::xllama::ReasoningDecision reasoning =
+        ::xllama::decide_reasoning(request_model(root), ::xllama::read_reasoning_fields(body));
     if (!reasoning.error.empty()) {
         out.status = "400 Bad Request";
         out.body = native_native ? ollama_error_json(reasoning.error)
@@ -3186,8 +3199,8 @@ ChatDispatchResult dispatch_chat(JsonObject const& root, const std::string& body
             if (native_native && out.status[0] != '2' && !out.body.empty())
                 out.body = ollama_error_json(error_text(out.body));
         } catch (...) {
-            const ::xllama::ApiFailureReply failure = reply_for_current_exception(
-                "chat", "malformed request body", "internal error");
+            const ::xllama::ApiFailureReply failure =
+                reply_for_current_exception("chat", "malformed request body", "internal error");
             out.status = failure.status;
             out.body = failure_json(failure.message);
         }
@@ -3336,9 +3349,9 @@ void handle_connection(StreamSocket const& socket, uint64_t generation) {
             const bool stream = native ? native->stream : root.GetNamedBoolean(L"stream", false);
             // All remaining checks, admission and generation are shared with
             // the TV chat (server_local_chat) through this one dispatcher.
-            const ChatDispatchResult dispatched = dispatch_chat(
-                root, body, stream, native ? &*native : nullptr, response, &socket, generation,
-                false, nullptr, native_generate ? "generate" : "chat");
+            const ChatDispatchResult dispatched =
+                dispatch_chat(root, body, stream, native ? &*native : nullptr, response, &socket,
+                              generation, false, nullptr, native_generate ? "generate" : "chat");
             // A streamed reply already owns the socket; its error event, if
             // any, was written there. Never write a second HTTP response.
             if (dispatched.streamed)
@@ -3627,9 +3640,9 @@ LocalChatResult server_local_chat(const std::string& body, std::atomic<bool>* st
         generation = g_generation;
     }
     ChatResponse response;
-    const ChatDispatchResult dispatched = dispatch_chat(safe, canonical, /*stream=*/false, nullptr,
-                                                        response, nullptr, generation,
-                                                        /*local=*/true, stop, "local");
+    const ChatDispatchResult dispatched =
+        dispatch_chat(safe, canonical, /*stream=*/false, nullptr, response, nullptr, generation,
+                      /*local=*/true, stop, "local");
     out.http_code = http_code(dispatched.status);
     out.json = dispatched.body;
     ::xllama::log_output(std::string("[xllama] api: local chat | HTTP ") +
