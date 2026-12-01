@@ -465,7 +465,7 @@ std::unique_ptr<Session> create_ort(const SessionParams& sp, std::string* err) {
 
     #include "decode_loop.h" // shared prefill + generation loops; needs llama.h
     #include "llama_gpu.h"
-    #include "sampler_chain.h"    // shared sampler chain (#125); needs llama.h
+    #include "sampler_chain.h" // shared sampler chain (#125); needs llama.h
     #include "xllama/ggml_d3d12.h"
     #include "xllama/llama_raii.h"
     #include "xllama/memory_admission.h"
