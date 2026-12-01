@@ -4730,8 +4730,11 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
         std::memcpy(&scale, op->op_params, sizeof(scale));
         std::memcpy(&max_bias, op->op_params + 1, sizeof(max_bias));
         std::memcpy(&softcap, op->op_params + 2, sizeof(softcap));
+        // clip.cpp emits ggml_flash_attn_ext with the default precision; the
+        // shader always accumulates in F32, so DEFAULT is safe there too.
         if (max_bias != 0.0f || softcap != 0.0f ||
-            op->op_params[3] != static_cast<int32_t>(GGML_PREC_F32))
+            (op->op_params[3] != static_cast<int32_t>(GGML_PREC_F32) &&
+             op->op_params[3] != static_cast<int32_t>(GGML_PREC_DEFAULT)))
             return false;
         // Q/K/V are strided views in production (r47 §1). The strided shader
         // reads them in place, so the byte strides must keep the Load4/Load2
