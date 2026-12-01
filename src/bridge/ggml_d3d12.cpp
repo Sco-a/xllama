@@ -3224,9 +3224,11 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         cl->SetComputeRootShaderResourceView(static_cast<UINT>(g.fa_v_param),
                                                              op.fa_v_off ? xq_va + op.fa_v_off
                                                                          : tensor_va(node->src[2]));
-                        cl->SetComputeRootShaderResourceView(static_cast<UINT>(g.fa_mask_param),
-                                                             op.b_off ? xq_va + op.b_off
-                                                                      : tensor_va(node->src[3]));
+                        cl->SetComputeRootShaderResourceView(
+                            static_cast<UINT>(g.fa_mask_param),
+                            op.b_off ? xq_va + op.b_off
+                                     : (node->src[3] ? tensor_va(node->src[3])
+                                                     : tensor_va(node->src[0])));
                     }
                     cl->SetComputeRootUnorderedAccessView(2, tensor_va(node));
                     if (op.elem == 12 || op.elem == 13)
@@ -3914,7 +3916,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             o.sc_d = static_cast<std::uint32_t>(k->ne[1]);    // n_kv
             o.sc_e = static_cast<std::uint32_t>(node->ne[2]); // N
             o.fa_dk = static_cast<std::uint32_t>(q->ne[0]);
-            o.fa_mask_stride = static_cast<std::uint32_t>(mask->nb[1]);
+            o.fa_mask_stride = mask ? static_cast<std::uint32_t>(mask->nb[1]) : 0;
             o.sc_t = static_cast<std::uint32_t>(q->ne[2]); // n_head
             o.sc_s = static_cast<std::uint32_t>(k->ne[2]); // n_head_kv
             o.total = static_cast<std::uint32_t>(q->ne[2] * node->ne[2]);
@@ -3936,8 +3938,8 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             o.fa_c[9] = static_cast<std::uint32_t>(k->nb[2]);
             o.fa_c[10] = static_cast<std::uint32_t>(v->nb[1]);
             o.fa_c[11] = static_cast<std::uint32_t>(v->nb[2]);
-            o.fa_c[12] = static_cast<std::uint32_t>(mask->nb[1]);
-            o.fa_c[13] = 1;
+            o.fa_c[12] = mask ? static_cast<std::uint32_t>(mask->nb[1]) : 0;
+            o.fa_c[13] = mask ? 1u : 0u;
             // No CPU pack: submit_ops binds Q/K/V/mask as their tensor VAs.
             // The ROPE/SET_ROWS writes in this command list are ordered by the
             // UAV barrier before the FA dispatch.
@@ -4724,7 +4726,7 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
         const ggml_tensor* k = op->src[1];
         const ggml_tensor* v = op->src[2];
         const ggml_tensor* mask = op->src[3];
-        if (!q || !k || !v || !mask || op->src[4] != nullptr)
+        if (!q || !k || !v || op->src[4] != nullptr)
             return false;
         float scale = 1.0f, max_bias = 0.0f, softcap = 0.0f;
         std::memcpy(&scale, op->op_params, sizeof(scale));
@@ -4757,6 +4759,12 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
             return false;
         const std::int64_t n_tokens = q->ne[1], n_kv = k->ne[1];
         const std::int64_t n_head = q->ne[2], n_head_kv = k->ne[2];
+        // The CLIP encoder calls ggml_flash_attn_ext with no mask
+        // (bidirectional full attention); the text/vision LLM always masks.
+        const bool mask_ok =
+            !mask || (view_host(mask, GGML_TYPE_F16, sizeof(std::uint16_t)) &&
+                      mask->ne[0] == n_kv && mask->nb[1] == n_kv * sizeof(std::uint16_t) &&
+                      mask->ne[1] == n_tokens && mask->ne[2] == 1 && mask->ne[3] <= 1);
         const bool ok =
             op->type == GGML_TYPE_F32 && ggml_is_contiguous(op) &&
             view_host(q, GGML_TYPE_F32, sizeof(float)) && q->ne[0] == dk && n_head > 0 &&
@@ -4766,9 +4774,7 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
             k->ne[2] == n_head_kv && k->ne[3] == 1 && k->nb[1] % 4 == 0 && k->nb[2] % 4 == 0 &&
             v->ne[0] == dk &&
             v->ne[2] == n_head_kv && v->ne[3] == 1 && v->ne[1] == n_kv && v->nb[1] % 4 == 0 &&
-            v->nb[2] % 4 == 0 && view_host(mask, GGML_TYPE_F16, sizeof(std::uint16_t)) &&
-            mask->ne[0] == n_kv && mask->nb[1] == n_kv * sizeof(std::uint16_t) &&
-            mask->ne[1] == n_tokens && mask->ne[2] == 1 && mask->ne[3] <= 1 && op->ne[0] == dk &&
+            v->nb[2] % 4 == 0 && mask_ok && op->ne[0] == dk &&
             op->ne[1] == n_head && op->ne[2] == n_tokens && op->ne[3] == 1;
         if (ok) {
             // Gate 0 (r47): prove the production strides reached the GPU path,
@@ -4784,7 +4790,7 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
                               static_cast<long long>(q->nb[1]), static_cast<long long>(q->nb[2]),
                               static_cast<long long>(k->nb[1]), static_cast<long long>(k->nb[2]),
                               static_cast<long long>(v->nb[1]), static_cast<long long>(v->nb[0]),
-                              static_cast<long long>(mask->nb[1]));
+                              static_cast<long long>(mask ? mask->nb[1] : 0));
                 log_output(msg);
             }
         }
