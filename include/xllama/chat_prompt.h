@@ -44,6 +44,15 @@ inline constexpr const char kMistralDirectSystem[] =
     "Você é a Sarah, uma assistente de IA prestativa. Responda em português brasileiro, "
     "de forma direta. Formate a resposta em Markdown e use LaTeX para equações matemáticas. "
     "Escreva a resposta no mesmo idioma da entrada.";
+
+// Tool proposals: the GGUF Jinja lists the tools but does not spell out the
+// call syntax, and the 3B does not infer it. This system is used when the
+// client sends no system message; a client system still wins.
+inline constexpr const char kMistralToolSystem[] =
+    "Você é a Sarah, uma assistente de IA prestativa. Responda em português brasileiro. "
+    "Quando a tarefa exigir uma ferramenta, emita a chamada no formato exato "
+    "[TOOL_CALLS]nome_da_ferramenta[ARGS]{json} e não invente o resultado. "
+    "Fora da chamada, responda de forma curta.";
 // Applied when catalogue role is "coding" and the user has not set a custom system.
 inline constexpr const char kCodingSystemPrompt[] =
     "You are a concise coding assistant. Prefer correct, complete code and brief explanations.";

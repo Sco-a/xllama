@@ -1535,7 +1535,12 @@ std::string handle_tool_proposal_locked(JsonObject const& root, ::xllama::ToolRe
     if (!has_system) {
         ::xllama::ChatMessage system;
         system.role = ::xllama::ChatRole::System;
-        system.content = ::xllama::default_system_for(model, model_is_coding, thinking);
+        // The 3B does not infer the tool-call syntax from the Jinja's tool
+        // list alone; the explicit format line is what makes it emit
+        // [TOOL_CALLS]name[ARGS]{…}. A client system still wins.
+        system.content = ::xllama::model_is_mistral(model)
+                             ? ::xllama::kMistralToolSystem
+                             : ::xllama::default_system_for(model, model_is_coding, thinking);
         request.messages.insert(request.messages.begin(), std::move(system));
     }
 

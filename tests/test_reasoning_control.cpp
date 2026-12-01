@@ -249,6 +249,8 @@ TEST_CASE("reasoning control: Mistral / Ministral square thinking") {
     const std::string id = "ministral-3-3b-reasoning-2512-q4km";
     // The default system is Sarah, in Brazilian Portuguese, on every surface.
     CHECK(std::string(kDefaultSystemPrompt).find("Sarah") != std::string::npos);
+    CHECK(std::string(kMistralToolSystem).find("[TOOL_CALLS]") != std::string::npos);
+    CHECK(std::string(kMistralToolSystem).find("Sarah") != std::string::npos);
     CHECK(default_system_for(id, false) == kMistralReasoningSystem);
     CHECK(default_system_for(id, true) == kCodingSystemPrompt);
 
