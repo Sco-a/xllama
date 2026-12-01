@@ -3322,11 +3322,17 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                     const bool q8 = w->type == GGML_TYPE_Q8_0;
                     const bool f32rows = w->type == GGML_TYPE_F32;
                     const std::int64_t chunk = f32rows ? kD3d12Chunk : (q8 ? 32 : kD3d12Chunk);
+                    const bool repack_q6k = gpu().repack_q6k && w->type == GGML_TYPE_Q6_K &&
+                                            !(w->name[0] && std::strstr(w->name, "token_embd"));
+                    const std::uint32_t wrow =
+                        repack_q6k
+                            ? static_cast<std::uint32_t>((w->ne[0] / kD3d12Chunk) * 212)
+                            : static_cast<std::uint32_t>(w->nb[1]);
                     const std::uint32_t c[8] = {
                         static_cast<std::uint32_t>(node->ne[1]),
                         static_cast<std::uint32_t>(w->ne[0]),
                         static_cast<std::uint32_t>(w->ne[0] / chunk),
-                        static_cast<std::uint32_t>(w->nb[1]),
+                        wrow,
                         0,
                         static_cast<std::uint32_t>(node->nb[1] / sizeof(float)),
                         0,
