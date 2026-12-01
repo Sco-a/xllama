@@ -168,6 +168,15 @@ inline int apply_gguf_gpu_layers(int requested, llama_model_params& mparams,
         log_output(std::string("[xllama] gguf gpu layers: ") + (has_output ? "vision" : "tied") +
                    " token_embd in D3D12_Weights\n");
     }
+    if (allow_q8_tied_embd) {
+        // The SmolVLM LLM is Q8_0/F16: every immutable weight belongs in the
+        // DEFAULT heap, not the 0.4x-bandwidth D3D12_Host heap.
+        static llama_model_tensor_buft_override vision_all[] = {{".*", nullptr},
+                                                                {nullptr, nullptr}};
+        vision_all[0].buft = ggml_d3d12_weights_buft();
+        mparams.tensor_buft_overrides = vision_all;
+        log_output("[xllama] gguf gpu layers: vision weights in D3D12_Weights\n");
+    }
     log_gguf_ws("after d3d12 init");
     log_output("[xllama] gguf gpu layers: " + std::to_string(requested) + " on D3D12\n");
     return requested;

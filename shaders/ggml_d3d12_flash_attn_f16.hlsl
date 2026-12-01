@@ -52,6 +52,7 @@ groupshared float p[QT][17];
 groupshared float mrow[QT];
 groupshared float lrow[QT];
 groupshared float alpha[QT];
+groupshared uint tile_any;
 
 float ldf16_byte(ByteAddressBuffer B, uint byte_off) {
     const uint w = B.Load(byte_off & ~3u);
@@ -96,7 +97,30 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
     float acc4 = 0.0f, acc5 = 0.0f, acc6 = 0.0f, acc7 = 0.0f;
 #endif
 
+    // The causal mask is -inf after the active prefix.  The last query row of
+    // this group has the longest prefix; if its 16 mask entries are all -inf,
+    // every row is masked for this tile and all later tiles.  Check before
+    // loading K/V, which is the expensive part (n_kv is the padded cache:
+    // 256..8192 even when only a few dozen tokens are active).
+    const uint last_row = min(QT - 1u, (N - 1u) - tile * QT);
+    const uint last_token = tile * QT + last_row;
+
     for (uint kv0 = 0u; kv0 < n_kv; kv0 += KVSTEP) {
+        if (has_mask != 0u) {
+            if (tid == last_row * 16u) {
+                uint any = 0u;
+                [unroll]
+                for (uint s = 0u; s < KVSTEP; ++s) {
+                    if ((kv0 + s) < n_kv &&
+                        ldf16_byte(Mask, last_token * m_nb1 + (kv0 + s) * 2u) > -60000.0f)
+                        any = 1u;
+                }
+                tile_any = any;
+            }
+            GroupMemoryBarrierWithGroupSync();
+            if (tile_any == 0u)
+                break;
+        }
         const uint kv_local = tid >> 4;
         const uint kv = kv0 + kv_local;
         const uint vecs = DIM / 64u;

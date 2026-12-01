@@ -87,9 +87,9 @@ TEST_CASE("ggml_d3d12: weight types") {
     CHECK(d3d12_weight_type_supported(GGML_TYPE_Q5_K));
     CHECK(d3d12_weight_type_supported(GGML_TYPE_IQ4_XS));
     CHECK(d3d12_weight_type_supported(GGML_TYPE_IQ3_XXS));
-    CHECK_FALSE(d3d12_weight_type_supported(GGML_TYPE_Q8_0));
+    CHECK(d3d12_weight_type_supported(GGML_TYPE_Q8_0));
     CHECK_FALSE(d3d12_weight_type_supported(GGML_TYPE_IQ2_XXS));
-    CHECK_FALSE(d3d12_weight_type_supported(GGML_TYPE_F16));
+    CHECK(d3d12_weight_type_supported(GGML_TYPE_F16));
     CHECK_FALSE(d3d12_weight_type_supported(GGML_TYPE_F32));
 }
 
@@ -115,7 +115,7 @@ TEST_CASE("ggml_d3d12: supports_op rules for MUL_MAT") {
 
     D3d12MatmulDesc t = d;
     t.src0_type = GGML_TYPE_Q8_0;
-    CHECK_FALSE(d3d12_mm_supported(t));
+    CHECK(d3d12_mm_supported(t)); // the dev gate routes Q8_0 to the vision F32X
     t = d;
     t.src1_type = GGML_TYPE_F16;
     CHECK_FALSE(d3d12_mm_supported(t));

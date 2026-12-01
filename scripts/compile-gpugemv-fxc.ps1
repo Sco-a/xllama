@@ -131,6 +131,9 @@ Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_get_rows_q6_k.hlsl") `
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_get_rows_q8_0.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_get_rows_q8_0_dxil.h") `
     -Source "shaders/ggml_d3d12_get_rows_q8_0.hlsl" -Symbol "kGgmlD3d12GetRowsQ8_0Dxil" -FastMath
+Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_get_rows_f32.hlsl") `
+    -Out (Join-Path $Generated "ggml_d3d12_get_rows_f32_dxil.h") `
+    -Source "shaders/ggml_d3d12_get_rows_f32.hlsl" -Symbol "kGgmlD3d12GetRowsF32Dxil"
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_add_bias_f32.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_add_bias_f32_dxil.h") `
     -Source "shaders/ggml_d3d12_add_bias_f32.hlsl" -Symbol "kGgmlD3d12AddBiasF32Dxil"
@@ -168,6 +171,13 @@ foreach ($threads in @(64, 128)) {
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q4_k_f32x.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_gemm_q4_k_f32x_dxil.h") `
     -Source "shaders/ggml_d3d12_gemm_q4_k_f32x.hlsl" -Symbol "kGgmlD3d12GemmQ4KF32xDxil"
+foreach ($threads in @(64, 128)) {
+    Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_mmv_q6_k_f32x.hlsl") `
+        -Out (Join-Path $Generated "ggml_d3d12_mmv_q6_k_f32x_t$threads`_dxil.h") `
+        -Source "shaders/ggml_d3d12_mmv_q6_k_f32x.hlsl -D NUM_THREADS=$threads" `
+        -Symbol "kGgmlD3d12MmvQ6KF32xT${threads}Dxil" `
+        -Defines @("/D", "NUM_THREADS=$threads")
+}
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q4_0_f32x.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_gemm_q4_0_f32x_dxil.h") `
     -Source "shaders/ggml_d3d12_gemm_q4_0_f32x.hlsl" -Symbol "kGgmlD3d12GemmQ4_0F32xDxil" -FastMath
@@ -205,6 +215,10 @@ Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_mul_broadcast_f32.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_add_broadcast_f32_dxil.h") `
     -Source "shaders/ggml_d3d12_mul_broadcast_f32.hlsl -D BCAST_MODE=1" `
     -Symbol "kGgmlD3d12AddBcastF32Dxil" -Defines @("/D", "BCAST_MODE=1") -FastMath
+Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_mul_broadcast_tok_f32.hlsl") `
+    -Out (Join-Path $Generated "ggml_d3d12_mul_broadcast_tok_f32_dxil.h") `
+    -Source "shaders/ggml_d3d12_mul_broadcast_tok_f32.hlsl" `
+    -Symbol "kGgmlD3d12MulBcastTokF32Dxil" -FastMath
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_f32_attn.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_gemm_f32_attn_dxil.h") `
     -Source "shaders/ggml_d3d12_gemm_f32_attn.hlsl" `

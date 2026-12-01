@@ -64,10 +64,28 @@ class SelftestGate(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unexpected"):
             verify(rows + [dict(extras[0], n="3071")])
 
+    def test_rope_rows_without_the_strict_cold_proof(self):
+        rows = receipt("rope")
+        self.assertEqual(verify(rows, allow_rope=True), len(rows))
+        with self.assertRaisesRegex(ValueError, "cold scratch"):
+            verify(rows, rope=True)
+
+    def test_bcast_and_upscale_rows_are_accepted(self):
+        rows = receipt("off")
+        template = next(r for r in rows if r["type"] == "q4_0")
+        for typ, n, k, ncols in sorted(gate.EXTRA - gate.MINISTRAL):
+            extra = dict(template, type=typ, n=str(n), k=str(k), ncols=str(ncols),
+                         rel_err="0", packed_gbs="0", ok="1", d3d12_ran="1", error="-")
+            self.assertEqual(verify(rows + [extra]), len(rows) + 1)
+            with self.subTest(typ=typ), self.assertRaises(ValueError):
+                verify(rows + [dict(extra, ok="0")])
+
     def test_one_s_profile_uses_the_ddr3_floor(self):
         rows = receipt("off")
         q4 = next(r for r in rows if r["type"] == "q4_0" and r["n"] == "8192")
         q4["packed_gbs"] = "20.0"
+        iq4 = next(r for r in rows if r["type"] == "iq4_xs" and r["n"] == "2048")
+        iq4["packed_gbs"] = "1.0"  # optional IQ types are correctness-only here
         self.assertEqual(verify(rows, device="one-s"), len(rows))
         q4["packed_gbs"] = "19.9"
         with self.assertRaisesRegex(ValueError, "below 20"):
