@@ -3963,7 +3963,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                      : node->op == GGML_OP_UNARY
                          ? (ggml_get_unary_op(node) == GGML_UNARY_OP_GELU ? 15 : 2)
                      : is_elem_add(node)                              ? 3
-                     : node->op == GGML_OP_MUL && !is_bcast_bin(node) ? 4
+                     : node->op == GGML_OP_MUL && !is_bcast_bin(node) && !is_bcast_tok(node) ? 4
                      : node->op == GGML_OP_SSM_CONV                   ? 5
                      : node->op == GGML_OP_NORM                       ? 14
                      : (is_bcast_bin(node) || is_bcast_tok(node))      ? 16
