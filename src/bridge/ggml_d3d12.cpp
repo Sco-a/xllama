@@ -5528,6 +5528,14 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
         {GGML_TYPE_Q4_0, "q4_0", 2048, 8192, 1},
         {GGML_TYPE_Q4_K, "q4_k", 11008, 2048, 1},
         {GGML_TYPE_Q4_K, "q4_k", 2048, 11008, 1},
+        // Ministral 3B text shapes (Q4_K_M): QKV K=N=3072, FFN 9216x3072,
+        // down 3072x9216, and the 31-token prefill GEMM. None of the older
+        // cases covered K=3072 or K=9216.
+        {GGML_TYPE_Q4_K, "q4_k", 3072, 3072, 1},
+        {GGML_TYPE_Q4_K, "q4_k", 9216, 3072, 1},
+        {GGML_TYPE_Q4_K, "q4_k", 3072, 9216, 1},
+        {GGML_TYPE_Q4_K, "q4_k", 3072, 3072, 31},
+        {GGML_TYPE_Q4_K, "q4_k", 9216, 3072, 31},
         {GGML_TYPE_Q6_K, "q6_k", 2048, 11008, 1},
         {GGML_TYPE_Q6_K, "q6_k", 65536, 1024, 1},
         {GGML_TYPE_Q4_0, "q4_0", 1024, 1024, 7},
