@@ -248,6 +248,10 @@ Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_flash_attn_f16.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_flash_attn_f16_d128_dxil.h") `
     -Source "shaders/ggml_d3d12_flash_attn_f16.hlsl -D DIM=128" `
     -Symbol "kGgmlD3d12FlashAttnF16D128Dxil" -Defines @("/D", "DIM=128") -FastMath
+Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_flash_attn_f32.hlsl") `
+    -Out (Join-Path $Generated "ggml_d3d12_flash_attn_f32_dxil.h") `
+    -Source "shaders/ggml_d3d12_flash_attn_f32.hlsl" `
+    -Symbol "kGgmlD3d12FlashAttnF32Dxil" -FastMath
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_set_rows_f32_f16.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_set_rows_f32_f16_dxil.h") `
     -Source "shaders/ggml_d3d12_set_rows_f32_f16.hlsl" -Symbol "kGgmlD3d12SetRowsF32F16Dxil" -FastMath

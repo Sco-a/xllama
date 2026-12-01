@@ -974,6 +974,10 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
             #define XLLAMA_D3D12_HAS_FA_D128 1
             #include "ggml_d3d12_flash_attn_f16_d128_dxil.h"
         #endif
+        #if __has_include("ggml_d3d12_flash_attn_f32_dxil.h")
+            #define XLLAMA_D3D12_HAS_FA_F32 1
+            #include "ggml_d3d12_flash_attn_f32_dxil.h"
+        #endif
         #if __has_include("ggml_d3d12_copy_strided3d_f32_dxil.h")
             #define XLLAMA_D3D12_HAS_COPY3D 1
             #include "ggml_d3d12_copy_strided3d_f32_dxil.h"
@@ -1186,6 +1190,8 @@ struct Gpu {
     bool fa_d128 = true; // d3d12-fa-d128.txt = 0 disables the 3B d=128 FA
     ComPtr<ID3D12PipelineState> pso_fa_d128;
     bool fa_d128_ready = false;
+    ComPtr<ID3D12PipelineState> pso_fa_f32; // CLIP encoder, F32 K/V, d=64
+    bool fa_f32_ready = false;
     int fa_k_param = -1, fa_v_param = -1, fa_mask_param = -1; // t2/t3/t4 root indices
     bool elementwise = false; // elementwise knob, plus t1 when ssmconv/softmax is on
     // Debug mask for the elementwise kernels, from d3d12-elementwise-mask.txt:
@@ -1942,6 +1948,23 @@ bool init_gpu(Gpu& g) {
             }
         }
             #endif
+            #ifdef XLLAMA_D3D12_HAS_FA_F32
+        if (g.flash_attn) {
+            D3D12_COMPUTE_PIPELINE_STATE_DESC pd32 = {};
+            pd32.pRootSignature = g.root.Get();
+            pd32.CS.pShaderBytecode = kGgmlD3d12FlashAttnF32Dxil;
+            pd32.CS.BytecodeLength = kGgmlD3d12FlashAttnF32DxilSize;
+            const HRESULT hr32 =
+                g.device->CreateComputePipelineState(&pd32, IID_PPV_ARGS(&g.pso_fa_f32));
+            if (FAILED(hr32)) {
+                log_output("[xllama] d3d12: FLASH_ATTN F32 PSO unavailable: " +
+                           d3d12c::hr_message("CreateComputePipelineState", hr32) + "\n");
+                g.pso_fa_f32.Reset();
+            } else {
+                g.fa_f32_ready = true;
+            }
+        }
+            #endif
     }
         #else
     if (g.flash_attn)
@@ -1950,7 +1973,8 @@ bool init_gpu(Gpu& g) {
         #endif
     log_output(std::string("[xllama] d3d12: flash_attn=") + (g.flash_attn ? "1" : "0") +
                " fa_ready=" + (g.fa_ready ? "1" : "0") +
-               " fa128=" + (g.fa_d128_ready ? "1" : "0") + "\n");
+               " fa128=" + (g.fa_d128_ready ? "1" : "0") +
+               " fa32=" + (g.fa_f32_ready ? "1" : "0") + "\n");
         #ifdef XLLAMA_D3D12_HAS_KV_OPS
     if (g.kv_ops) {
         const auto make_kv_pso = [&](const void* blob, std::size_t size, const char* name,
@@ -3040,9 +3064,12 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         cl->SetPipelineState(g.pso_softmax.Get());
                     else if (op.elem == 7)
                         cl->SetPipelineState(g.pso_swiglu.Get());
-                    else if (op.elem == 8)
-                        cl->SetPipelineState(op.fa_c[4] == 128u ? g.pso_fa_d128.Get()
-                                                               : g.pso_fa.Get());
+                    else if (op.elem == 8) {
+                        const bool f32kv = node->src[1] && node->src[1]->type == GGML_TYPE_F32;
+                        cl->SetPipelineState(op.fa_c[4] == 128u
+                                                 ? g.pso_fa_d128.Get()
+                                                 : (f32kv ? g.pso_fa_f32.Get() : g.pso_fa.Get()));
+                    }
                     else if (op.elem == 9)
                         cl->SetPipelineState(g.pso_set_rows.Get());
                     else if (op.elem == 10)
@@ -4652,7 +4679,7 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
         return true;
     }
     case GGML_OP_FLASH_ATTN_EXT: {
-        if (!gpu().fa_ready && !gpu().fa_d128_ready)
+        if (!gpu().fa_ready && !gpu().fa_d128_ready && !gpu().fa_f32_ready)
             return false;
         const ggml_tensor* q = op->src[0];
         const ggml_tensor* k = op->src[1];
@@ -4677,8 +4704,14 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
         };
         const std::int64_t dk = q->ne[0];
         const bool dk_ok = dk == 64 || dk == 128;
-        const bool pso_ok = dk == 64 ? gpu().fa_ready : gpu().fa_d128_ready;
-        if (!dk_ok || !pso_ok)
+        const bool f32kv = k->type == GGML_TYPE_F32 && v->type == GGML_TYPE_F32;
+        const bool pso_ok = dk == 64 ? (f32kv ? gpu().fa_f32_ready : gpu().fa_ready)
+                                     : gpu().fa_d128_ready;
+        const bool kv_ok = f32kv ? (view_host(k, GGML_TYPE_F32, sizeof(float)) &&
+                                    view_host(v, GGML_TYPE_F32, sizeof(float)))
+                                 : (view_host(k, GGML_TYPE_F16, sizeof(std::uint16_t)) &&
+                                    view_host(v, GGML_TYPE_F16, sizeof(std::uint16_t)));
+        if (!dk_ok || !pso_ok || !kv_ok)
             return false;
         const std::int64_t n_tokens = q->ne[1], n_kv = k->ne[1];
         const std::int64_t n_head = q->ne[2], n_head_kv = k->ne[2];
@@ -4687,9 +4720,9 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
             view_host(q, GGML_TYPE_F32, sizeof(float)) && q->ne[0] == dk && n_head > 0 &&
             q->ne[3] == 1 && n_tokens >= 1 && n_kv > 0 && n_kv <= 8192 && k->ne[1] == n_kv &&
             n_head_kv > 0 && n_head % n_head_kv == 0 && q->nb[1] % 4 == 0 && q->nb[2] % 4 == 0 &&
-            view_host(k, GGML_TYPE_F16, sizeof(std::uint16_t)) && k->ne[0] == dk &&
+            k->ne[0] == dk &&
             k->ne[2] == n_head_kv && k->ne[3] == 1 && k->nb[1] % 4 == 0 && k->nb[2] % 4 == 0 &&
-            view_host(v, GGML_TYPE_F16, sizeof(std::uint16_t)) && v->ne[0] == dk &&
+            v->ne[0] == dk &&
             v->ne[2] == n_head_kv && v->ne[3] == 1 && v->ne[1] == n_kv && v->nb[1] % 4 == 0 &&
             v->nb[2] % 4 == 0 && view_host(mask, GGML_TYPE_F16, sizeof(std::uint16_t)) &&
             mask->ne[0] == n_kv && mask->nb[1] == n_kv * sizeof(std::uint16_t) &&
