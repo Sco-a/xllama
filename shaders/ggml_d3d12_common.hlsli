@@ -121,14 +121,16 @@ int sum4(uint b) {
 }
 
 // Sum each row's partials and store; rows past n are skipped, never early-exit.
-// One thread per row sums the row sequentially. fxc's optimizer miscompiles
-// (or refuses) the equivalent tree reduction at /O2 and /O3 on Xbox One S;
-// this form is cheap next to the matmul and keeps the optimizer.
+// fxc /O2 and /O3 on the Xbox One S miscompile (or refuse) the tree
+// reduction, so FastMath shaders use one thread per row and sum sequentially.
+// The /Od MMV shaders keep the parallel tree: the serial form was 4-6x slower
+// on every decode MMV (Q4_0/Q4_K/Q6_K, 2026-12-01).
 void reduce_store(float acc[NUM_ROWS], uint tid, uint row0, uint col) {
     [unroll]
     for (uint r = 0; r < NUM_ROWS; ++r)
         red[r][tid] = acc[r];
     GroupMemoryBarrierWithGroupSync();
+#ifdef FXC_O2_SAFE
     if (tid < NUM_ROWS) {
         float sum = 0.0;
         [loop]
@@ -137,4 +139,16 @@ void reduce_store(float acc[NUM_ROWS], uint tid, uint row0, uint col) {
         if (row0 + tid < n)
             Y[col * y_stride + row0 + tid] = sum;
     }
+#else
+    for (uint stride = NUM_THREADS / 2u; stride > 0u; stride >>= 1u) {
+        if (tid < stride) {
+            [unroll]
+            for (uint r = 0; r < NUM_ROWS; ++r)
+                red[r][tid] += red[r][tid + stride];
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+    if (tid < NUM_ROWS && row0 + tid < n)
+        Y[col * y_stride + row0 + tid] = red[tid][0];
+#endif
 }
