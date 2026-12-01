@@ -272,11 +272,11 @@
       "gpu_layers": 99,
       "n_ctx": 2048,
       "sampling": { "temperature": 0.7, "top_p": 0.95 },
-      "reasoning_control": true,
+      "reasoning_control": false,
       "reasoning": {
         "default": "on",
-        "levels": ["off", "low", "medium", "high"],
-        "switch": true,
+        "levels": ["low", "medium", "high"],
+        "switch": false,
         "budget_capable": true
       },
       "hf_base_url": "https://huggingface.co/mistralai/Ministral-3-3B-Reasoning-2512-GGUF/resolve/main",

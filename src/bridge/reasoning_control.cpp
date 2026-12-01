@@ -39,12 +39,6 @@ ReasoningDecision refused(std::string message, const char* code, const char* par
 } // namespace
 
 bool model_supports_reasoning_control(const std::string& model_id) {
-    // Mistral / Ministral Reasoning ship both paths: the template's [THINK]
-    // block is opened by the generation prompt when reasoning is on and
-    // pre-filled closed when it is off (chat_prompt.cpp), so a request may
-    // switch it either way despite the model reasoning by default.
-    if (model_is_mistral(model_id))
-        return model_is_thinking(model_id);
     if (model_is_thinking(model_id))
         return false; // thinking-only: no template here has an off switch
     if (model_is_minicpm5(model_id) || model_is_smollm3(model_id))

@@ -61,9 +61,9 @@ TEST_CASE("reasoning control: which models a request can switch") {
         // Thinking-only: no off switch.
         {"lfm25-1.2b-thinking", true, false},
         {"lfm25-8b-a1b", true, false},
-        // Mistral reasons by default but its template has both paths.
-        {"ministral-3-3b-reasoning-2512-q4km", true, true},
-        {"Ministral-3-3B-Reasoning-2512-Q4_K_M.gguf", true, true},
+        // Ministral reasons by default and the API does not expose an off switch.
+        {"ministral-3-3b-reasoning-2512-q4km", true, false},
+        {"Ministral-3-3B-Reasoning-2512-Q4_K_M.gguf", true, false},
         {"qwen3-4b-thinking-2507", true, false},
         // No thinking path.
         {"qwen3-4b-instruct-2507", false, false},
@@ -95,7 +95,8 @@ TEST_CASE("reasoning control: decision per model family and request") {
     }
 
     // Thinking-only: restating is fine, turning it off is refused.
-    for (const char* id : {"lfm25-1.2b-thinking", "lfm25-8b-a1b"}) {
+    for (const char* id :
+         {"lfm25-1.2b-thinking", "lfm25-8b-a1b", "ministral-3-3b-reasoning-2512-q4km"}) {
         CAPTURE(id);
         CHECK(decide_reasoning(id, ReasoningFields{}).thinking);
         CHECK(decide_reasoning(id, effort(S::On)).thinking);
@@ -275,14 +276,12 @@ TEST_CASE("reasoning control: Mistral / Ministral square thinking") {
     CHECK(split.reasoning == "ainda planejando");
     CHECK(split.content.empty());
 
-    // Off: the generation prompt carries a closed block, so nothing is split.
-    const ChatFormat off = chat_format_for(id, false);
-    CHECK(ends_with(plain_prompt(id, false), "[/INST][THINK][/THINK]\n\n"));
-    CHECK(off.strip_thinking_content);
-    CHECK(off.split_output("resposta direta").content == "resposta direta");
-
-    // Both spellings may switch it, and the level survives as a budget.
-    CHECK(decide_reasoning(id, effort(ReasoningSwitch::Off)).error.empty());
+    // The 3B is thinking-only: the API refuses to turn it off, but a level
+    // survives as a thinking-token budget.
+    CHECK_FALSE(model_supports_reasoning_control(id));
+    const ReasoningDecision refused_off = decide_reasoning(id, effort(ReasoningSwitch::Off));
+    CHECK(std::string(refused_off.code) == kReasoningUnsupportedCode);
+    CHECK(refused_off.error.find("always reasons") != std::string::npos);
     CHECK(decide_reasoning(id, effort(ReasoningSwitch::On)).thinking);
     ReasoningFields low;
     low.effort = ReasoningSwitch::On;
@@ -295,9 +294,8 @@ TEST_CASE("reasoning control: Mistral / Ministral square thinking") {
     none.effort = ReasoningSwitch::Off;
     none.effort_value = "none";
     const ReasoningDecision direct = decide_reasoning_with_budget(id, none, kReasoningBudgetUnset);
-    CHECK(direct.error.empty());
-    CHECK_FALSE(direct.thinking);
-    CHECK(direct.budget == kReasoningBudgetOff);
+    CHECK(std::string(direct.code) == kReasoningUnsupportedCode);
+    CHECK(direct.error.find("always reasons") != std::string::npos);
 }
 
 TEST_CASE("reasoning control: a tool proposal renders the same decision as plain chat") {
