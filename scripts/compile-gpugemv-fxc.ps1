@@ -113,8 +113,11 @@ function Compile-Mmv {
 }
 
 foreach ($type in @("q4_0", "q4_k", "q6_k", "q8_0", "f16")) {
-    Compile-Mmv -Type $type -Threads 64 -FastMath
-    Compile-Mmv -Type $type -Threads 128 -FastMath
+    # Q4_K keeps the /Od baseline: /O2 /Gfp is correct with the bit-parallel
+    # unpack but drops the q8_K MMV from ~160 GB/s to ~28 GB/s on the console.
+    $fast = $type -ne "q4_k"
+    Compile-Mmv -Type $type -Threads 64 -FastMath:$fast
+    Compile-Mmv -Type $type -Threads 128 -FastMath:$fast
 }
 foreach ($type in @("q5_k", "iq4_xs", "iq3_xxs")) {
     Compile-Mmv -Type $type -Threads 64
@@ -150,7 +153,7 @@ Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_ssm_conv_f32.hlsl") `
     -Source "shaders/ggml_d3d12_ssm_conv_f32.hlsl" -Symbol "kGgmlD3d12SsmConvF32Dxil"
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q4_k.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_gemm_q4_k_dxil.h") `
-    -Source "shaders/ggml_d3d12_gemm_q4_k.hlsl" -Symbol "kGgmlD3d12GemmQ4KDxil" -FastMath
+    -Source "shaders/ggml_d3d12_gemm_q4_k.hlsl" -Symbol "kGgmlD3d12GemmQ4KDxil"
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_softmax_f32.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_softmax_f32_dxil.h") `
     -Source "shaders/ggml_d3d12_softmax_f32.hlsl" -Symbol "kGgmlD3d12SoftmaxF32Dxil" -FastMath
@@ -159,11 +162,11 @@ foreach ($threads in @(64, 128)) {
         -Out (Join-Path $Generated "ggml_d3d12_mmv_q4_k_f32x_t$threads`_dxil.h") `
         -Source "shaders/ggml_d3d12_mmv_q4_k_f32x.hlsl -D NUM_THREADS=$threads" `
         -Symbol "kGgmlD3d12MmvQ4KF32xT${threads}Dxil" `
-        -Defines @("/D", "NUM_THREADS=$threads") -FastMath
+        -Defines @("/D", "NUM_THREADS=$threads")
 }
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q4_k_f32x.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_gemm_q4_k_f32x_dxil.h") `
-    -Source "shaders/ggml_d3d12_gemm_q4_k_f32x.hlsl" -Symbol "kGgmlD3d12GemmQ4KF32xDxil" -FastMath
+    -Source "shaders/ggml_d3d12_gemm_q4_k_f32x.hlsl" -Symbol "kGgmlD3d12GemmQ4KF32xDxil"
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q4_0_f32x.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_gemm_q4_0_f32x_dxil.h") `
     -Source "shaders/ggml_d3d12_gemm_q4_0_f32x.hlsl" -Symbol "kGgmlD3d12GemmQ4_0F32xDxil" -FastMath
