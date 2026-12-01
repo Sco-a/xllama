@@ -12,12 +12,19 @@
 namespace xllama {
 
 // Shared system prompts (UI default, LAN API empty-system fill, CLI --chat).
-inline constexpr const char kDefaultSystemPrompt[] = "You are a helpful AI assistant.";
+// Sarah is the assistant's name on every surface; the text is Brazilian
+// Portuguese so a client that sends no system message still gets a coherent
+// persona instead of the historical English filler.
+inline constexpr const char kDefaultSystemPrompt[] =
+    "Você é a Sarah, uma assistente de IA prestativa. "
+    "Responda em português brasileiro, de forma clara, direta e útil.";
 
 // Ministral / Mistral-3 Reasoning ship a thinking instruction as their
 // default system message. When the caller leaves the system empty, render the
 // model's own instruction instead of the generic assistant prompt, so the
-// model reasons natively.
+// model reasons natively. The text is the model card's, verbatim: it is the
+// prompt the weights were trained with, and paraphrasing it measurably
+// degrades the reasoning.
 inline constexpr const char kMistralReasoningSystem[] =
     "# HOW YOU SHOULD THINK AND ANSWER\n\n"
     "First draft your thinking process (inner monologue) until you arrive at a response. "
@@ -28,6 +35,14 @@ inline constexpr const char kMistralReasoningSystem[] =
     "Be as casual and as long as you want until you are confident to generate the response "
     "to the user.[/THINK]"
     "Here, provide a self-contained response.";
+
+// The same instruction with the reasoning template removed: the model must
+// answer directly. Used when a request turns reasoning off, so the system
+// message never asks for a [THINK] block the caller does not want.
+inline constexpr const char kMistralDirectSystem[] =
+    "# HOW YOU SHOULD ANSWER\n\n"
+    "Answer the user directly. Format your response using Markdown, and use LaTeX "
+    "for any mathematical equations. Write the response in the same language as the input.";
 // Applied when catalogue role is "coding" and the user has not set a custom system.
 inline constexpr const char kCodingSystemPrompt[] =
     "You are a concise coding assistant. Prefer correct, complete code and brief explanations.";
@@ -88,9 +103,10 @@ bool model_is_smolvlm(const std::string& model_id);
 bool model_is_mistral(const std::string& model_id);
 
 // The system text a request with no system message gets: the coding default
-// for a coding model, the model's own reasoning instruction for Mistral /
-// Ministral Reasoning, the generic assistant prompt otherwise.
-std::string default_system_for(const std::string& model_id, bool coding);
+// for a coding model, the model's own reasoning or direct instruction for
+// Mistral / Ministral (|reasoning| = the effective switch), the generic
+// assistant prompt otherwise.
+std::string default_system_for(const std::string& model_id, bool coding, bool reasoning = true);
 
 // True for models that emit chain-of-thought inside <think>…</think> before the
 // user-visible answer (basename contains "thinking", e.g. lfm25-1.2b-thinking).
@@ -212,9 +228,29 @@ struct ChatFormat {
     // the reply starts inside it. split_output, ThinkingStreamSplitter and
     // ReasoningTokenCounter read the reply after reasoning_prefill().
     bool reasoning_opened = false;
+    // The reasoning delimiters this template uses. Empty = the angle family
+    // (kThinkOpenTag / kThinkCloseTag); Mistral / Ministral set the square
+    // [THINK] / [/THINK] pair, which is also what it must preserve so the
+    // tokens reach the output text instead of being dropped as special.
+    std::string reasoning_open_tag;
+    std::string reasoning_close_tag;
     std::string_view reasoning_prefill() const {
-        return reasoning_opened ? kThinkOpenTag : std::string_view{};
+        if (!reasoning_opened)
+            return {};
+        return reasoning_open_tag.empty() ? std::string_view{kThinkOpenTag}
+                                          : std::string_view{reasoning_open_tag};
     }
+    std::string_view reasoning_close() const {
+        return reasoning_close_tag.empty() ? std::string_view{kThinkCloseTag}
+                                           : std::string_view{reasoning_close_tag};
+    }
+
+    // Special tokens the template emits as text (GenerateParams::
+    // preserved_tokens). Mistral / Ministral mark reasoning with [THINK] and
+    // [/THINK], which the tokenizer treats as special: without preserving
+    // them the decode loop drops them and the reply arrives as one undivided
+    // block. Empty = the model's specials stay dropped.
+    std::vector<std::string> preserved_tokens;
 
     // Full multi-turn prompt ending with the assistant generation header +
     // gen_suffix. History assistant headers also carry it when

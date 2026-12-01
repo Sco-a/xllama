@@ -61,8 +61,9 @@ TEST_CASE("reasoning control: which models a request can switch") {
         // Thinking-only: no off switch.
         {"lfm25-1.2b-thinking", true, false},
         {"lfm25-8b-a1b", true, false},
-        {"ministral-3-3b-reasoning-2512-q4km", true, false},
-        {"Ministral-3-3B-Reasoning-2512-Q4_K_M.gguf", true, false},
+        // Mistral reasons by default but its template has both paths.
+        {"ministral-3-3b-reasoning-2512-q4km", true, true},
+        {"Ministral-3-3B-Reasoning-2512-Q4_K_M.gguf", true, true},
         {"qwen3-4b-thinking-2507", true, false},
         // No thinking path.
         {"qwen3-4b-instruct-2507", false, false},
@@ -242,6 +243,54 @@ TEST_CASE("reasoning control: plain chat renders the effective decision") {
         CHECK(plain_prompt("lfm25-350m", true) == plain_prompt("lfm25-350m", false));
         CHECK(plain_prompt("gemma4-e2b", true) == plain_prompt("gemma4-e2b", false));
     }
+}
+
+TEST_CASE("reasoning control: Mistral / Ministral square thinking") {
+    const std::string id = "ministral-3-3b-reasoning-2512-q4km";
+    // The default system is Sarah, in Brazilian Portuguese, on every surface.
+    CHECK(std::string(kDefaultSystemPrompt).find("Sarah") != std::string::npos);
+    CHECK(default_system_for(id, false) == kMistralReasoningSystem);
+    CHECK(default_system_for(id, true) == kCodingSystemPrompt);
+
+    const ChatFormat on = chat_format_for(id, true);
+    REQUIRE(on.preserved_tokens.size() == 2);
+    CHECK(on.preserved_tokens[0] == "[THINK]");
+    CHECK(on.preserved_tokens[1] == "[/THINK]");
+    CHECK(on.reasoning_prefill() == "[THINK]");
+    CHECK(on.reasoning_close() == "[/THINK]");
+    CHECK(ends_with(plain_prompt(id, true), "[/INST][THINK]\n"));
+    // The reply starts inside the block: a closer divides it, and one cut off
+    // mid-thought is all reasoning.
+    ThinkingSplit split = on.split_output("plano[/THINK]resposta");
+    CHECK(split.reasoning == "plano");
+    CHECK(split.content == "resposta");
+    split = on.split_output("ainda planejando");
+    CHECK(split.reasoning == "ainda planejando");
+    CHECK(split.content.empty());
+
+    // Off: the generation prompt carries a closed block, so nothing is split.
+    const ChatFormat off = chat_format_for(id, false);
+    CHECK(ends_with(plain_prompt(id, false), "[/INST][THINK][/THINK]\n\n"));
+    CHECK(off.strip_thinking_content);
+    CHECK(off.split_output("resposta direta").content == "resposta direta");
+
+    // Both spellings may switch it, and the level survives as a budget.
+    CHECK(decide_reasoning(id, effort(ReasoningSwitch::Off)).error.empty());
+    CHECK(decide_reasoning(id, effort(ReasoningSwitch::On)).thinking);
+    ReasoningFields low;
+    low.effort = ReasoningSwitch::On;
+    low.effort_value = "low";
+    const ReasoningDecision capped = decide_reasoning_with_budget(id, low, kReasoningBudgetUnset);
+    CHECK(capped.error.empty());
+    CHECK(capped.thinking);
+    CHECK(capped.budget == kReasoningBudgetLow);
+    ReasoningFields none;
+    none.effort = ReasoningSwitch::Off;
+    none.effort_value = "none";
+    const ReasoningDecision direct = decide_reasoning_with_budget(id, none, kReasoningBudgetUnset);
+    CHECK(direct.error.empty());
+    CHECK_FALSE(direct.thinking);
+    CHECK(direct.budget == kReasoningBudgetOff);
 }
 
 TEST_CASE("reasoning control: a tool proposal renders the same decision as plain chat") {

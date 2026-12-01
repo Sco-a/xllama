@@ -26,9 +26,11 @@ namespace xllama {
 // template: a model that does not reason by default (model_is_thinking false)
 // whose template has a thinking path and a no-think path that chat_format_for
 // renders — Qwen3 and Qwen3.5 hybrids (not Qwen3 Coder or Instruct ids, which
-// have no thinking path), MiniCPM5 and SmolLM3. False for a thinking-only model
-// (LFM2.5 Thinking, lfm25-8b-a1b: no off switch), for a model without
-// reasoning, and for Gemma 4 (plain chat does not split its thought channel).
+// have no thinking path), MiniCPM5 and SmolLM3 — plus Mistral / Ministral
+// Reasoning, which reasons by default but opens or pre-fills its [THINK] block
+// from the same switch. False for a thinking-only model (LFM2.5 Thinking,
+// lfm25-8b-a1b: no off switch), for a model without reasoning, and for Gemma
+// 4 (plain chat does not split its thought channel).
 // /v1/models reports it as capabilities.reasoning_control.
 bool model_supports_reasoning_control(const std::string& model_id);
 
@@ -152,8 +154,8 @@ ReasoningDecision decide_reasoning(const std::string& model_id, const ReasoningF
 // every level through the prompt's thinking marker; every other model keeps the
 // legacy capability refusal. Call before compute admission.
 inline ReasoningDecision decide_reasoning_with_budget(const std::string& model_id,
-                                                     const ReasoningFields& fields,
-                                                     int model_default) {
+                                                      const ReasoningFields& fields,
+                                                      int model_default) {
     using Switch = ReasoningSwitch;
     const auto refuse = [](std::string message, const char* param) {
         ReasoningDecision d;
@@ -186,10 +188,10 @@ inline ReasoningDecision decide_reasoning_with_budget(const std::string& model_i
         return refuse("chat_template_kwargs.enable_thinking must be a boolean",
                       "chat_template_kwargs.enable_thinking");
 
-    const Switch effort_switch = fields.effort_value.empty()
-                                     ? fields.effort
-                                     : (effort_budget == kReasoningBudgetOff ? Switch::Off
-                                                                            : Switch::On);
+    const Switch effort_switch =
+        fields.effort_value.empty()
+            ? fields.effort
+            : (effort_budget == kReasoningBudgetOff ? Switch::Off : Switch::On);
     if (effort_switch != Switch::Absent && fields.enable_thinking != Switch::Absent &&
         effort_switch != fields.enable_thinking)
         return refuse("reasoning_effort and chat_template_kwargs.enable_thinking disagree",
@@ -209,9 +211,8 @@ inline ReasoningDecision decide_reasoning_with_budget(const std::string& model_i
 
     Switch requested = fields.thinking_budget_present
                            ? (budget == kReasoningBudgetOff ? Switch::Off : Switch::On)
-                           : fields.enable_thinking != Switch::Absent
-                                 ? fields.enable_thinking
-                                 : effort_switch;
+                       : fields.enable_thinking != Switch::Absent ? fields.enable_thinking
+                                                                  : effort_switch;
     if (requested == Switch::Absent && model_default != kReasoningBudgetUnset)
         requested = (model_default == kReasoningBudgetOff) ? Switch::Off : Switch::On;
 
@@ -234,13 +235,12 @@ inline ReasoningDecision decide_reasoning_with_budget(const std::string& model_i
     }
     if (!model_supports_reasoning_control(model_id)) {
         ReasoningDecision e;
-        e.error = d.thinking
-                      ? "model '" + model_id +
-                            "' always reasons: its template cannot turn reasoning off "
-                            "(capabilities.reasoning_control in /v1/models)"
-                      : "model '" + model_id +
-                            "' does not reason: its template cannot turn reasoning on "
-                            "(capabilities.reasoning_control in /v1/models)";
+        e.error = d.thinking ? "model '" + model_id +
+                                   "' always reasons: its template cannot turn reasoning off "
+                                   "(capabilities.reasoning_control in /v1/models)"
+                             : "model '" + model_id +
+                                   "' does not reason: its template cannot turn reasoning on "
+                                   "(capabilities.reasoning_control in /v1/models)";
         e.code = kReasoningUnsupportedCode;
         e.param = fields.thinking_budget_present
                       ? "thinking_budget"

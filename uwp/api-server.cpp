@@ -1515,11 +1515,14 @@ std::string write_tool_proposal(::xllama::GenerateParams& gp, const ::xllama::To
 // Client-side tool proposal. The process does not run the tool. One generate,
 // constrained by the template's own grammar (ADR 0005), then its parser. KV reuse stays off: the
 // schema lives in the template's system prefix, so a pinned plain-chat prefix would be wrong.
-std::string handle_tool_proposal_locked(
-    JsonObject const& root, ::xllama::ToolRequest& request, ::xllama::Session* session,
-    const std::string& model, bool thinking, bool model_is_coding, int policy_n_ctx, int n_predict,
-    const ::xllama::SamplingOverrides& model_sampling, ::xllama::ApiActivity::Ticket& ticket,
-    const char*& status, StreamSocket const& socket, bool stream, const ChatResponse& response) {
+std::string handle_tool_proposal_locked(JsonObject const& root, ::xllama::ToolRequest& request,
+                                        ::xllama::Session* session, const std::string& model,
+                                        bool thinking, int reasoning_budget, bool model_is_coding,
+                                        int policy_n_ctx, int n_predict,
+                                        const ::xllama::SamplingOverrides& model_sampling,
+                                        ::xllama::ApiActivity::Ticket& ticket, const char*& status,
+                                        StreamSocket const& socket, bool stream,
+                                        const ChatResponse& response) {
     using Clock = std::chrono::steady_clock;
     const auto started = Clock::now();
     bool has_system = false;
@@ -1532,7 +1535,7 @@ std::string handle_tool_proposal_locked(
     if (!has_system) {
         ::xllama::ChatMessage system;
         system.role = ::xllama::ChatRole::System;
-        system.content = ::xllama::default_system_for(model, model_is_coding);
+        system.content = ::xllama::default_system_for(model, model_is_coding, thinking);
         request.messages.insert(request.messages.begin(), std::move(system));
     }
 
@@ -1574,6 +1577,28 @@ std::string handle_tool_proposal_locked(
     gp.prompt = std::move(fit.rendered.prompt);
     gp.stop_sequences = std::move(fit.rendered.stop_sequences);
     gp.preserved_tokens = std::move(fit.rendered.preserved_tokens);
+    // The template's reasoning tags are special tokens too (Mistral's
+    // [THINK] / [/THINK]); keep them beside the tool markers so the parser
+    // sees the reasoning block.
+    const ::xllama::ChatFormat tfmt = ::xllama::chat_format_for(model, thinking);
+    // The Ministral Jinja has no enable_thinking variable, so a request that
+    // turns reasoning off pre-fills the closed block itself. The template's
+    // generation prompt ends at [/INST]: appending the closed pair is the
+    // same switch plain chat uses (chat_prompt.cpp).
+    if (!thinking && tfmt.kind == ::xllama::ChatFormatKind::Mistral)
+        gp.prompt += "[THINK][/THINK]\n\n";
+    gp.preserved_tokens.insert(gp.preserved_tokens.end(), tfmt.preserved_tokens.begin(),
+                               tfmt.preserved_tokens.end());
+    gp.reasoning_budget = reasoning_budget;
+    gp.reasoning_open_tag = tfmt.reasoning_open_tag.empty() ? std::string(::xllama::kThinkOpenTag)
+                                                            : tfmt.reasoning_open_tag;
+    gp.reasoning_close_tag = tfmt.reasoning_close_tag.empty()
+                                 ? std::string(::xllama::kThinkCloseTag)
+                                 : tfmt.reasoning_close_tag;
+    // The GGUF Jinja generation prompt ends at [/INST]: the model emits its own
+    // [THINK], so the budget sampler starts idle even though plain chat
+    // pre-fills the opener.
+    gp.reasoning_open_prefilled = false;
     gp.grammar = std::move(fit.rendered.grammar); // ADR 0005
     append_client_stops(root, gp.stop_sequences);
 
@@ -1619,7 +1644,7 @@ std::string handle_chat_locked(JsonObject const& root, const std::string& body, 
                                ::xllama::ApiActivity::Ticket& ticket, StreamSocket const& socket,
                                bool stream, ChatResponse& response,
                                const ::xllama::OllamaRequest* native, bool thinking,
-                               std::atomic<bool>* external_abort = nullptr) {
+                               int reasoning_budget, std::atomic<bool>* external_abort = nullptr) {
     // Detect images before the tool parser: it rejects any non-text part with
     // "unsupported message content", which would hide the real limitation.
     VisionInput vision = read_vision_input(root);
@@ -1725,9 +1750,10 @@ std::string handle_chat_locked(JsonObject const& root, const std::string& body, 
         }
         ::xllama::VisionRequest vreq;
         const ::xllama::ChatFormat vfmt = ::xllama::chat_format_for(model, thinking);
-        vreq.prompt = vfmt.render_prompt(
-            vision.system.empty() ? ::xllama::default_system_for(model, false) : vision.system,
-            vision.history, vision.user);
+        vreq.prompt = vfmt.render_prompt(vision.system.empty()
+                                             ? ::xllama::default_system_for(model, false, thinking)
+                                             : vision.system,
+                                         vision.history, vision.user);
         vreq.image = std::move(vision.image);
         vreq.max_tokens = limit.value;
         ::xllama::VisionResult vres;
@@ -1894,21 +1920,33 @@ std::string handle_chat_locked(JsonObject const& root, const std::string& body, 
     }
 
     if (proposal)
-        return handle_tool_proposal_locked(root, request, session, model, thinking, model_is_coding,
-                                           policy_n_ctx, n_predict, model_sampling, ticket, status,
-                                           socket, stream, response);
+        return handle_tool_proposal_locked(
+            root, request, session, model, thinking, reasoning_budget, model_is_coding,
+            policy_n_ctx, n_predict, model_sampling, ticket, status, socket, stream, response);
 
     // Small instruct models degrade badly with an empty system turn (they
     // hallucinate the next role instead of answering); the chat UI always seeds
     // one. Match it when the client sends no system message — coding models get
     // the coding default so a bare LAN client does not look like general chat.
     if (system.empty())
-        system = ::xllama::default_system_for(model, model_is_coding);
+        system = ::xllama::default_system_for(model, model_is_coding, thinking);
 
     const ::xllama::ChatFormat fmt = ::xllama::chat_format_for(model, thinking);
     ::xllama::GenerateParams gp;
     gp.stop_sequences = fmt.stop_sequences;
     gp.reuse_kv = false; // OpenAI chat is stateless: messages[] carry full history
+    // Reasoning delimiters the template emits as special tokens (Mistral's
+    // [THINK] / [/THINK]); without them the decode loop drops the tags and the
+    // reply cannot be split.
+    gp.preserved_tokens = fmt.preserved_tokens;
+    // A finite level (low / medium / high / count) caps the thinking phase;
+    // unset leaves the template in charge, 0 is the closed prefill.
+    gp.reasoning_budget = reasoning_budget;
+    gp.reasoning_open_tag = fmt.reasoning_open_tag.empty() ? std::string(::xllama::kThinkOpenTag)
+                                                           : fmt.reasoning_open_tag;
+    gp.reasoning_close_tag = fmt.reasoning_close_tag.empty() ? std::string(::xllama::kThinkCloseTag)
+                                                             : fmt.reasoning_close_tag;
+    gp.reasoning_open_prefilled = fmt.reasoning_opened;
     // Validated above, before the model load: the budget below needs to know how
     // much room the reply asks for.
     gp.n_predict = n_predict;
@@ -2353,8 +2391,8 @@ std::string handle_apply_template(const std::string& body, const char*& status) 
         return error_json_ex("missing 'model' (and no LocalState\\model.txt fallback)", 400,
                              "invalid_request_error", "model");
     }
-    const ::xllama::ReasoningDecision reasoning =
-        ::xllama::decide_reasoning(model, ::xllama::read_reasoning_fields(body));
+    const ::xllama::ReasoningDecision reasoning = ::xllama::decide_reasoning_with_budget(
+        model, ::xllama::read_reasoning_fields(body), ::xllama::kReasoningBudgetUnset);
     if (!reasoning.error.empty()) {
         status = "400 Bad Request";
         return error_json_ex(reasoning.error, 400, "invalid_request_error", reasoning.param);
@@ -2369,9 +2407,10 @@ std::string handle_apply_template(const std::string& body, const char*& status) 
         return error_json_ex("no user message to complete", 400, "invalid_request_error",
                              "messages");
     }
-    const std::string system =
-        plain.system.empty() ? ::xllama::default_system_for(model, false) : plain.system;
-    const std::string prompt = ::xllama::chat_format_for(model, reasoning.thinking)
+    const std::string system = plain.system.empty()
+                                   ? ::xllama::default_system_for(model, false, reasoning.thinking)
+                                   : plain.system;
+    const std::string prompt = ::xllama::chat_format_for_decision(model, reasoning)
                                    .render_prompt(system, plain.history, plain.final_user);
     JsonObject out;
     out.Insert(L"model", JsonValue::CreateStringValue(winrt::to_hstring(model)));
@@ -3163,9 +3202,13 @@ ChatDispatchResult dispatch_chat(JsonObject const& root, const std::string& body
     }
     // reasoning_effort / chat_template_kwargs.enable_thinking (and Ollama's
     // `think`): a switch the model cannot honour is the client's error, so it
-    // is refused before compute admission.
-    const ::xllama::ReasoningDecision reasoning =
-        ::xllama::decide_reasoning(request_model(root), ::xllama::read_reasoning_fields(body));
+    // is refused before compute admission. The budget form keeps the level
+    // (off / low / medium / high / a token count) for the decode loop; the
+    // catalogue declares no default, so kReasoningBudgetUnset leaves the
+    // model's own template in charge.
+    const ::xllama::ReasoningDecision reasoning = ::xllama::decide_reasoning_with_budget(
+        request_model(root), ::xllama::read_reasoning_fields(body),
+        ::xllama::kReasoningBudgetUnset);
     if (!reasoning.error.empty()) {
         out.status = "400 Bad Request";
         out.body = native_native ? ollama_error_json(reasoning.error)
@@ -3210,8 +3253,9 @@ ChatDispatchResult dispatch_chat(JsonObject const& root, const std::string& body
         const KeepAliveAtEnd keep_alive{response};
         try {
             const StreamSocket& sink = socket ? *socket : StreamSocket{nullptr};
-            out.body = handle_chat_locked(root, body, out.status, ticket, sink, stream, response,
-                                          native_native, reasoning.thinking, stop);
+            out.body =
+                handle_chat_locked(root, body, out.status, ticket, sink, stream, response,
+                                   native_native, reasoning.thinking, reasoning.budget, stop);
             // Native Ollama errors are {"error":"<text>"}.
             if (native_native && out.status[0] != '2' && !out.body.empty())
                 out.body = ollama_error_json(error_text(out.body));

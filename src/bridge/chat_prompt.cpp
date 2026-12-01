@@ -114,11 +114,11 @@ bool model_is_mistral(const std::string& model_id) {
     return b.find("mistral") != std::string::npos || b.find("ministral") != std::string::npos;
 }
 
-std::string default_system_for(const std::string& model_id, bool coding) {
+std::string default_system_for(const std::string& model_id, bool coding, bool reasoning) {
     if (coding)
         return kCodingSystemPrompt;
-    if (model_is_mistral(model_id) && model_is_thinking(model_id))
-        return kMistralReasoningSystem;
+    if (model_is_mistral(model_id))
+        return reasoning ? kMistralReasoningSystem : kMistralDirectSystem;
     return kDefaultSystemPrompt;
 }
 
@@ -172,10 +172,18 @@ std::string qwen_no_think_gen_suffix(const std::string& model_id) {
 
 std::string strip_empty_thinking_tags(std::string text) {
     const std::string kEmpty = empty_think_block();
+    const std::string kEmptySq = "[THINK][/THINK]";
     ltrim_inplace(text);
-    while (starts_with(text, kEmpty)) {
-        text.erase(0, kEmpty.size());
-        ltrim_inplace(text);
+    for (;;) {
+        if (starts_with(text, kEmpty)) {
+            text.erase(0, kEmpty.size());
+            ltrim_inplace(text);
+        } else if (starts_with(text, kEmptySq)) {
+            text.erase(0, kEmptySq.size());
+            ltrim_inplace(text);
+        } else {
+            break;
+        }
     }
     return text;
 }
@@ -340,8 +348,24 @@ ChatFormat chat_format_for(const std::string& model_id, bool thinking) {
         f.system_sep = "";
         f.system_style = SystemStyle::DedicatedTurn;
         f.stop_sequences = {"</s>"};
-        f.gen_suffix = {};
-        f.strip_thinking_content = thinking;
+        // The template reasons in square [THINK] blocks, and the tokenizer
+        // marks both tags special: preserve them so the decode loop renders
+        // them and split_output can divide reasoning from content.
+        f.reasoning_open_tag = "[THINK]";
+        f.reasoning_close_tag = "[/THINK]";
+        f.preserved_tokens = {"[THINK]", "[/THINK]"};
+        if (thinking) {
+            // Open the block in the generation prompt: the reply starts
+            // inside the reasoning, exactly as the Jinja template does when
+            // the assistant turn carries a thinking chunk. A request that
+            // turns reasoning off gets the closed block instead, so the model
+            // answers directly (see chat_format_for_decision).
+            f.gen_suffix = "[THINK]\n";
+            f.reasoning_opened = true;
+        } else {
+            f.gen_suffix = "[THINK][/THINK]\n\n";
+        }
+        f.strip_thinking_content = true;
     } else {
         f.kind = ChatFormatKind::ChatML;
         f.turn_open = "<|im_start|>";
@@ -458,7 +482,7 @@ std::string ChatFormat::render_prompt(const std::string& system,
             p += "[INST]" + t.user + "[/INST]";
             p += t.assistant + assistant_close();
         }
-        p += "[INST]" + final_user + "[/INST]";
+        p += "[INST]" + final_user + "[/INST]" + gen_suffix;
         return p;
     }
 
@@ -508,7 +532,7 @@ std::string ChatFormat::render_delta(const std::string& user, bool prev_ended_wi
         // it stopped on the stop token; otherwise close it now). The new user
         // turn opens with [INST] and generation starts after [/INST].
         std::string d = prev_ended_with_stop ? "" : assistant_close();
-        return d + "[INST]" + user + "[/INST]";
+        return d + "[INST]" + user + "[/INST]" + gen_suffix;
     }
     // The reused KV already holds the previous assistant tokens. If generation
     // stopped on the stop token, that token is in the KV — emit only any trailing

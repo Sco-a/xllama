@@ -265,30 +265,25 @@
       ]
     },
     {
-      "_comment": "LFM2.5-VL-1.6B vision model (LiquidAI, LFM Open License). GGUF Q4_0 696 MB + mmproj Q8_0 583 MB in its own subdir so the text loader never picks it as the main model. SHA-256 pins are the HF LFS OIDs of the two files. LFM2.5-VL uses the lfm2 projector present in the pinned llama.cpp tools/mtmd. Not yet console-benchmarked: vision path goes through xllama::vision_generate (A6) and stays on the LAN API until measured.",
-      "name": "lfm25-vl-1.6b",
-      "display": "LFM2.5-VL 1.6B (GGUF · GPU · vision)",
+      "_comment": "Ministral 3 3B Reasoning 2512 Q4_K_M (Mistral AI, Apache-2.0). Text/reasoning model for the D3D12 console: 26 layers, hidden 3072, 8 KV heads, rope YaRN. The GGUF chat template uses [SYSTEM_PROMPT]/[INST] turns and square [THINK] reasoning tokens; xllama preserves both tokens as text and prefills the block (reasoning on) or a closed block (off). No mmproj: the 841 MB projector does not fit LocalState beside SmolVLM in the 3071 MB volume. Console 1.11.2.141: 2+2=4; decode ~9.7 tok/s (13.3 GPU) at n_ctx 2048.",
+      "name": "ministral-3-3b-reasoning-2512-q4km",
+      "display": "Ministral 3 3B Reasoning 2512 (Q4_K_M · GGUF · D3D12)",
       "kind": "gguf",
       "gpu_layers": 99,
-      "hf_base_url": "https://huggingface.co/LiquidAI/LFM2.5-VL-1.6B-GGUF/resolve/main",
+      "n_ctx": 2048,
+      "reasoning_control": true,
+      "reasoning": {
+        "default": "on",
+        "levels": ["off", "low", "medium", "high"],
+        "switch": true,
+        "budget_capable": true
+      },
+      "hf_base_url": "https://huggingface.co/mistralai/Ministral-3-3B-Reasoning-2512-GGUF/resolve/main",
       "files": [
         {
-          "filename": "LFM2.5-VL-1.6B-Q4_0.gguf",
-          "approx_bytes": 695752480,
-          "sha256": "8186364a4e7c3ad30f6dd3d3b7a4e0074c77dd91eed6cad5d8be9090ce285804"
-        },
-        {
-          "filename": "mmproj/mmproj-LFM2.5-VL-1.6b-Q8_0.gguf",
-          "remote": "mmproj-LFM2.5-VL-1.6b-Q8_0.gguf",
-          "role": "mmproj",
-          "approx_bytes": 583109888,
-          "sha256": "2ce89e610c56f3198ece2b86cf61743a08b9307279c89125eb2412ebb908689d"
-        },
-        {
-          "filename": "LICENSE",
-          "role": "licence",
-          "approx_bytes": 10644,
-          "sha256": "61d7e939a05911c765b7e98ffaa1ab5ca6c0174a65350766c25cb10197d19fc8"
+          "filename": "Ministral-3-3B-Reasoning-2512-Q4_K_M.gguf",
+          "approx_bytes": 2147021472,
+          "sha256": "7e9516cc01a039bb3e2d41227cdf388849bc1c942c4624c84567b1684cd9c0fc"
         }
       ]
     },

@@ -110,6 +110,19 @@ struct GenerateParams {
     // ignored, as llama-server does. Empty = no special token reaches the text.
     std::vector<std::string> preserved_tokens;
 
+    // Finite reasoning cap for this turn (reasoning_effort / thinking_budget).
+    // kReasoningBudgetUnset (-2, the default) leaves the model's own template
+    // in charge; 0 means the prompt already carries a closed thinking block;
+    // >0 arms the reasoning-budget sampler, which forces |reasoning_close_tag|
+    // once that many reasoning tokens have been produced. The tags are the
+    // template's own delimiters (ChatFormat::reasoning_open_tag / close).
+    int reasoning_budget = -2;
+    std::string reasoning_open_tag;
+    std::string reasoning_close_tag;
+    // True when the prompt already ends inside the reasoning block (the
+    // generation prefill opened it), so the budget sampler starts counting.
+    bool reasoning_open_prefilled = false;
+
     // A tool template's own grammar (ADR 0005). Empty `gbnf` = unconstrained.
     GrammarSpec grammar;
 

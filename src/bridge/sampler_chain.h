@@ -23,9 +23,15 @@ namespace xllama {
 // |vocab| is the model's vocabulary: the penalties sampler needs its size to
 // bound the backend-side penalty buffer (llama.cpp b10258 moved n_vocab into
 // the sampler's own construction, upstream #26520).
+// |before_selector| is inserted after the distribution-shaping stages and
+// before the final greedy/dist selector: the reasoning-budget sampler masks
+// logits, so it must run while there is still a distribution to mask. The
+// chain takes ownership (null = no extra stage).
 inline void add_sampler_stages(llama_sampler* chain, const SamplingConfig& sc,
-                               const llama_vocab* vocab) {
+                               const llama_vocab* vocab, llama_sampler* before_selector = nullptr) {
     if (sc.is_greedy()) {
+        if (before_selector)
+            llama_sampler_chain_add(chain, before_selector);
         llama_sampler_chain_add(chain, llama_sampler_init_greedy());
         return;
     }
@@ -38,6 +44,8 @@ inline void add_sampler_stages(llama_sampler* chain, const SamplingConfig& sc,
     llama_sampler_chain_add(chain, llama_sampler_init_top_k(sc.top_k));
     llama_sampler_chain_add(chain, llama_sampler_init_top_p(sc.top_p, 1));
     llama_sampler_chain_add(chain, llama_sampler_init_temp(sc.temperature));
+    if (before_selector)
+        llama_sampler_chain_add(chain, before_selector);
     llama_sampler_chain_add(chain, llama_sampler_init_dist(sc.seed));
 }
 

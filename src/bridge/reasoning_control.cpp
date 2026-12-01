@@ -39,6 +39,12 @@ ReasoningDecision refused(std::string message, const char* code, const char* par
 } // namespace
 
 bool model_supports_reasoning_control(const std::string& model_id) {
+    // Mistral / Ministral Reasoning ship both paths: the template's [THINK]
+    // block is opened by the generation prompt when reasoning is on and
+    // pre-filled closed when it is off (chat_prompt.cpp), so a request may
+    // switch it either way despite the model reasoning by default.
+    if (model_is_mistral(model_id))
+        return model_is_thinking(model_id);
     if (model_is_thinking(model_id))
         return false; // thinking-only: no template here has an off switch
     if (model_is_minicpm5(model_id) || model_is_smollm3(model_id))
@@ -64,8 +70,12 @@ ReasoningFields read_reasoning_fields(std::string_view body) {
     if (!root.is_object())
         return fields;
     if (const auto it = root.find(kEffortParam); it != root.end() && !it->is_null()) {
-        fields.effort = it->is_string() ? reasoning_effort_switch(it->get_ref<const std::string&>())
-                                        : ReasoningSwitch::Invalid;
+        if (it->is_string()) {
+            fields.effort_value = it->get_ref<const std::string&>();
+            fields.effort = reasoning_effort_switch(fields.effort_value);
+        } else {
+            fields.effort = ReasoningSwitch::Invalid;
+        }
     }
     const auto kwargs = root.find(kKwargsParam);
     if (kwargs == root.end() || kwargs->is_null())
@@ -91,9 +101,19 @@ ReasoningFields read_reasoning_fields(std::string_view body) {
 
 ReasoningDecision decide_reasoning(const std::string& model_id, const ReasoningFields& fields) {
     using Switch = ReasoningSwitch;
-    if (fields.effort == Switch::Invalid)
+    // The extended table keeps the level: off / minimal / low / medium / high
+    // or a token count. It is a superset of reasoning_effort_switch, so the
+    // legacy spellings keep their meaning and the budget reaches the caller.
+    int budget = kReasoningBudgetUnset;
+    if (!fields.effort_value.empty()) {
+        if (!reasoning_budget_from_effort(fields.effort_value, budget))
+            return refused("reasoning_effort must be \"off\", \"none\", \"minimal\", \"low\", "
+                           "\"medium\", \"high\" or a token count",
+                           "invalid_value", kEffortParam);
+    } else if (fields.effort == Switch::Invalid) {
         return refused("reasoning_effort must be \"none\", \"low\", \"medium\" or \"high\"",
                        "invalid_value", kEffortParam);
+    }
     if (fields.kwargs_not_object)
         return refused("chat_template_kwargs must be an object", "invalid_value", kKwargsParam);
     if (!fields.kwargs_unknown_key.empty())
@@ -103,21 +123,33 @@ ReasoningDecision decide_reasoning(const std::string& model_id, const ReasoningF
     if (fields.enable_thinking == Switch::Invalid)
         return refused("chat_template_kwargs.enable_thinking must be a boolean", "invalid_value",
                        kEnableThinkingParam);
-    if (fields.effort != Switch::Absent && fields.enable_thinking != Switch::Absent &&
-        fields.effort != fields.enable_thinking)
+    const Switch effort_switch = fields.effort_value.empty()
+                                     ? fields.effort
+                                     : (budget == kReasoningBudgetOff ? Switch::Off : Switch::On);
+    if (effort_switch != Switch::Absent && fields.enable_thinking != Switch::Absent &&
+        effort_switch != fields.enable_thinking)
         return refused("reasoning_effort and chat_template_kwargs.enable_thinking disagree",
                        "invalid_value", kEffortParam);
 
     ReasoningDecision d;
     d.thinking = model_is_thinking(model_id);
+    d.budget = budget;
+    if (fields.enable_thinking == Switch::Off)
+        d.budget = kReasoningBudgetOff;
     const Switch requested =
-        fields.effort != Switch::Absent ? fields.effort : fields.enable_thinking;
-    if (requested == Switch::Absent)
+        effort_switch != Switch::Absent ? effort_switch : fields.enable_thinking;
+    if (requested == Switch::Absent) {
+        if (!d.thinking)
+            d.budget = kReasoningBudgetOff;
         return d;
+    }
     const bool on = requested == Switch::On;
-    if (on == d.thinking)
+    if (on == d.thinking) {
+        if (!d.thinking)
+            d.budget = kReasoningBudgetOff;
         return d; // restates what the model does
-    const char* param = fields.effort != Switch::Absent ? kEffortParam : kEnableThinkingParam;
+    }
+    const char* param = effort_switch != Switch::Absent ? kEffortParam : kEnableThinkingParam;
     if (!model_supports_reasoning_control(model_id)) {
         return refused(d.thinking ? "model '" + model_id +
                                         "' always reasons: its template cannot turn reasoning off "
@@ -128,6 +160,8 @@ ReasoningDecision decide_reasoning(const std::string& model_id, const ReasoningF
                        kReasoningUnsupportedCode, param);
     }
     d.thinking = on;
+    if (!d.thinking)
+        d.budget = kReasoningBudgetOff;
     return d;
 }
 
