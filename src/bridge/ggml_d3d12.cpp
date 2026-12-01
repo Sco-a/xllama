@@ -1166,6 +1166,7 @@ struct Gpu {
     // Q4_K F32X default is device-dependent: the One S (SM 5.1, no dot4
     // intrinsic) is faster on F32X; Series S/X stay on q8_K.
     bool q4k_f32x = false;
+    bool repack_q6k = false; // d3d12-repack-q6k.txt: 210B -> 212B aligned blocks
     unsigned shader_model = 0;
     bool f32x_mmv_ready[2] = {false, false};
     bool f32x_gemm_q4k_ready = false;
@@ -1697,6 +1698,7 @@ bool init_gpu(Gpu& g) {
     const std::string q4k_f32x_knob = read_local_text("d3d12-q4k-f32x.txt");
     g.q4k_f32x = !q4k_f32x_knob.empty() ? d3d12_flag_enabled(q4k_f32x_knob)
                                         : d3d12_default_q4k_f32x(g.f32x, g.shader_model);
+    g.repack_q6k = d3d12_flag_enabled(read_local_text("d3d12-repack-q6k.txt"));
         #ifdef XLLAMA_D3D12_HAS_F32X
     if (g.f32x) {
         const void* fx_blobs[3] = {kGgmlD3d12GemmQ4_0F32xDxil, kGgmlD3d12MmvQ4_0F32xT64Dxil,
@@ -2370,6 +2372,28 @@ void weights_memset(ggml_backend_buffer_t b, ggml_tensor* t, uint8_t v, size_t o
 }
 void weights_set(ggml_backend_buffer_t b, ggml_tensor* t, const void* data, size_t off,
                  size_t size) {
+    const bool repack = t->type == GGML_TYPE_Q6_K && gpu().repack_q6k && off == 0 &&
+                        size == ggml_nbytes(t) &&
+                        !(t->name[0] && std::strstr(t->name, "token_embd"));
+    if (repack) {
+        constexpr std::size_t kQ6kSrc = 210, kQ6kDst = 212;
+        const std::size_t blocks = size / kQ6kSrc;
+        const std::size_t per_chunk = std::max<std::size_t>(1, (8u << 20) / kQ6kDst);
+        std::vector<std::uint8_t> tmp(per_chunk * kQ6kDst);
+        for (std::size_t at = 0; at < blocks;) {
+            const std::size_t n = std::min(per_chunk, blocks - at);
+            for (std::size_t i = 0; i < n; ++i) {
+                std::memcpy(tmp.data() + i * kQ6kDst,
+                            static_cast<const std::uint8_t*>(data) + (at + i) * kQ6kSrc,
+                            kQ6kSrc);
+                tmp[i * kQ6kDst + 210] = 0;
+                tmp[i * kQ6kDst + 211] = 0;
+            }
+            weights_write(b, tensor_offset(t) + at * kQ6kDst, tmp.data(), n * kQ6kDst, 0);
+            at += n;
+        }
+        return;
+    }
     weights_write(b, tensor_offset(t) + off, data, size, 0);
 }
 void weights_get(ggml_backend_buffer_t b, const ggml_tensor* t, void* data, size_t off,
@@ -2424,7 +2448,10 @@ bool buft_is_host_true(ggml_backend_buffer_type_t) {
 // The Q4_0/Q6_K kernels read whole aligned dwords, up to 2 bytes past a
 // tensor's last block; root descriptors have no bounds check, so pad.
 size_t weights_alloc_size(ggml_backend_buffer_type_t, const ggml_tensor* t) {
-    return ggml_nbytes(t) + 16;
+    const bool repack = t->type == GGML_TYPE_Q6_K && gpu().repack_q6k &&
+                        !(t->name[0] && std::strstr(t->name, "token_embd"));
+    const size_t pad = repack ? 2 * (ggml_nelements(t) / 256) : 0;
+    return ggml_nbytes(t) + pad + 16;
 }
 
 ggml_backend_buffer_t alloc_buf(ggml_backend_buffer_type_t buft, size_t size, bool host) {
@@ -3349,13 +3376,19 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                                   fx ? 1 : 0);
                     log_output(tb);
                 }
+                const bool repack_q6k = gpu().repack_q6k && w->type == GGML_TYPE_Q6_K &&
+                                        !(w->name[0] && std::strstr(w->name, "token_embd"));
+                const std::uint32_t w_row_bytes =
+                    repack_q6k
+                        ? static_cast<std::uint32_t>((w->ne[0] / kD3d12Chunk) * 212)
+                        : static_cast<std::uint32_t>(w->nb[1]);
                 const D3d12Dispatch d =
                     gemm ? D3d12Dispatch{} : d3d12_mm_dispatch(node->ne[0], node->ne[1], cols2);
                 std::uint32_t c[8] = {static_cast<std::uint32_t>(w->ne[1]),
                                       static_cast<std::uint32_t>(w->ne[0]),
                                       gemm ? static_cast<std::uint32_t>(node->ne[1])
                                            : static_cast<std::uint32_t>(w->ne[0] / kD3d12Chunk),
-                                      static_cast<std::uint32_t>(w->nb[1]),
+                                      w_row_bytes,
                                       op.xq_row,
                                       static_cast<std::uint32_t>(node->nb[1] / sizeof(float)),
                                       gemm ? static_cast<std::uint32_t>(w->ne[0] / kD3d12Chunk)

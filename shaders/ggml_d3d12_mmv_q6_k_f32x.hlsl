@@ -35,6 +35,8 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
     for (uint r = 0; r < NUM_ROWS; ++r)
         acc[r] = 0.0;
 
+    // 210 for GGUF weights, 212 when the upload repacked (210 + 2B pad).
+    const uint bstride = w_row_bytes / nchunk;
     for (uint blk = ix; blk < nchunk; blk += IN_FLIGHT) {
         const uint xb = col * x_stride + (blk * 256u + e) * 4u;
         float x1[4], x2[4], x3[4], x4[4];
@@ -53,7 +55,7 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
         [unroll]
         for (uint r = 0; r < NUM_ROWS; ++r) {
             const uint row = min(row0 + r, n - 1u);
-            const uint bb = row * w_row_bytes + blk * 210u;
+            const uint bb = row * w_row_bytes + blk * bstride;
             const uint ql_a = ld32(bb + 64u * v + l0);
             const uint ql_b = ld32(bb + 64u * v + 32u + l0);
             const uint qh = ld32(bb + 128u + 32u * v + l0);
