@@ -1124,6 +1124,8 @@ struct Gpu {
     bool f32x_gemm_q80_ready = false, f32x_mmv_q80_ready[2] = {false, false};
     bool f32x_gemm_f16_ready = false, f32x_mmv_f16_ready[2] = {false, false};
     bool f32x = false, f32x_gemm_ready = false;
+    // Q4_K on F32X is opt-in: the q8_K Q4_K MMV is 3-4x faster on the console.
+    bool q4k_f32x = false;
     bool f32x_mmv_ready[2] = {false, false};
     bool f32x_gemm_q4k_ready = false;
     bool f32x_mmv_q4k_ready[2] = {false, false};
@@ -1229,8 +1231,10 @@ bool f32x_available(const Gpu& g, const ggml_tensor* node) {
     }
     if (wt != GGML_TYPE_Q4_0 && wt != GGML_TYPE_Q4_K)
         return false;
-    const std::uint32_t k = static_cast<std::uint32_t>(node->src[0]->ne[0]);
     const bool q4k = wt == GGML_TYPE_Q4_K;
+    if (q4k && !g.q4k_f32x)
+        return false; // q8_K is the faster Q4_K path; F32X is opt-in
+    const std::uint32_t k = static_cast<std::uint32_t>(node->src[0]->ne[0]);
     // The q4_K shaders walk 256-element chunks (c[6]=K/256); a K that is not a
     // multiple would silently drop the tail. The mm gate already rejects it,
     // but keep the F32X choice honest if that gate ever loosens.
@@ -1618,6 +1622,7 @@ bool init_gpu(Gpu& g) {
     log_output(std::string("[xllama] d3d12: gemm=") + (g.gemm ? "1" : "0") +
                " gemm_ready=" + (g.gemm_ready ? "1" : "0") + "\n");
     g.f32x = d3d12_flag_enabled(read_local_text("d3d12-f32x.txt"));
+    g.q4k_f32x = d3d12_flag_enabled(read_local_text("d3d12-q4k-f32x.txt"));
         #ifdef XLLAMA_D3D12_HAS_F32X
     if (g.f32x) {
         const void* fx_blobs[3] = {kGgmlD3d12GemmQ4_0F32xDxil, kGgmlD3d12MmvQ4_0F32xT64Dxil,
@@ -4992,8 +4997,9 @@ D3d12SelftestRow run_case(ggml_backend_t backend, const SelftestCase& sc) {
     // The f32x kernels read raw F32 activations, so the q8 vec_dot reference
     // measures the activation quantization, not the kernel. Gate Q8_0/F16 and
     // Q4_0-with-f32x against the dequantized-F32 reference instead.
+    const bool q4k_f32x_case = sc.type == GGML_TYPE_Q4_K && gpu().q4k_f32x;
     const bool f32x_case = gpu().f32x && (sc.type == GGML_TYPE_Q4_0 || sc.type == GGML_TYPE_Q8_0 ||
-                                          sc.type == GGML_TYPE_F16);
+                                          sc.type == GGML_TYPE_F16 || q4k_f32x_case);
     row.rel_err = f32x_case
                       ? reference_rel_err_f32(sc.type, q, w->nb[1], xf, yf, sc.n, sc.k, sc.ncols)
                       : q8_ref_err;
@@ -5536,6 +5542,8 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
         {GGML_TYPE_Q4_K, "q4_k", 3072, 9216, 1},
         {GGML_TYPE_Q4_K, "q4_k", 3072, 3072, 31},
         {GGML_TYPE_Q4_K, "q4_k", 9216, 3072, 31},
+        // ncols >= kD3d12GemmTile (64) takes the tiled GEMM shader.
+        {GGML_TYPE_Q4_K, "q4_k", 3072, 3072, 64},
         {GGML_TYPE_Q6_K, "q6_k", 2048, 11008, 1},
         {GGML_TYPE_Q6_K, "q6_k", 65536, 1024, 1},
         {GGML_TYPE_Q4_0, "q4_0", 1024, 1024, 7},
