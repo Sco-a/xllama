@@ -109,7 +109,7 @@ def verify(stream, log="", bias=False, rope=False, allow_unavailable=False, devi
         if typ in DECODE and key[3] == 1 and key != ("iq3_xxs", 3, 256, 1):
             # 100 GB/s is the Series S/X profile; the One S DDR3 tops out near
             # 68 GB/s and the MMV paths measure 26-39 GB/s (2026-12-01).
-            floor = 55 if typ == "iq3_xxs" else (100 if device == "series-s" else 20)
+            floor = (55 if typ == "iq3_xxs" else 100) if device == "series-s" else 20
             if gbs < floor:
                 raise ValueError(f"{key}: packed_gbs {gbs} below {floor}")
     if expected - seen:
