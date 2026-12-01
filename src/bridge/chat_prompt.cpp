@@ -353,12 +353,17 @@ ChatFormat chat_format_for(const std::string& model_id, bool thinking) {
         f.reasoning_open_tag = "[THINK]";
         f.reasoning_close_tag = "[/THINK]";
         f.preserved_tokens = {"[THINK]", "[/THINK]"};
-        // The model emits its own [THINK] opener (the template's generation
-        // prompt ends at [/INST]); preserving the token is what lets the
-        // split see it. Turning reasoning off pre-fills the closed block, so
-        // the model answers directly.
-        if (!thinking)
+        // The model was trained to reason inside the square block and to end
+        // the turn with EOS. The single system prompt no longer asks for it,
+        // and without the opener the 3B drifts off-format and never emits
+        // </s>. Opening the block in the generation prompt (the assistant
+        // turn, not the system) puts it back in the format it stops from.
+        if (thinking) {
+            f.gen_suffix = "[THINK]\n";
+            f.reasoning_opened = true;
+        } else {
             f.gen_suffix = "[THINK][/THINK]\n\n";
+        }
         f.strip_thinking_content = true;
     } else {
         f.kind = ChatFormatKind::ChatML;

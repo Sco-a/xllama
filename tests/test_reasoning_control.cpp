@@ -258,18 +258,15 @@ TEST_CASE("reasoning control: Mistral / Ministral square thinking") {
     REQUIRE(on.preserved_tokens.size() == 2);
     CHECK(on.preserved_tokens[0] == "[THINK]");
     CHECK(on.preserved_tokens[1] == "[/THINK]");
-    CHECK(on.reasoning_prefill().empty());
+    CHECK(on.reasoning_prefill() == "[THINK]");
     CHECK(on.reasoning_close() == "[/THINK]");
-    CHECK(ends_with(plain_prompt(id, true), "[/INST]"));
-    // The model emits the opener; the split handles the block, a reply that
-    // starts inside it (closer first), and one cut off mid-thought.
-    ThinkingSplit split = on.split_output("[THINK]plano[/THINK]resposta");
+    CHECK(ends_with(plain_prompt(id, true), "[/INST][THINK]\n"));
+    // The reply starts inside the pre-filled block: a closer divides it, and
+    // one cut off mid-thought is all reasoning.
+    ThinkingSplit split = on.split_output("plano[/THINK]resposta");
     CHECK(split.reasoning == "plano");
     CHECK(split.content == "resposta");
-    split = on.split_output("plano[/THINK]resposta");
-    CHECK(split.reasoning == "plano");
-    CHECK(split.content == "resposta");
-    split = on.split_output("[THINK]ainda planejando");
+    split = on.split_output("ainda planejando");
     CHECK(split.reasoning == "ainda planejando");
     CHECK(split.content.empty());
 

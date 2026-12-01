@@ -20,11 +20,12 @@ TEST_CASE("ministral template and native reasoning") {
     CHECK(prompt.find("[/SYSTEM_PROMPT]") != std::string::npos);
     CHECK(prompt.find("[INST]Qual é a capital do Brasil?[/INST]") != std::string::npos);
     CHECK(prompt.find("[INST]E 2+2?[/INST]") != std::string::npos);
-    CHECK(prompt.rfind("[/INST]") == prompt.size() - 7);
+    CHECK(prompt.rfind("[/INST][THINK]\n") == prompt.size() - 15);
 
-    // The square THINK block is reasoning, not content.
+    // The square THINK block is reasoning, not content. The opener is already
+    // in the generation prompt, so the reply starts inside the block.
     const std::string reply =
-        std::string("[THINK]") + "dois mais dois e quatro" + "[/THINK]" + "A resposta e 4.";
+        std::string("dois mais dois e quatro") + "[/THINK]" + "A resposta e 4.";
     const auto split = fmt.split_output(reply);
     CHECK(split.reasoning == "dois mais dois e quatro");
     CHECK(split.content == "A resposta e 4.");
