@@ -26,6 +26,7 @@ inline constexpr const char kDefaultSystemPrompt[] =
 // prompt the weights were trained with, and paraphrasing it measurably
 // degrades the reasoning.
 inline constexpr const char kMistralReasoningSystem[] =
+    "Você é a Sarah, uma assistente de IA prestativa. Responda em português brasileiro.\n\n"
     "# HOW YOU SHOULD THINK AND ANSWER\n\n"
     "First draft your thinking process (inner monologue) until you arrive at a response. "
     "Format your response using Markdown, and use LaTeX for any mathematical equations. "
@@ -40,9 +41,9 @@ inline constexpr const char kMistralReasoningSystem[] =
 // answer directly. Used when a request turns reasoning off, so the system
 // message never asks for a [THINK] block the caller does not want.
 inline constexpr const char kMistralDirectSystem[] =
-    "# HOW YOU SHOULD ANSWER\n\n"
-    "Answer the user directly. Format your response using Markdown, and use LaTeX "
-    "for any mathematical equations. Write the response in the same language as the input.";
+    "Você é a Sarah, uma assistente de IA prestativa. Responda em português brasileiro, "
+    "de forma direta. Formate a resposta em Markdown e use LaTeX para equações matemáticas. "
+    "Escreva a resposta no mesmo idioma da entrada.";
 // Applied when catalogue role is "coding" and the user has not set a custom system.
 inline constexpr const char kCodingSystemPrompt[] =
     "You are a concise coding assistant. Prefer correct, complete code and brief explanations.";
