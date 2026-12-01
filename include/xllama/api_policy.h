@@ -46,8 +46,8 @@ inline bool ascii_iequals(std::string_view a, std::string_view b) noexcept {
 inline std::string_view trim_http_space(std::string_view s) noexcept {
     while (!s.empty() && (s.front() == ' ' || s.front() == '\t'))
         s.remove_prefix(1);
-    while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r' ||
-                          s.back() == '\n'))
+    while (!s.empty() &&
+           (s.back() == ' ' || s.back() == '\t' || s.back() == '\r' || s.back() == '\n'))
         s.remove_suffix(1);
     return s;
 }
@@ -165,8 +165,7 @@ inline bool api_key_allows(const ApiKeyConfig& config, std::string_view authoriz
     if (config.value.empty())
         return false;
     const ApiCredential credential = parse_api_credential(authorization);
-    if (credential.kind != ApiCredentialKind::Bearer &&
-        credential.kind != ApiCredentialKind::Raw)
+    if (credential.kind != ApiCredentialKind::Bearer && credential.kind != ApiCredentialKind::Raw)
         return false;
     return constant_time_equals(credential.token, config.value);
 }

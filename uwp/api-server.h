@@ -78,7 +78,9 @@ void run_server();
 struct LocalChatResult {
     std::string json; // OpenAI chat.completion (or {"error":{...}})
     int http_code = 200;
-    bool ok() const { return http_code >= 200 && http_code < 300; }
+    bool ok() const {
+        return http_code >= 200 && http_code < 300;
+    }
 };
 
 LocalChatResult server_local_chat(const std::string& body, std::atomic<bool>* stop = nullptr);

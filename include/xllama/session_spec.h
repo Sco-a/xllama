@@ -7,8 +7,8 @@
 // side only copies its wide-string manifest entry into CatalogueLoad.
 #pragma once
 
-#include "xllama/app_settings.h" // settings.json context keys
-#include "xllama/local_knob.h"   // read_local_file
+#include "xllama/app_settings.h"   // settings.json context keys
+#include "xllama/local_knob.h"     // read_local_file
 #include "xllama/routing_policy.h" // catalogue_n_ctx, resolve_gguf_gpu_layers
 #include "xllama/session.h"
 
@@ -56,9 +56,9 @@ inline bool in_choices(const int* choices, std::size_t n, int value) {
     return false;
 }
 inline bool is_ctx_choice(int value) {
-    return in_choices(settings_limits::kCtxChoices,
-                      sizeof(settings_limits::kCtxChoices) / sizeof(settings_limits::kCtxChoices[0]),
-                      value);
+    return in_choices(
+        settings_limits::kCtxChoices,
+        sizeof(settings_limits::kCtxChoices) / sizeof(settings_limits::kCtxChoices[0]), value);
 }
 inline bool is_batch_choice(int value) {
     return in_choices(
@@ -109,10 +109,9 @@ inline void apply_settings(SessionParams& sp) {
         return;
     const AppSettings& s = loaded.settings;
     const bool fa_on = sp.n_gpu_layers > 0 && d3d12_flash_attn_enabled();
-    const Resolved r =
-        resolve(s.n_ctx, s.n_batch, s.n_ubatch, fa_on ? kFaCtxDefault : sp.n_ctx,
-                fa_on ? kFaBatchDefault : sp.n_batch, fa_on ? kFaUbatchDefault : sp.n_ubatch, fa_on,
-                sp.n_gpu_layers > 0);
+    const Resolved r = resolve(s.n_ctx, s.n_batch, s.n_ubatch, fa_on ? kFaCtxDefault : sp.n_ctx,
+                               fa_on ? kFaBatchDefault : sp.n_batch,
+                               fa_on ? kFaUbatchDefault : sp.n_ubatch, fa_on, sp.n_gpu_layers > 0);
     sp.n_ctx = r.n_ctx;
     sp.n_batch = r.n_batch;
     sp.n_ubatch = r.n_ubatch;
@@ -164,7 +163,8 @@ inline SessionParams resolve_session_params(const std::string& model, const Cata
             if (!c.lora.empty()) {
                 sp.lora_path = model_dir;
                 constexpr char sep = static_cast<char>(std::filesystem::path::preferred_separator);
-                if (!sp.lora_path.empty() && sp.lora_path.back() != sep && sp.lora_path.back() != '/')
+                if (!sp.lora_path.empty() && sp.lora_path.back() != sep &&
+                    sp.lora_path.back() != '/')
                     sp.lora_path.push_back(sep);
                 sp.lora_path += c.lora;
                 sp.lora_scale = c.lora_scale;
@@ -184,9 +184,8 @@ inline SessionParams resolve_session_params(const std::string& model, const Cata
 // different load and must not silently reuse the resident session.
 inline bool same_load(const SessionParams& a, const SessionParams& b) {
     return a.model_path == b.model_path && a.backend == b.backend && a.n_ctx == b.n_ctx &&
-           a.n_batch == b.n_batch && a.n_ubatch == b.n_ubatch &&
-           a.n_gpu_layers == b.n_gpu_layers && a.lora_path == b.lora_path &&
-           a.lora_scale == b.lora_scale && a.kv_q8 == b.kv_q8 &&
+           a.n_batch == b.n_batch && a.n_ubatch == b.n_ubatch && a.n_gpu_layers == b.n_gpu_layers &&
+           a.lora_path == b.lora_path && a.lora_scale == b.lora_scale && a.kv_q8 == b.kv_q8 &&
            a.prefix_snapshots == b.prefix_snapshots;
 }
 

@@ -31,8 +31,7 @@ struct VisionResult {
 bool vision_available();
 
 // Load the model + mmproj on first use. Returns false and fills |error| on failure.
-bool vision_load(const std::string& gguf_path, const std::string& mmproj_path,
-                 std::string* error);
+bool vision_load(const std::string& gguf_path, const std::string& mmproj_path, std::string* error);
 
 // Run one image+text turn. Thread-safe only if the caller serialises calls.
 bool vision_generate(const VisionRequest& request, VisionResult* result);
