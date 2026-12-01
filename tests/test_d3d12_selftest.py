@@ -47,6 +47,23 @@ class SelftestGate(unittest.TestCase):
                 with self.subTest(profile=profile, deleted=row), self.assertRaisesRegex(ValueError, "missing cases"):
                     verify(rows[:i] + rows[i+1:], **args)
 
+    def test_ministral_extra_cases_are_accepted_but_optional(self):
+        rows = receipt("off")
+        template = next(r for r in rows if r["type"] == "q4_k")
+        extras = []
+        for typ, n, k, ncols in sorted(gate.MINISTRAL):
+            extras.append(dict(template, type=typ, n=str(n), k=str(k), ncols=str(ncols),
+                               rel_err="1e-7", gpu_ms="0.15",
+                               packed_gbs="150" if ncols == 1 else "1.35",
+                               ok="1", d3d12_ran="1", error="-"))
+        self.assertEqual(verify(rows + extras), len(rows) + len(extras))
+        self.assertEqual(verify(rows), len(rows))  # older receipts stay valid
+        for bad in ({"ok": "0"}, {"rel_err": "0.000011"}, {"packed_gbs": "99.9"}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                verify(rows + [dict(extras[0], **bad)] + extras[1:])
+        with self.assertRaisesRegex(ValueError, "unexpected"):
+            verify(rows + [dict(extras[0], n="3071")])
+
     def test_console_driver_checks_freshness_and_runs_verifier(self):
         with tempfile.TemporaryDirectory() as temp:
             work = Path(temp)

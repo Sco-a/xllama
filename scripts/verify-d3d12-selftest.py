@@ -28,6 +28,17 @@ ROPE = [(mode + suffix, 128, heads, cols) for mode in ("rope_neox", "rope_norm")
                                     ("_staged", 16, 7), ("", 4, 3))]
 UNAVAILABLE = re.compile(r"^\[xllama\] d3d12: optional (q5_k|iq4_xs|iq3_xxs) "
                          r"t(?:64|128) pipeline unavailable: .+ — type stays on CPU$", re.M)
+# Ministral 3B Q4_K shapes added to the selftest after the 2026-11-24 receipts.
+# They are validated when present but not required, so historical receipts
+# (and devices running an older build) still pass the same gate.
+MINISTRAL = {
+    ("q4_k", 3072, 3072, 1),
+    ("q4_k", 9216, 3072, 1),
+    ("q4_k", 3072, 9216, 1),
+    ("q4_k", 3072, 3072, 31),
+    ("q4_k", 9216, 3072, 31),
+    ("q4_k", 3072, 3072, 64),
+}
 
 
 def inventory(unavailable, bias, rope):
@@ -69,7 +80,7 @@ def verify(stream, log="", bias=False, rope=False, allow_unavailable=False):
             raise ValueError(f"line {reader.line_num}: noncanonical UTC date")
         typ = row["type"]
         key = (typ, *(int(row[k]) for k in ("n", "k", "ncols")))
-        if key not in expected:
+        if key not in expected and key not in MINISTRAL:
             raise ValueError(f"unexpected case {key}")
         if key in seen:
             raise ValueError(f"duplicate case {key}")
