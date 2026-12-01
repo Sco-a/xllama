@@ -354,17 +354,12 @@ ChatFormat chat_format_for(const std::string& model_id, bool thinking) {
         f.reasoning_open_tag = "[THINK]";
         f.reasoning_close_tag = "[/THINK]";
         f.preserved_tokens = {"[THINK]", "[/THINK]"};
-        if (thinking) {
-            // Open the block in the generation prompt: the reply starts
-            // inside the reasoning, exactly as the Jinja template does when
-            // the assistant turn carries a thinking chunk. A request that
-            // turns reasoning off gets the closed block instead, so the model
-            // answers directly (see chat_format_for_decision).
-            f.gen_suffix = "[THINK]\n";
-            f.reasoning_opened = true;
-        } else {
+        // The model emits its own [THINK] opener (the template's generation
+        // prompt ends at [/INST]); preserving the token is what lets the
+        // split see it. Turning reasoning off pre-fills the closed block, so
+        // the model answers directly.
+        if (!thinking)
             f.gen_suffix = "[THINK][/THINK]\n\n";
-        }
         f.strip_thinking_content = true;
     } else {
         f.kind = ChatFormatKind::ChatML;

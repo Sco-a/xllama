@@ -522,9 +522,9 @@ The effective value is what both paths render: plain chat takes the
 template's no-think prefill (off) or its thinking path (on, where a template
 that opens `<think>` in the prompt is split as such), and a tool proposal
 passes it as the template's `enable_thinking`. Mistral / Ministral use the
-square `[THINK]` / `[/THINK]` tokens: plain chat pre-fills the opener (on) or
-the closed block (off), preserves both tokens as text, and a finite budget
-forces `[/THINK]` when the thinking phase spends it. With reasoning on, the
+square `[THINK]` / `[/THINK]` tokens: the model emits its own opener, both
+tokens are preserved as text, and turning reasoning off pre-fills the closed
+block. A finite budget forces `[/THINK]` when the thinking phase spends it. With reasoning on, the
 reply carries it as `reasoning_content` (`thinking` on the native routes) and
 counts it in `reasoning_tokens`, as for a model that reasons by default.
 
