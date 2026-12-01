@@ -4,7 +4,6 @@
 #include "xllama/chat_prompt.h"
 
 #include "xllama/reasoning_control.h"
-#include "xllama/think_tags.h"
 #include "xllama/thinking_split.h"
 #include "xllama/tool_request.h"
 
