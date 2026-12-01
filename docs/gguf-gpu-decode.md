@@ -265,6 +265,16 @@ log automatically. For capability testing, `--allow-unavailable-mmv` removes
 an optional type's cases only when the run log records its pipeline creation
 failure. Release checks use the full profile by default.
 
+**One S profile (2026-12-01):** the 100 GB/s floor is the Series S/X profile;
+the One S DDR3 measures 26-39 GB/s. Replay with `--device one-s`: 20 GB/s for
+the text quants and correctness-only speed for the optional IQ types. The
+full profile also emits `bcast`/`upscale` and the 3B Q4_K shapes; they are
+validated when present and do not invalidate older receipts. `bcast`/`upscale`
+run before RoPE, so pass `--allow-rope` for the full profile (the rope rows
+are still checked; only the `cold_scratch=1` proof is waived). Use
+`--require-rope` only for a filtered rope-first run. Build 160 measured
+43/43 `ok=1`, `GATE=PASS` with `--device one-s --allow-rope`.
+
 ### D2a result (2026-10-01/02, three console runs)
 
 `scripts/bench-d3d12-selftest.sh`, GPU timestamps, rel_err against ggml's

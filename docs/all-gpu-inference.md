@@ -80,6 +80,12 @@ Build `1.11.2.116`, head `3428429`, red-square image, prompt
 - Total vision prefill: **3684 ms**; first token **3950** (" Red.").
 - `graph splits = 1`, `attn32=1 im2col=1 copy3d=1`.
 
+One S build `1.11.2.160` (2026-12-01, 64x64 red square, same prompt):
+encoder **888 ms** cold / **18 ms** dedup, prefill 154 tokens in 1.441 s
+(**106,8 tok/s**), decode **46 tok/s** (20 tokens), `graph splits = 1`, no
+`attn_f32`/LayerNorm/`E_INVALIDARG` failures. The cold encoder is the
+remaining fixed cost; the dedup hit is 18 ms.
+
 The same request with the LLM on the CPU (`d3d12-vision-cpu.txt=1`) measured
 ~10.9-11.1 s of prefill. The difference is the CPU LLM prefill, not the encoder:
 with `d3d12-sched-debug.txt=1` the same all-GPU run also measured ~11 s because
