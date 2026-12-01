@@ -124,6 +124,14 @@ struct DecodeLoopParams {
     // turns speculative drafting off: drafts are accepted into samplers before
     // a rejected tail is rolled back, and a grammar cannot rewind.
     llama_sampler* grammar = nullptr;
+    // Finite reasoning cap (reasoning_effort): the block's delimiter token ids
+    // (-1 = none), the cap in reasoning tokens, and whether the prompt already
+    // opened the block. The loop forces reasoning_close when the cap is spent;
+    // a grammar disables it (a forced special token could violate the grammar).
+    llama_token reasoning_open = -1;
+    llama_token reasoning_close = -1;
+    int reasoning_budget = -2;
+    bool reasoning_open_prefilled = false;
     const std::atomic<bool>* abort_flag = nullptr;
     // Streamed piece-by-piece to the caller (chat UI token stream, CLI echo).
     std::function<void(std::string_view)> on_token;
@@ -388,8 +396,14 @@ inline bool classic_step(const DecodeLoopParams& p, llama_token token, std::stri
 // single-token decode of lead on this stack. Commit lead first, then speculate.
 inline DecodeLoopResult decode_loop(const DecodeLoopParams& p, std::string& output_text) {
     DecodeLoopResult out;
-    const bool spec_enabled =
-        p.prompt_lookup && p.token_history != nullptr && p.spec_k > 0 && p.grammar == nullptr;
+    // reasoning_effort: once the cap is spent, force the closer instead of
+    // sampling. A grammar owns the token stream, so the cap stays off there.
+    const bool reasoning_cap = p.reasoning_budget > 0 && p.reasoning_open >= 0 &&
+                               p.reasoning_close >= 0 && p.grammar == nullptr;
+    bool in_reasoning = reasoning_cap && p.reasoning_open_prefilled;
+    int reasoning_tokens = 0;
+    const bool spec_enabled = p.prompt_lookup && p.token_history != nullptr && p.spec_k > 0 &&
+                              p.grammar == nullptr && !reasoning_cap;
 
     auto interrupted = [&]() {
         if ((p.abort_flag && p.abort_flag->load()) || (p.watchdog && p.watchdog->aborted())) {
@@ -400,8 +414,13 @@ inline DecodeLoopResult decode_loop(const DecodeLoopParams& p, std::string& outp
     };
 
     while (out.n_generated < p.n_predict && !interrupted()) {
-        llama_token token =
-            p.grammar ? detail::sample_with_grammar(p) : llama_sampler_sample(p.sampler, p.ctx, -1);
+        const bool force_close =
+            reasoning_cap && in_reasoning && reasoning_tokens >= p.reasoning_budget;
+        llama_token token = force_close ? p.reasoning_close
+                                        : (p.grammar ? detail::sample_with_grammar(p)
+                                                     : llama_sampler_sample(p.sampler, p.ctx, -1));
+        if (force_close)
+            llama_sampler_accept(p.sampler, token); // the chain saw every token
         if (detail::stops_at_eog(p, token)) {
             out.termination = DecodeTermination::EndOfGeneration;
             log_output("[xllama] EOG after " + std::to_string(out.n_generated) + " tokens\n");
@@ -422,6 +441,18 @@ inline DecodeLoopResult decode_loop(const DecodeLoopParams& p, std::string& outp
         }
         if (p.watchdog)
             p.watchdog->on_decode_token(out.n_generated);
+        if (reasoning_cap) {
+            if (token == p.reasoning_open) {
+                if (!in_reasoning) {
+                    in_reasoning = true;
+                    reasoning_tokens = 0;
+                }
+            } else if (token == p.reasoning_close) {
+                in_reasoning = false;
+            } else if (in_reasoning) {
+                ++reasoning_tokens;
+            }
+        }
         if (out.n_generated >= p.n_predict)
             break;
 

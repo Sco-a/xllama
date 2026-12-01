@@ -465,7 +465,6 @@ std::unique_ptr<Session> create_ort(const SessionParams& sp, std::string* err) {
 
     #include "decode_loop.h" // shared prefill + generation loops; needs llama.h
     #include "llama_gpu.h"
-    #include "reasoning-budget.h" // thinking-token cap sampler (common)
     #include "sampler_chain.h"    // shared sampler chain (#125); needs llama.h
     #include "xllama/ggml_d3d12.h"
     #include "xllama/llama_raii.h"
@@ -1330,35 +1329,10 @@ class LlamaSession final : public Session {
         // #175: reuse the chain on a continuation turn with unchanged sampling,
         // so penalty/RNG state crosses turn boundaries exactly as the KV does.
         const SamplingConfig sc = gp.sampling();
-        // A finite reasoning budget owns the chain: it must be rebuilt with the
-        // budget stage even on a continuation turn, and its state (counting vs
-        // idle) depends on whether the prompt already opened the block.
-        const bool budget_cap = gp.reasoning_budget > 0 && !gp.reasoning_open_tag.empty() &&
-                                !gp.reasoning_close_tag.empty();
-        if (full_prompt || budget_cap || !m_sampler || !same_chain(m_sampler_cfg, sc)) {
+        if (full_prompt || !m_sampler || !same_chain(m_sampler_cfg, sc)) {
             const llama_sampler_chain_params sparams = llama_sampler_chain_default_params();
             m_sampler.reset(llama_sampler_chain_init(sparams));
-            llama_sampler* before_selector = nullptr;
-            if (budget_cap) {
-                const auto one = [vocab](const std::string& text) -> std::optional<llama_token> {
-                    llama_token id = 0;
-                    if (llama_tokenize(vocab, text.c_str(), static_cast<int32_t>(text.size()), &id,
-                                       1, false, true) != 1)
-                        return std::nullopt;
-                    return id;
-                };
-                const std::optional<llama_token> open = one(gp.reasoning_open_tag);
-                const std::optional<llama_token> close = one(gp.reasoning_close_tag);
-                if (open && close) {
-                    const auto state = gp.reasoning_open_prefilled ? REASONING_BUDGET_COUNTING
-                                                                   : REASONING_BUDGET_IDLE;
-                    before_selector = common_reasoning_budget_init(
-                        vocab, std::vector<llama_tokens>{std::vector<llama_token>{*open}},
-                        std::vector<llama_tokens>{std::vector<llama_token>{*close}},
-                        std::vector<llama_token>{*close}, gp.reasoning_budget, state);
-                }
-            }
-            add_sampler_stages(m_sampler.get(), sc, vocab, before_selector);
+            add_sampler_stages(m_sampler.get(), sc, vocab);
             m_sampler_cfg = sc;
         }
         llama_sampler* sampler_chain = m_sampler.get();
@@ -1408,6 +1382,27 @@ class LlamaSession final : public Session {
         dlp.stop_sequences = &gp.stop_sequences;
         dlp.preserved_tokens = preserved.empty() ? nullptr : &preserved;
         dlp.grammar = grammar.get();
+        // reasoning_effort: resolve the template's delimiters to token ids the
+        // loop can compare against. A tag that is not one token disables the
+        // cap (the reply still splits on text) rather than forcing a partial id.
+        if (gp.reasoning_budget > 0) {
+            const auto one = [vocab](const std::string& text) -> llama_token {
+                llama_token id = -1;
+                if (text.empty() ||
+                    llama_tokenize(vocab, text.c_str(), static_cast<int32_t>(text.size()), &id, 1,
+                                   false, true) != 1)
+                    return -1;
+                return id;
+            };
+            dlp.reasoning_open = one(gp.reasoning_open_tag);
+            dlp.reasoning_close = one(gp.reasoning_close_tag);
+            dlp.reasoning_budget = gp.reasoning_budget;
+            dlp.reasoning_open_prefilled = gp.reasoning_open_prefilled;
+            if (dlp.reasoning_open < 0 || dlp.reasoning_close < 0) {
+                log_output(
+                    "[xllama] reasoning budget: delimiters are not single tokens; cap off\n");
+            }
+        }
         dlp.abort_flag = gp.abort_flag;
         dlp.on_token = gp.on_token;
         dlp.on_accepted = [this](llama_token t) { m_kv_tokens.push_back(t); };
