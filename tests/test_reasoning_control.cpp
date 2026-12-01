@@ -247,12 +247,12 @@ TEST_CASE("reasoning control: plain chat renders the effective decision") {
 
 TEST_CASE("reasoning control: Mistral / Ministral square thinking") {
     const std::string id = "ministral-3-3b-reasoning-2512-q4km";
-    // The default system is Sarah, in Brazilian Portuguese, on every surface.
-    CHECK(std::string(kDefaultSystemPrompt).find("Sarah") != std::string::npos);
-    CHECK(std::string(kMistralToolSystem).find("[TOOL_CALLS]") != std::string::npos);
-    CHECK(std::string(kMistralToolSystem).find("Sarah") != std::string::npos);
-    CHECK(default_system_for(id, false) == kMistralReasoningSystem);
-    CHECK(default_system_for(id, true) == kCodingSystemPrompt);
+    // One system prompt, Sarah, in Brazilian Portuguese, on every surface.
+    CHECK(std::string(kDefaultSystemPrompt) == "Você é a Sarah, uma assistente de IA criada pelo "
+                                               "Alison. Responda em português brasileiro.");
+    CHECK(default_system_for(id, false) == kDefaultSystemPrompt);
+    CHECK(default_system_for(id, true) == kDefaultSystemPrompt);
+    CHECK(default_system_for("qwen25-coder-1.5b", true) == kDefaultSystemPrompt);
 
     const ChatFormat on = chat_format_for(id, true);
     REQUIRE(on.preserved_tokens.size() == 2);

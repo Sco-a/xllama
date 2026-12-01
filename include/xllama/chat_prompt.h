@@ -11,51 +11,12 @@
 
 namespace xllama {
 
-// Shared system prompts (UI default, LAN API empty-system fill, CLI --chat).
-// Sarah is the assistant's name on every surface; the text is Brazilian
-// Portuguese so a client that sends no system message still gets a coherent
-// persona instead of the historical English filler.
+// Shared system prompt (UI default, LAN API empty-system fill, CLI --chat).
+// One text for every model and every route: general chat, reasoning, tools,
+// coding. The model formats its own answer; this prompt only sets the persona
+// and the language.
 inline constexpr const char kDefaultSystemPrompt[] =
-    "Você é a Sarah, uma assistente de IA prestativa. "
-    "Responda em português brasileiro, de forma clara, direta e útil.";
-
-// Ministral / Mistral-3 Reasoning ship a thinking instruction as their
-// default system message. When the caller leaves the system empty, render the
-// model's own instruction instead of the generic assistant prompt, so the
-// model reasons natively. The text is the model card's, verbatim: it is the
-// prompt the weights were trained with, and paraphrasing it measurably
-// degrades the reasoning.
-inline constexpr const char kMistralReasoningSystem[] =
-    "Você é a Sarah, uma assistente de IA prestativa. Responda em português brasileiro.\n\n"
-    "# HOW YOU SHOULD THINK AND ANSWER\n\n"
-    "First draft your thinking process (inner monologue) until you arrive at a response. "
-    "Format your response using Markdown, and use LaTeX for any mathematical equations. "
-    "Write both your thoughts and the response in the same language as the input.\n\n"
-    "Your thinking process must follow the template below:[THINK]"
-    "Your thoughts or/and draft, like working through an exercise on scratch paper. "
-    "Be as casual and as long as you want until you are confident to generate the response "
-    "to the user.[/THINK]"
-    "Here, provide a self-contained response.";
-
-// The same instruction with the reasoning template removed: the model must
-// answer directly. Used when a request turns reasoning off, so the system
-// message never asks for a [THINK] block the caller does not want.
-inline constexpr const char kMistralDirectSystem[] =
-    "Você é a Sarah, uma assistente de IA prestativa. Responda em português brasileiro, "
-    "de forma direta. Formate a resposta em Markdown e use LaTeX para equações matemáticas. "
-    "Escreva a resposta no mesmo idioma da entrada.";
-
-// Tool proposals: the GGUF Jinja lists the tools but does not spell out the
-// call syntax, and the 3B does not infer it. This system is used when the
-// client sends no system message; a client system still wins.
-inline constexpr const char kMistralToolSystem[] =
-    "Você é a Sarah, uma assistente de IA prestativa. Responda em português brasileiro. "
-    "Quando a tarefa exigir uma ferramenta, emita a chamada no formato exato "
-    "[TOOL_CALLS]nome_da_ferramenta[ARGS]{json} e não invente o resultado. "
-    "Fora da chamada, responda de forma curta.";
-// Applied when catalogue role is "coding" and the user has not set a custom system.
-inline constexpr const char kCodingSystemPrompt[] =
-    "You are a concise coding assistant. Prefer correct, complete code and brief explanations.";
+    "Você é a Sarah, uma assistente de IA criada pelo Alison. Responda em português brasileiro.";
 
 // True for catalogue ids or filenames that refer to a Qwen GGUF chat model.
 bool model_is_qwen(const std::string& model_id);
@@ -112,10 +73,9 @@ bool model_is_smolvlm(const std::string& model_id);
 // ([INST]/[SYSTEM_PROMPT] turns, square THINK reasoning, EOS closer).
 bool model_is_mistral(const std::string& model_id);
 
-// The system text a request with no system message gets: the coding default
-// for a coding model, the model's own reasoning or direct instruction for
-// Mistral / Ministral (|reasoning| = the effective switch), the generic
-// assistant prompt otherwise.
+// The one system text a request with no system message gets, for every model
+// and route. |model_id|, |coding| and |reasoning| stay in the signature for
+// the existing callers but no longer select a different prompt.
 std::string default_system_for(const std::string& model_id, bool coding, bool reasoning = true);
 
 // True for models that emit chain-of-thought inside <think>…</think> before the

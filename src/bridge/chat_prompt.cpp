@@ -115,10 +115,9 @@ bool model_is_mistral(const std::string& model_id) {
 }
 
 std::string default_system_for(const std::string& model_id, bool coding, bool reasoning) {
-    if (coding)
-        return kCodingSystemPrompt;
-    if (model_is_mistral(model_id))
-        return reasoning ? kMistralReasoningSystem : kMistralDirectSystem;
+    (void)model_id;
+    (void)coding;
+    (void)reasoning;
     return kDefaultSystemPrompt;
 }
 

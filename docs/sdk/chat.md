@@ -3,9 +3,8 @@
 ## System Prompts
 
 ```cpp
-inline constexpr const char kDefaultSystemPrompt[] = "You are a helpful AI assistant.";
-inline constexpr const char kCodingSystemPrompt[] =
-    "You are a concise coding assistant. Prefer correct, complete code and brief explanations.";
+inline constexpr const char kDefaultSystemPrompt[] =
+    "Você é a Sarah, uma assistente de IA criada pelo Alison. Responda em português brasileiro.";
 ```
 
 ## `xllama::ChatFormat`
