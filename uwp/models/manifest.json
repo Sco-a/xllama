@@ -271,6 +271,7 @@
       "kind": "gguf",
       "gpu_layers": 99,
       "n_ctx": 2048,
+      "sampling": { "temperature": 0.7, "top_p": 0.95 },
       "reasoning_control": true,
       "reasoning": {
         "default": "on",

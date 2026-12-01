@@ -358,12 +358,12 @@ ChatFormat chat_format_for(const std::string& model_id, bool thinking) {
         // and without the opener the 3B drifts off-format and never emits
         // </s>. Opening the block in the generation prompt (the assistant
         // turn, not the system) puts it back in the format it stops from.
-        if (thinking) {
-            f.gen_suffix = "[THINK]\n";
-            f.reasoning_opened = true;
-        } else {
+        // The official SYSTEM_PROMPT.txt (already in kDefaultSystemPrompt)
+        // tells the model to emit [THINK] itself; the generation prompt ends
+        // at [/INST], as the Jinja template does. Turning reasoning off
+        // pre-fills the closed block so the model answers directly.
+        if (!thinking)
             f.gen_suffix = "[THINK][/THINK]\n\n";
-        }
         f.strip_thinking_content = true;
     } else {
         f.kind = ChatFormatKind::ChatML;

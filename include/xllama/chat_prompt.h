@@ -12,11 +12,20 @@
 namespace xllama {
 
 // Shared system prompt (UI default, LAN API empty-system fill, CLI --chat).
-// One text for every model and every route: general chat, reasoning, tools,
-// coding. The model formats its own answer; this prompt only sets the persona
-// and the language.
+// One message for every model and route. For Ministral/Mistral Reasoning the
+// official SYSTEM_PROMPT.txt is appended to the custom text, as the model card
+// requires; it is still one system message, not a second prompt.
 inline constexpr const char kDefaultSystemPrompt[] =
-    "Você é a Sarah, uma assistente de IA criada pelo Alison. Responda em português brasileiro.";
+    "Você é a Sarah, uma assistente de IA criada pelo Alison. Responda em português brasileiro.\n\n"
+    "# HOW YOU SHOULD THINK AND ANSWER\n\n"
+    "First draft your thinking process (inner monologue) until you arrive at a response. "
+    "Format your response using Markdown, and use LaTeX for any mathematical equations. "
+    "Write both your thoughts and the response in the same language as the input.\n\n"
+    "Your thinking process must follow the template below:[THINK]"
+    "Your thoughts or/and draft, like working through an exercise on scratch paper. "
+    "Be as casual and as long as you want until you are confident to generate the response "
+    "to the user.[/THINK]"
+    "Here, provide a self-contained response.";
 
 // True for catalogue ids or filenames that refer to a Qwen GGUF chat model.
 bool model_is_qwen(const std::string& model_id);
