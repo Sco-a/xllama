@@ -280,9 +280,13 @@ inline std::int64_t d3d12_rope_span(std::int64_t n_dims, std::int64_t ne0) {
 
 struct D3d12RopeParams {
     int n_dims = 0;
+    int n_ctx_orig = 0;
     float freq_base = 10000.0f;
     float freq_scale = 1.0f;
+    float ext_factor = 0.0f;
     float attn_factor = 1.0f;
+    float beta_fast = 32.0f;
+    float beta_slow = 1.0f;
 };
 
 // Fill `table` (2 * n_dims / 2 floats: cos, sin per rotated pair) for one

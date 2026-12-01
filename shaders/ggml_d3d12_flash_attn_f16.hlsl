@@ -40,12 +40,14 @@ ByteAddressBuffer Mask : register(t4);
 RWStructuredBuffer<float> Y : register(u0);
 
 #define QT 16u
-#define DIM 64u
+#ifndef DIM
+#define DIM 64
+#endif
 #define KVSTEP 16u
 
 groupshared float qLds[QT][DIM];
 groupshared float kTile[DIM][17];
-groupshared float vTile[QT][68];
+groupshared float vTile[QT][DIM + 4u];
 groupshared float p[QT][17];
 groupshared float mrow[QT];
 groupshared float lrow[QT];
@@ -67,15 +69,20 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
     const uint slot = tid & 15u;
     const uint token = tile * QT + qrow;
 
-    // Q tile: 16 rows x 64 dims, 4 floats per thread.
+    // Q tile: 16 rows x DIM dims. 64 dims: 4 floats per thread; 128: 8.
     {
-        const uint d = slot * 4u;
+        const uint vecs = DIM / 64u;
+        const uint d = slot * (4u * vecs);
         const uint q_base = head * q_nb2 + min(token, N - 1u) * q_nb1;
-        const uint4 qv = token < N ? Q.Load4(q_base + d * 4u) : uint4(0u, 0u, 0u, 0u);
-        qLds[qrow][d + 0u] = asfloat(qv.x);
-        qLds[qrow][d + 1u] = asfloat(qv.y);
-        qLds[qrow][d + 2u] = asfloat(qv.z);
-        qLds[qrow][d + 3u] = asfloat(qv.w);
+        [unroll]
+        for (uint v = 0u; v < vecs; ++v) {
+            const uint4 qv =
+                token < N ? Q.Load4(q_base + (d + 4u * v) * 4u) : uint4(0u, 0u, 0u, 0u);
+            qLds[qrow][d + 4u * v + 0u] = asfloat(qv.x);
+            qLds[qrow][d + 4u * v + 1u] = asfloat(qv.y);
+            qLds[qrow][d + 4u * v + 2u] = asfloat(qv.z);
+            qLds[qrow][d + 4u * v + 3u] = asfloat(qv.w);
+        }
     }
     if (slot == 0u) {
         mrow[qrow] = -1.0e30f;
@@ -85,25 +92,32 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
     GroupMemoryBarrierWithGroupSync();
 
     float acc0 = 0.0f, acc1 = 0.0f, acc2 = 0.0f, acc3 = 0.0f;
+#if DIM == 128
+    float acc4 = 0.0f, acc5 = 0.0f, acc6 = 0.0f, acc7 = 0.0f;
+#endif
 
     for (uint kv0 = 0u; kv0 < n_kv; kv0 += KVSTEP) {
         const uint kv_local = tid >> 4;
         const uint kv = kv0 + kv_local;
-        const uint d = (tid & 15u) * 4u;
+        const uint vecs = DIM / 64u;
+        const uint d = (tid & 15u) * (4u * vecs);
         const bool valid_kv = kv < n_kv;
         const uint safe_kv = min(kv, n_kv - 1u);
         const uint k_off = kv_head * k_nb2 + safe_kv * k_nb1 + d * 2u;
         const uint v_off = kv_head * v_nb2 + safe_kv * v_nb1 + d * 2u;
-        const uint2 kpair = K.Load2(k_off);
-        const uint2 vpair = V.Load2(v_off);
-        kTile[d + 0u][kv_local] = valid_kv ? f16tof32(kpair.x & 0xffffu) : 0.0f;
-        kTile[d + 1u][kv_local] = valid_kv ? f16tof32(kpair.x >> 16) : 0.0f;
-        kTile[d + 2u][kv_local] = valid_kv ? f16tof32(kpair.y & 0xffffu) : 0.0f;
-        kTile[d + 3u][kv_local] = valid_kv ? f16tof32(kpair.y >> 16) : 0.0f;
-        vTile[kv_local][d + 0u] = valid_kv ? f16tof32(vpair.x & 0xffffu) : 0.0f;
-        vTile[kv_local][d + 1u] = valid_kv ? f16tof32(vpair.x >> 16) : 0.0f;
-        vTile[kv_local][d + 2u] = valid_kv ? f16tof32(vpair.y & 0xffffu) : 0.0f;
-        vTile[kv_local][d + 3u] = valid_kv ? f16tof32(vpair.y >> 16) : 0.0f;
+        [unroll]
+        for (uint v = 0u; v < vecs; ++v) {
+            const uint2 kpair = K.Load2(k_off + v * 8u);
+            const uint2 vpair = V.Load2(v_off + v * 8u);
+            kTile[d + 4u * v + 0u][kv_local] = valid_kv ? f16tof32(kpair.x & 0xffffu) : 0.0f;
+            kTile[d + 4u * v + 1u][kv_local] = valid_kv ? f16tof32(kpair.x >> 16) : 0.0f;
+            kTile[d + 4u * v + 2u][kv_local] = valid_kv ? f16tof32(kpair.y & 0xffffu) : 0.0f;
+            kTile[d + 4u * v + 3u][kv_local] = valid_kv ? f16tof32(kpair.y >> 16) : 0.0f;
+            vTile[kv_local][d + 4u * v + 0u] = valid_kv ? f16tof32(vpair.x & 0xffffu) : 0.0f;
+            vTile[kv_local][d + 4u * v + 1u] = valid_kv ? f16tof32(vpair.x >> 16) : 0.0f;
+            vTile[kv_local][d + 4u * v + 2u] = valid_kv ? f16tof32(vpair.y & 0xffffu) : 0.0f;
+            vTile[kv_local][d + 4u * v + 3u] = valid_kv ? f16tof32(vpair.y >> 16) : 0.0f;
+        }
         GroupMemoryBarrierWithGroupSync();
 
         const uint safe_tok = min(token, N - 1u);
@@ -159,7 +173,13 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
         acc1 *= a;
         acc2 *= a;
         acc3 *= a;
-        const uint dbase = slot * 4u;
+#if DIM == 128
+        acc4 *= a;
+        acc5 *= a;
+        acc6 *= a;
+        acc7 *= a;
+#endif
+        const uint dbase = slot * (DIM / 16u);
         [unroll]
         for (uint s3 = 0u; s3 < KVSTEP; ++s3) {
             const float w = p[qrow][s3];
@@ -167,17 +187,29 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
             acc1 += w * vTile[s3][dbase + 1u];
             acc2 += w * vTile[s3][dbase + 2u];
             acc3 += w * vTile[s3][dbase + 3u];
+#if DIM == 128
+            acc4 += w * vTile[s3][dbase + 4u];
+            acc5 += w * vTile[s3][dbase + 5u];
+            acc6 += w * vTile[s3][dbase + 6u];
+            acc7 += w * vTile[s3][dbase + 7u];
+#endif
         }
         GroupMemoryBarrierWithGroupSync();
     }
 
     if (token < N) {
         const float inv = lrow[qrow] > 0.0f ? (1.0f / lrow[qrow]) : 0.0f;
-        const uint dbase = slot * 4u;
+        const uint dbase = slot * (DIM / 16u);
         const uint out_off = (token * n_head + head) * DIM + dbase;
         Y[out_off + 0u] = acc0 * inv;
         Y[out_off + 1u] = acc1 * inv;
         Y[out_off + 2u] = acc2 * inv;
         Y[out_off + 3u] = acc3 * inv;
+#if DIM == 128
+        Y[out_off + 4u] = acc4 * inv;
+        Y[out_off + 5u] = acc5 * inv;
+        Y[out_off + 6u] = acc6 * inv;
+        Y[out_off + 7u] = acc7 * inv;
+#endif
     }
 }

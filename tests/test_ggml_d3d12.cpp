@@ -876,8 +876,8 @@ TEST_CASE("ggml_d3d12: ROPE rules") {
     t.mode = 24; // vision
     CHECK_FALSE(d3d12_rope_supported(t));
     t = d;
-    t.ext_factor = 1.0f; // YaRN
-    CHECK_FALSE(d3d12_rope_supported(t));
+    t.ext_factor = 1.0f; // YaRN: d3d12_rope_cache applies the ramp and mscale
+    CHECK(d3d12_rope_supported(t));
     t = d;
     t.n_offs = 2;
     CHECK_FALSE(d3d12_rope_supported(t));
@@ -900,7 +900,8 @@ namespace {
 
 // ggml_rope_ext on ggml-cpu as the reference for the cache + mul/sub emulation.
 void rope_parity(int mode, int ne0, int heads, int tokens, int n_dims, float freq_base,
-                 float freq_scale, float attn_factor) {
+                 float freq_scale, float attn_factor, float ext_factor = 0.0f,
+                 int n_ctx_orig = 0, float beta_fast = 32.0f, float beta_slow = 1.0f) {
     ggml_init_params ip = {};
     ip.mem_size = 8u << 20;
     ggml_context* ctx = ggml_init(ip);
@@ -915,8 +916,8 @@ void rope_parity(int mode, int ne0, int heads, int tokens, int n_dims, float fre
     auto* pd = static_cast<std::int32_t*>(pos->data);
     for (int i = 0; i < tokens; ++i)
         pd[i] = 1000 * (i % 3) + i * 37; // not a plain 0..n ramp
-    ggml_tensor* y = ggml_rope_ext(ctx, x, pos, nullptr, n_dims, mode, 0, freq_base, freq_scale,
-                                   0.0f, attn_factor, 32.0f, 1.0f);
+    ggml_tensor* y = ggml_rope_ext(ctx, x, pos, nullptr, n_dims, mode, n_ctx_orig, freq_base,
+                                   freq_scale, ext_factor, attn_factor, beta_fast, beta_slow);
     ggml_cgraph* gf = ggml_new_graph(ctx);
     ggml_build_forward_expand(gf, y);
     REQUIRE(ggml_graph_compute_with_ctx(ctx, gf, 2) == GGML_STATUS_SUCCESS);
@@ -924,9 +925,13 @@ void rope_parity(int mode, int ne0, int heads, int tokens, int n_dims, float fre
     std::vector<float> mine(static_cast<std::size_t>(ggml_nelements(x)));
     D3d12RopeParams p;
     p.n_dims = n_dims;
+    p.n_ctx_orig = n_ctx_orig;
     p.freq_base = freq_base;
     p.freq_scale = freq_scale;
+    p.ext_factor = ext_factor;
     p.attn_factor = attn_factor;
+    p.beta_fast = beta_fast;
+    p.beta_slow = beta_slow;
     d3d12_rope_emulate(p, mode, ne0, heads, tokens, pd, xd, mine.data());
 
     const auto* ref = static_cast<const float*>(y->data);
@@ -960,6 +965,9 @@ TEST_CASE("ggml_d3d12: ROPE cache + mul/sub matches ggml-cpu rope") {
         rope_parity(mode, 8, 3, 5, 8, 10000.0f, 0.25f, 1.0f);     // freq_scale
         rope_parity(mode, 8, 3, 5, 8, 10000.0f, 1.0f, 1.3f);      // attn_factor
         rope_parity(mode, 2, 1, 3, 2, 10000.0f, 0.5f, 0.9f);      // one pair
+        // Ministral 3 YaRN: ext_factor != 0 adds the ramp and mscale.
+        rope_parity(mode, 128, 8, 4, 128, 1000000.0f, 0.25f, 1.0f, 1.0f, 32768);
+        rope_parity(mode, 128, 8, 4, 128, 10000.0f, 0.5f, 1.0f, 0.5f, 4096, 16.0f, 2.0f);
     }
 }
 

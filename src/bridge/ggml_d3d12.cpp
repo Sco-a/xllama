@@ -96,7 +96,7 @@ bool d3d12_rope_supported(const D3d12RopeDesc& d) {
            !d.src0_in_non_host_buffer && !d.pos_in_non_host_buffer && d.pos_type == GGML_TYPE_I32 &&
            !d.has_freq_factors &&
            (d.mode == kD3d12RopeModeNormal || d.mode == kD3d12RopeModeNeox) &&
-           d.ext_factor == 0.0f && d.n_offs == 0 && d.n_dims > 0 && d.n_dims % 2 == 0 &&
+           d.n_offs == 0 && d.n_dims > 0 && d.n_dims % 2 == 0 &&
            d.n_dims <= d.ne0 && d.ne0 > 0 && d.ne1 > 0 && d.ne2 > 0 && d.ne3 == 1 &&
            d.ne_pos == d.ne2 && d.ne1 <= kD3d12MaxGroups && d.ne2 <= kD3d12MaxGroups &&
            groups <= kD3d12MaxGroups;
@@ -104,13 +104,28 @@ bool d3d12_rope_supported(const D3d12RopeDesc& d) {
 
 void d3d12_rope_cache(const D3d12RopeParams& p, std::int32_t pos, float* table) {
     // Same float operations, in the same order, as ggml-cpu ops.cpp
-    // (ggml_rope_cache_init with freq_factors == null and ext_factor == 0).
+    // (ggml_rope_cache_init with freq_factors == null): YaRN's ramp and
+    // magnitude correction are included when ext_factor != 0.
     const float theta_scale = powf(p.freq_base, -2.0f / static_cast<float>(p.n_dims));
+    float corr_dims[2] = {0.0f, 0.0f};
+    if (p.ext_factor != 0.0f)
+        ggml_rope_yarn_corr_dims(p.n_dims, p.n_ctx_orig, p.freq_base, p.beta_fast, p.beta_slow,
+                                 corr_dims);
     float theta = static_cast<float>(static_cast<std::int64_t>(pos));
     for (int i0 = 0; i0 < p.n_dims; i0 += 2) {
-        const float theta_interp = p.freq_scale * (theta / 1.0f);
-        table[i0 + 0] = cosf(theta_interp) * p.attn_factor;
-        table[i0 + 1] = sinf(theta_interp) * p.attn_factor;
+        const float theta_interp = p.freq_scale * theta;
+        float theta_eff = theta_interp;
+        float mscale = p.attn_factor;
+        if (p.ext_factor != 0.0f) {
+            const float y = (static_cast<float>(i0 / 2) - corr_dims[0]) /
+                            std::max(0.001f, corr_dims[1] - corr_dims[0]);
+            const float ramp = 1.0f - std::min(1.0f, std::max(0.0f, y));
+            const float ramp_mix = ramp * p.ext_factor;
+            theta_eff = theta_interp * (1.0f - ramp_mix) + theta * ramp_mix;
+            mscale *= 1.0f + 0.1f * logf(1.0f / p.freq_scale);
+        }
+        table[i0 + 0] = cosf(theta_eff) * mscale;
+        table[i0 + 1] = sinf(theta_eff) * mscale;
         theta *= theta_scale;
     }
 }
@@ -952,6 +967,10 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
             #define XLLAMA_D3D12_HAS_FA 1
             #include "ggml_d3d12_flash_attn_f16_dxil.h"
         #endif
+        #if __has_include("ggml_d3d12_flash_attn_f16_d128_dxil.h")
+            #define XLLAMA_D3D12_HAS_FA_D128 1
+            #include "ggml_d3d12_flash_attn_f16_d128_dxil.h"
+        #endif
         #if __has_include("ggml_d3d12_copy_strided3d_f32_dxil.h")
             #define XLLAMA_D3D12_HAS_COPY3D 1
             #include "ggml_d3d12_copy_strided3d_f32_dxil.h"
@@ -1146,6 +1165,9 @@ struct Gpu {
     ComPtr<ID3D12PipelineState> pso_shortconv_fused, pso_shortconv_state;
     bool shortconv_fused = false, shortconv_fused_ready = false;
     bool flash_attn = false, fa_ready = false;
+    bool fa_d128 = true; // d3d12-fa-d128.txt = 0 disables the 3B d=128 FA
+    ComPtr<ID3D12PipelineState> pso_fa_d128;
+    bool fa_d128_ready = false;
     int fa_k_param = -1, fa_v_param = -1, fa_mask_param = -1; // t2/t3/t4 root indices
     bool elementwise = false; // elementwise knob, plus t1 when ssmconv/softmax is on
     // Debug mask for the elementwise kernels, from d3d12-elementwise-mask.txt:
@@ -1164,6 +1186,7 @@ struct Gpu {
     // places biases in D3D12_Weights and keeps them in the projection's split.
     bool bias_add = false;
     bool rope = false;
+    bool rope_yarn = true; // d3d12-rope-yarn.txt = 0 keeps YaRN on the CPU
     ComPtr<ID3D12QueryHeap> ts;
     ComPtr<ID3D12Resource> ts_rb;
     // #421 per-dispatch timing (d3d12-dispatch-timing.txt): one timestamp
@@ -1436,8 +1459,16 @@ bool init_gpu(Gpu& g) {
     }
     g.fence_timeout_ms = parse_fence_timeout_ms(read_local_text("d3d12-fence-timeout-ms.txt"));
     g.rope = d3d12_flag_enabled(read_local_text("d3d12-rope.txt"));
+    {
+        const std::string yarn_knob = read_local_text("d3d12-rope-yarn.txt");
+        g.rope_yarn = yarn_knob.empty() || d3d12_flag_enabled(yarn_knob);
+    }
         #ifdef XLLAMA_D3D12_HAS_FA
     g.flash_attn = d3d12_flash_attn_enabled();
+    {
+        const std::string fa128_knob = read_local_text("d3d12-fa-d128.txt");
+        g.fa_d128 = fa128_knob.empty() || d3d12_flag_enabled(fa128_knob);
+    }
         #endif
         #ifdef XLLAMA_D3D12_HAS_KV_OPS
     g.kv_ops = d3d12_flag_enabled(read_local_text("d3d12-kv-ops.txt"));
@@ -1834,6 +1865,23 @@ bool init_gpu(Gpu& g) {
         } else {
             g.fa_ready = true;
         }
+            #ifdef XLLAMA_D3D12_HAS_FA_D128
+        if (g.flash_attn && g.fa_d128) {
+            D3D12_COMPUTE_PIPELINE_STATE_DESC pd128 = {};
+            pd128.pRootSignature = g.root.Get();
+            pd128.CS.pShaderBytecode = kGgmlD3d12FlashAttnF16D128Dxil;
+            pd128.CS.BytecodeLength = kGgmlD3d12FlashAttnF16D128DxilSize;
+            const HRESULT hr128 =
+                g.device->CreateComputePipelineState(&pd128, IID_PPV_ARGS(&g.pso_fa_d128));
+            if (FAILED(hr128)) {
+                log_output("[xllama] d3d12: FLASH_ATTN d128 PSO unavailable: " +
+                           d3d12c::hr_message("CreateComputePipelineState", hr128) + "\n");
+                g.pso_fa_d128.Reset();
+            } else {
+                g.fa_d128_ready = true;
+            }
+        }
+            #endif
     }
         #else
     if (g.flash_attn)
@@ -1841,7 +1889,8 @@ bool init_gpu(Gpu& g) {
     g.flash_attn = false;
         #endif
     log_output(std::string("[xllama] d3d12: flash_attn=") + (g.flash_attn ? "1" : "0") +
-               " fa_ready=" + (g.fa_ready ? "1" : "0") + "\n");
+               " fa_ready=" + (g.fa_ready ? "1" : "0") +
+               " fa128=" + (g.fa_d128_ready ? "1" : "0") + "\n");
         #ifdef XLLAMA_D3D12_HAS_KV_OPS
     if (g.kv_ops) {
         const auto make_kv_pso = [&](const void* blob, std::size_t size, const char* name,
@@ -2894,7 +2943,8 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                     else if (op.elem == 7)
                         cl->SetPipelineState(g.pso_swiglu.Get());
                     else if (op.elem == 8)
-                        cl->SetPipelineState(g.pso_fa.Get());
+                        cl->SetPipelineState(op.fa_c[4] == 128u ? g.pso_fa_d128.Get()
+                                                               : g.pso_fa.Get());
                     else if (op.elem == 9)
                         cl->SetPipelineState(g.pso_set_rows.Get());
                     else if (op.elem == 10)
@@ -3691,7 +3741,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             o.elem = 8;
             o.sc_d = static_cast<std::uint32_t>(k->ne[1]);    // n_kv
             o.sc_e = static_cast<std::uint32_t>(node->ne[2]); // N
-            o.fa_dk = 64;
+            o.fa_dk = static_cast<std::uint32_t>(q->ne[0]);
             o.fa_mask_stride = static_cast<std::uint32_t>(mask->nb[1]);
             o.sc_t = static_cast<std::uint32_t>(q->ne[2]); // n_head
             o.sc_s = static_cast<std::uint32_t>(k->ne[2]); // n_head_kv
@@ -3706,7 +3756,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             o.fa_c[1] = static_cast<std::uint32_t>(node->ne[2]);
             o.fa_c[2] = static_cast<std::uint32_t>(q->ne[2]);
             o.fa_c[3] = static_cast<std::uint32_t>(k->ne[2]);
-            o.fa_c[4] = 64;
+            o.fa_c[4] = static_cast<std::uint32_t>(q->ne[0]);
             o.fa_c[5] = scale_bits;
             o.fa_c[6] = static_cast<std::uint32_t>(q->nb[1]);
             o.fa_c[7] = static_cast<std::uint32_t>(q->nb[2]);
@@ -3878,9 +3928,13 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             const std::int32_t* op_params = node->op_params;
             D3d12RopeParams rp;
             rp.n_dims = op_params[1];
+            rp.n_ctx_orig = op_params[4];
             std::memcpy(&rp.freq_base, op_params + 5, sizeof(float));
             std::memcpy(&rp.freq_scale, op_params + 6, sizeof(float));
+            std::memcpy(&rp.ext_factor, op_params + 7, sizeof(float));
             std::memcpy(&rp.attn_factor, op_params + 8, sizeof(float));
+            std::memcpy(&rp.beta_fast, op_params + 9, sizeof(float));
+            std::memcpy(&rp.beta_slow, op_params + 10, sizeof(float));
             const std::int64_t nt = node->ne[2];
             const std::size_t tab_bytes = static_cast<std::size_t>(nt) * rp.n_dims * sizeof(float);
             const bool direct = a->buffer->buft == &kHostBuft;
@@ -3894,8 +3948,10 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             const auto find_table = [&]() -> const RopeTable* {
                 for (const RopeTable& t : tables)
                     if (t.pos == pos->data && t.n == nt && t.p.n_dims == rp.n_dims &&
-                        t.p.freq_base == rp.freq_base && t.p.freq_scale == rp.freq_scale &&
-                        t.p.attn_factor == rp.attn_factor)
+                        t.p.n_ctx_orig == rp.n_ctx_orig && t.p.freq_base == rp.freq_base &&
+                        t.p.freq_scale == rp.freq_scale && t.p.ext_factor == rp.ext_factor &&
+                        t.p.attn_factor == rp.attn_factor && t.p.beta_fast == rp.beta_fast &&
+                        t.p.beta_slow == rp.beta_slow)
                         return &t;
                 return nullptr;
             };
@@ -4349,7 +4405,7 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
         d.mode = op->op_params[2];
         d.n_offs = op->op_params[15];
         std::memcpy(&d.ext_factor, op->op_params + 7, sizeof(float));
-        return d3d12_rope_supported(d);
+        return d3d12_rope_supported(d) && (d.ext_factor == 0.0f || gpu().rope_yarn);
     }
     case GGML_OP_RMS_NORM: {
         // One group per row (ne[1..3] are all rows); each thread strides over
@@ -4463,7 +4519,7 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
         return true;
     }
     case GGML_OP_FLASH_ATTN_EXT: {
-        if (!gpu().fa_ready)
+        if (!gpu().fa_ready && !gpu().fa_d128_ready)
             return false;
         const ggml_tensor* q = op->src[0];
         const ggml_tensor* k = op->src[1];
@@ -4486,20 +4542,25 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
                    (!t->buffer || t->buffer->buft == &kHostBuft ||
                     ggml_backend_buffer_is_host(t->buffer));
         };
+        const std::int64_t dk = q->ne[0];
+        const bool dk_ok = dk == 64 || dk == 128;
+        const bool pso_ok = dk == 64 ? gpu().fa_ready : gpu().fa_d128_ready;
+        if (!dk_ok || !pso_ok)
+            return false;
         const std::int64_t n_tokens = q->ne[1], n_kv = k->ne[1];
         const std::int64_t n_head = q->ne[2], n_head_kv = k->ne[2];
         const bool ok =
             op->type == GGML_TYPE_F32 && ggml_is_contiguous(op) &&
-            view_host(q, GGML_TYPE_F32, sizeof(float)) && q->ne[0] == 64 && n_head > 0 &&
+            view_host(q, GGML_TYPE_F32, sizeof(float)) && q->ne[0] == dk && n_head > 0 &&
             q->ne[3] == 1 && n_tokens >= 1 && n_kv > 0 && n_kv <= 8192 && k->ne[1] == n_kv &&
             n_head_kv > 0 && n_head % n_head_kv == 0 && q->nb[1] % 4 == 0 && q->nb[2] % 4 == 0 &&
-            view_host(k, GGML_TYPE_F16, sizeof(std::uint16_t)) && k->ne[0] == 64 &&
+            view_host(k, GGML_TYPE_F16, sizeof(std::uint16_t)) && k->ne[0] == dk &&
             k->ne[2] == n_head_kv && k->ne[3] == 1 && k->nb[1] % 4 == 0 && k->nb[2] % 4 == 0 &&
-            view_host(v, GGML_TYPE_F16, sizeof(std::uint16_t)) && v->ne[0] == 64 &&
+            view_host(v, GGML_TYPE_F16, sizeof(std::uint16_t)) && v->ne[0] == dk &&
             v->ne[2] == n_head_kv && v->ne[3] == 1 && v->ne[1] == n_kv && v->nb[1] % 4 == 0 &&
             v->nb[2] % 4 == 0 && view_host(mask, GGML_TYPE_F16, sizeof(std::uint16_t)) &&
             mask->ne[0] == n_kv && mask->nb[1] == n_kv * sizeof(std::uint16_t) &&
-            mask->ne[1] == n_tokens && mask->ne[2] == 1 && mask->ne[3] <= 1 && op->ne[0] == 64 &&
+            mask->ne[1] == n_tokens && mask->ne[2] == 1 && mask->ne[3] <= 1 && op->ne[0] == dk &&
             op->ne[1] == n_head && op->ne[2] == n_tokens && op->ne[3] == 1;
         if (ok) {
             // Gate 0 (r47): prove the production strides reached the GPU path,
