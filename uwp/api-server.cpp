@@ -1532,8 +1532,7 @@ std::string handle_tool_proposal_locked(
     if (!has_system) {
         ::xllama::ChatMessage system;
         system.role = ::xllama::ChatRole::System;
-        system.content =
-            model_is_coding ? ::xllama::kCodingSystemPrompt : ::xllama::kDefaultSystemPrompt;
+        system.content = ::xllama::default_system_for(model, model_is_coding);
         request.messages.insert(request.messages.begin(), std::move(system));
     }
 
@@ -1727,7 +1726,7 @@ std::string handle_chat_locked(JsonObject const& root, const std::string& body, 
         ::xllama::VisionRequest vreq;
         const ::xllama::ChatFormat vfmt = ::xllama::chat_format_for(model, thinking);
         vreq.prompt = vfmt.render_prompt(
-            vision.system.empty() ? std::string(::xllama::kDefaultSystemPrompt) : vision.system,
+            vision.system.empty() ? ::xllama::default_system_for(model, false) : vision.system,
             vision.history, vision.user);
         vreq.image = std::move(vision.image);
         vreq.max_tokens = limit.value;
@@ -1904,7 +1903,7 @@ std::string handle_chat_locked(JsonObject const& root, const std::string& body, 
     // one. Match it when the client sends no system message — coding models get
     // the coding default so a bare LAN client does not look like general chat.
     if (system.empty())
-        system = model_is_coding ? ::xllama::kCodingSystemPrompt : ::xllama::kDefaultSystemPrompt;
+        system = ::xllama::default_system_for(model, model_is_coding);
 
     const ::xllama::ChatFormat fmt = ::xllama::chat_format_for(model, thinking);
     ::xllama::GenerateParams gp;
@@ -2371,7 +2370,7 @@ std::string handle_apply_template(const std::string& body, const char*& status) 
                              "messages");
     }
     const std::string system =
-        plain.system.empty() ? std::string(::xllama::kDefaultSystemPrompt) : plain.system;
+        plain.system.empty() ? ::xllama::default_system_for(model, false) : plain.system;
     const std::string prompt = ::xllama::chat_format_for(model, reasoning.thinking)
                                    .render_prompt(system, plain.history, plain.final_user);
     JsonObject out;

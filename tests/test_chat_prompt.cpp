@@ -7,6 +7,33 @@
 
 using namespace xllama;
 
+TEST_CASE("ministral template and native reasoning") {
+    const std::string model = "ministral-3-3b-reasoning-2512-q4km";
+    const auto fmt = chat_format_for(model);
+    CHECK(fmt.kind == ChatFormatKind::Mistral);
+    CHECK(fmt.stop_sequences.size() == 1);
+    CHECK(fmt.stop_sequences[0] == "</s>");
+
+    const std::string prompt =
+        fmt.render_prompt(kMistralReasoningSystem, {{"Qual é a capital do Brasil?", ""}}, "E 2+2?");
+    CHECK(prompt.find("[SYSTEM_PROMPT]") != std::string::npos);
+    CHECK(prompt.find("[/SYSTEM_PROMPT]") != std::string::npos);
+    CHECK(prompt.find("[INST]Qual é a capital do Brasil?[/INST]") != std::string::npos);
+    CHECK(prompt.find("[INST]E 2+2?[/INST]") != std::string::npos);
+    CHECK(prompt.rfind("[/INST]") == prompt.size() - 7);
+
+    // The square THINK block is reasoning, not content.
+    const std::string reply =
+        std::string("[THINK]") + "dois mais dois e quatro" + "[/THINK]" + "A resposta e 4.";
+    const auto split = fmt.split_output(reply);
+    CHECK(split.reasoning == "dois mais dois e quatro");
+    CHECK(split.content == "A resposta e 4.");
+
+    CHECK(default_system_for(model, false) == kMistralReasoningSystem);
+    CHECK(default_system_for("smolvlm-256m", false) == kDefaultSystemPrompt);
+    CHECK(default_system_for(model, true) == kCodingSystemPrompt);
+}
+
 TEST_CASE("qwen detection") {
     CHECK(model_is_qwen("qwen35-0.8b"));
     CHECK(model_is_qwen("Qwen3.5-0.8B-Q4_K_M.gguf"));
@@ -52,6 +79,10 @@ TEST_CASE("strip empty thinking tags") {
 TEST_CASE("thinking model detection and postprocess") {
     CHECK(model_is_thinking("lfm25-1.2b-thinking"));
     CHECK(model_is_thinking("LFM2.5-1.2B-Thinking-Q4_K_M.gguf"));
+    CHECK(model_is_thinking("ministral-3-3b-reasoning-2512-q4km"));
+    CHECK(model_is_mistral("Ministral-3-3B-Reasoning-2512-Q4_K_M.gguf"));
+    CHECK(model_is_mistral("mistralai/Ministral-3-3B-Reasoning-2512-GGUF"));
+    CHECK_FALSE(model_is_mistral("lfm25-vl-1.6b"));
     CHECK_FALSE(model_is_thinking("lfm25-1.2b-instruct"));
     CHECK_FALSE(model_is_thinking("qwen35-0.8b"));
     // LFM2.5-8B-A1B reasons on every turn but does not say "thinking" anywhere

@@ -13,6 +13,21 @@ namespace xllama {
 
 // Shared system prompts (UI default, LAN API empty-system fill, CLI --chat).
 inline constexpr const char kDefaultSystemPrompt[] = "You are a helpful AI assistant.";
+
+// Ministral / Mistral-3 Reasoning ship a thinking instruction as their
+// default system message. When the caller leaves the system empty, render the
+// model's own instruction instead of the generic assistant prompt, so the
+// model reasons natively.
+inline constexpr const char kMistralReasoningSystem[] =
+    "# HOW YOU SHOULD THINK AND ANSWER\n\n"
+    "First draft your thinking process (inner monologue) until you arrive at a response. "
+    "Format your response using Markdown, and use LaTeX for any mathematical equations. "
+    "Write both your thoughts and the response in the same language as the input.\n\n"
+    "Your thinking process must follow the template below:[THINK]"
+    "Your thoughts or/and draft, like working through an exercise on scratch paper. "
+    "Be as casual and as long as you want until you are confident to generate the response "
+    "to the user.[/THINK]"
+    "Here, provide a self-contained response.";
 // Applied when catalogue role is "coding" and the user has not set a custom system.
 inline constexpr const char kCodingSystemPrompt[] =
     "You are a concise coding assistant. Prefer correct, complete code and brief explanations.";
@@ -66,6 +81,16 @@ bool model_is_smollm3(const std::string& model_id);
 // only). SmolVLM shares SmolLM2's vocabulary but not the ChatML template: its
 // turns are "User: …<end_of_utterance>" and a bare "Assistant:" header.
 bool model_is_smolvlm(const std::string& model_id);
+
+// True for Mistral / Ministral GGUF ids and filenames (basename contains
+// "mistral" or "ministral", case-insensitive). Selects the Mistral-3 template
+// ([INST]/[SYSTEM_PROMPT] turns, square THINK reasoning, EOS closer).
+bool model_is_mistral(const std::string& model_id);
+
+// The system text a request with no system message gets: the coding default
+// for a coding model, the model's own reasoning instruction for Mistral /
+// Ministral Reasoning, the generic assistant prompt otherwise.
+std::string default_system_for(const std::string& model_id, bool coding);
 
 // True for models that emit chain-of-thought inside <think>…</think> before the
 // user-visible answer (basename contains "thinking", e.g. lfm25-1.2b-thinking).
@@ -121,7 +146,17 @@ bool apply_stop_sequences(std::string& output, const std::vector<std::string>& s
 // a per-model generation suffix. Built via chat_format_for().
 // ---------------------------------------------------------------------------
 
-enum class ChatFormatKind { ChatML, Gemma, Llama3, Phi3, Granite, Olmoe, SmolLM3, SmolVLM };
+enum class ChatFormatKind {
+    ChatML,
+    Gemma,
+    Llama3,
+    Phi3,
+    Granite,
+    Olmoe,
+    SmolLM3,
+    SmolVLM,
+    Mistral
+};
 
 // How the system prompt is emitted.
 // - DedicatedTurn: its own turn (ChatML / Llama-3 / Gemma 4 system role).

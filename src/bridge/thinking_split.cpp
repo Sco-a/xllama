@@ -9,6 +9,8 @@ namespace xllama {
 
 namespace {
 
+constexpr size_t kTags = 2;
+
 std::string trimmed(std::string_view s) {
     size_t b = 0, e = s.size();
     while (b < e && std::isspace(static_cast<unsigned char>(s[b])))
@@ -36,29 +38,51 @@ size_t partial_tag_suffix(std::string_view text, std::string_view tag) {
     return 0;
 }
 
+// Earliest occurrence of any tag, or npos.
+size_t find_any(std::string_view text, const std::string_view* tags, size_t from = 0) {
+    size_t best = std::string_view::npos;
+    for (size_t i = 0; i < kTags; ++i) {
+        const size_t at = text.find(tags[i], from);
+        if (at != std::string_view::npos && (best == std::string_view::npos || at < best))
+            best = at;
+    }
+    return best;
+}
+
+// Length of the tag starting exactly at |at| (0 when none matches).
+size_t tag_len_at(std::string_view text, size_t at) {
+    for (size_t i = 0; i < kTags; ++i)
+        if (text.substr(at, kThinkOpenTags[i].size()) == kThinkOpenTags[i])
+            return kThinkOpenTags[i].size();
+    for (size_t i = 0; i < kTags; ++i)
+        if (text.substr(at, kThinkCloseTags[i].size()) == kThinkCloseTags[i])
+            return kThinkCloseTags[i].size();
+    return 0;
+}
+
 } // namespace
 
 std::vector<TextSpan> thinking_spans(std::string_view text) {
     std::vector<TextSpan> spans;
     size_t pos = 0;
     // Starts inside the reasoning: a closer before any opener.
-    const size_t first_close = text.find(kThinkCloseTag);
-    const size_t first_open = text.find(kThinkOpenTag);
+    const size_t first_close = find_any(text, kThinkCloseTags);
+    const size_t first_open = find_any(text, kThinkOpenTags);
     if (first_close != std::string_view::npos &&
         (first_open == std::string_view::npos || first_open > first_close)) {
-        pos = first_close + kThinkCloseTag.size();
+        pos = first_close + tag_len_at(text, first_close);
         spans.push_back({0, pos});
     }
     for (;;) {
-        const size_t o = text.find(kThinkOpenTag, pos);
+        const size_t o = find_any(text, kThinkOpenTags, pos);
         if (o == std::string_view::npos)
             break;
-        const size_t c = text.find(kThinkCloseTag, o + kThinkOpenTag.size());
+        const size_t c = find_any(text, kThinkCloseTags, o + tag_len_at(text, o));
         if (c == std::string_view::npos) {
             spans.push_back({o, text.size()}); // cut off mid-thought
             break;
         }
-        pos = c + kThinkCloseTag.size();
+        pos = c + tag_len_at(text, c);
         spans.push_back({o, pos});
     }
     return spans;
@@ -71,19 +95,27 @@ ThinkingSplit split_thinking(std::string_view text) {
     for (const TextSpan& span : thinking_spans(text)) {
         content.append(text.substr(pos, span.begin - pos));
         std::string_view block = text.substr(span.begin, span.end - span.begin);
-        if (block.substr(0, kThinkOpenTag.size()) == kThinkOpenTag)
-            block.remove_prefix(kThinkOpenTag.size());
-        if (block.size() >= kThinkCloseTag.size() &&
-            block.substr(block.size() - kThinkCloseTag.size()) == kThinkCloseTag)
-            block.remove_suffix(kThinkCloseTag.size());
+        block.remove_prefix(tag_len_at(block, 0));
+        for (size_t i = 0; i < kTags; ++i) {
+            if (block.size() >= kThinkCloseTags[i].size() &&
+                block.substr(block.size() - kThinkCloseTags[i].size()) == kThinkCloseTags[i]) {
+                block.remove_suffix(kThinkCloseTags[i].size());
+                break;
+            }
+        }
         append_block(out.reasoning, block);
         pos = span.end;
     }
     content.append(text.substr(pos));
     // Stray closers left in the content are tags, not boundaries.
-    for (size_t c = content.find(kThinkCloseTag); c != std::string::npos;
-         c = content.find(kThinkCloseTag))
-        content.erase(c, kThinkCloseTag.size());
+    for (size_t c = find_any(content, kThinkCloseTags); c != std::string_view::npos;
+         c = find_any(content, kThinkCloseTags, c)) {
+        const size_t len = tag_len_at(content, c);
+        if (len)
+            content.erase(c, len);
+        else
+            break;
+    }
     out.content = trimmed(content);
     return out;
 }
@@ -145,26 +177,29 @@ ThinkingSplit ThinkingStreamSplitter::push(std::string_view piece) {
     ThinkingSplit out;
     m_held.append(piece);
     for (;;) {
-        const std::string_view tag = m_in_reasoning ? kThinkCloseTag : kThinkOpenTag;
-        const size_t at = m_held.find(tag);
+        const size_t at = find_any(m_held, m_in_reasoning ? kThinkCloseTags : kThinkOpenTags);
         // Outside a block a stray closer is dropped, as split_thinking does.
-        const size_t stray = m_in_reasoning ? std::string::npos : m_held.find(kThinkCloseTag);
-        if (stray != std::string::npos && (at == std::string::npos || stray < at)) {
+        const size_t stray =
+            m_in_reasoning ? std::string_view::npos : find_any(m_held, kThinkCloseTags);
+        if (stray != std::string_view::npos && (at == std::string_view::npos || stray < at)) {
             emit(std::string_view(m_held).substr(0, stray), out);
-            m_held.erase(0, stray + kThinkCloseTag.size());
+            m_held.erase(0, stray + tag_len_at(m_held, stray));
             continue;
         }
-        if (at == std::string::npos)
+        if (at == std::string_view::npos)
             break;
         emit(std::string_view(m_held).substr(0, at), out);
-        m_held.erase(0, at + tag.size());
+        m_held.erase(0, at + tag_len_at(m_held, at));
         m_in_reasoning = !m_in_reasoning;
     }
     // Hold a suffix that could still become a tag (the open or, outside a
     // block, a stray close tag).
-    size_t hold = partial_tag_suffix(m_held, m_in_reasoning ? kThinkCloseTag : kThinkOpenTag);
-    if (!m_in_reasoning)
-        hold = std::max(hold, partial_tag_suffix(m_held, kThinkCloseTag));
+    size_t hold = 0;
+    for (size_t i = 0; i < kTags; ++i) {
+        hold = std::max(hold, partial_tag_suffix(m_held, kThinkOpenTags[i]));
+        if (!m_in_reasoning)
+            hold = std::max(hold, partial_tag_suffix(m_held, kThinkCloseTags[i]));
+    }
     emit(std::string_view(m_held).substr(0, m_held.size() - hold), out);
     m_held.erase(0, m_held.size() - hold);
     return out;

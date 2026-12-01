@@ -61,6 +61,8 @@ TEST_CASE("reasoning control: which models a request can switch") {
         // Thinking-only: no off switch.
         {"lfm25-1.2b-thinking", true, false},
         {"lfm25-8b-a1b", true, false},
+        {"ministral-3-3b-reasoning-2512-q4km", true, false},
+        {"Ministral-3-3B-Reasoning-2512-Q4_K_M.gguf", true, false},
         {"qwen3-4b-thinking-2507", true, false},
         // No thinking path.
         {"qwen3-4b-instruct-2507", false, false},
