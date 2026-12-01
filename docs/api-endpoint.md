@@ -493,10 +493,11 @@ curl -s http://<console-ip>:11434/api/generate \
 A chat request may turn reasoning off or on for that request only (#648), when
 `/health` lists `reasoning_control`:
 
-- `reasoning_effort` (OpenAI): `"none"` turns it off; `"low"`, `"medium"` and
-  `"high"` turn it on. The level is not modelled: a model that reasons does so
-  as its template does, whatever level is sent. Any other value (including
-  `"minimal"`) or type is 400 `invalid_value`, `param: "reasoning_effort"`.
+- `reasoning_effort` (OpenAI): `"none"` and `"off"` turn it off; `"minimal"`
+  and `"low"` turn it on with a 512-token thinking budget, `"medium"` with
+  2048, `"high"` without a cap. A non-negative decimal string is a token count
+  (`"0"` is off). Any other value or type is 400 `invalid_value`,
+  `param: "reasoning_effort"`.
 - `chat_template_kwargs.enable_thinking` (llama-server and vLLM spelling): a
   boolean. `chat_template_kwargs` must be an object whose only key is
   `enable_thinking`; another key is 400 rather than a template variable xllama
@@ -520,9 +521,12 @@ before compute admission.
 The effective value is what both paths render: plain chat takes the
 template's no-think prefill (off) or its thinking path (on, where a template
 that opens `<think>` in the prompt is split as such), and a tool proposal
-passes it as the template's `enable_thinking`. With reasoning on, the reply
-carries it as `reasoning_content` (`thinking` on the native routes) and counts
-it in `reasoning_tokens`, as for a model that reasons by default.
+passes it as the template's `enable_thinking`. Mistral / Ministral use the
+square `[THINK]` / `[/THINK]` tokens: plain chat pre-fills the opener (on) or
+the closed block (off), preserves both tokens as text, and a finite budget
+forces `[/THINK]` when the thinking phase spends it. With reasoning on, the
+reply carries it as `reasoning_content` (`thinking` on the native routes) and
+counts it in `reasoning_tokens`, as for a model that reasons by default.
 
 ### Pithos-compatible additions (planned — C1/C2/C4/C5/C7)
 
