@@ -64,6 +64,18 @@ class SelftestGate(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unexpected"):
             verify(rows + [dict(extras[0], n="3071")])
 
+    def test_one_s_profile_uses_the_ddr3_floor(self):
+        rows = receipt("off")
+        q4 = next(r for r in rows if r["type"] == "q4_0" and r["n"] == "8192")
+        q4["packed_gbs"] = "20.0"
+        self.assertEqual(verify(rows, device="one-s"), len(rows))
+        q4["packed_gbs"] = "19.9"
+        with self.assertRaisesRegex(ValueError, "below 20"):
+            verify(rows, device="one-s")
+        q4["packed_gbs"] = "99.9"
+        with self.assertRaisesRegex(ValueError, "below 100"):
+            verify(rows, device="series-s")
+
     def test_console_driver_checks_freshness_and_runs_verifier(self):
         with tempfile.TemporaryDirectory() as temp:
             work = Path(temp)
