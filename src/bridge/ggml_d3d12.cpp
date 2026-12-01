@@ -1124,8 +1124,10 @@ struct Gpu {
     bool f32x_gemm_q80_ready = false, f32x_mmv_q80_ready[2] = {false, false};
     bool f32x_gemm_f16_ready = false, f32x_mmv_f16_ready[2] = {false, false};
     bool f32x = false, f32x_gemm_ready = false;
-    // Q4_K on F32X is opt-in: the q8_K Q4_K MMV is 3-4x faster on the console.
+    // Q4_K F32X default is device-dependent: the One S (SM 5.1, no dot4
+    // intrinsic) is faster on F32X; Series S/X stay on q8_K.
     bool q4k_f32x = false;
+    unsigned shader_model = 0;
     bool f32x_mmv_ready[2] = {false, false};
     bool f32x_gemm_q4k_ready = false;
     bool f32x_mmv_q4k_ready[2] = {false, false};
@@ -1383,6 +1385,7 @@ bool init_gpu(Gpu& g) {
             snprintf(buf, sizeof(buf), "[xllama] d3d12: max shader model 0x%04X\n",
                      static_cast<unsigned>(sm.HighestShaderModel));
             log_output(buf);
+            g.shader_model = static_cast<unsigned>(sm.HighestShaderModel);
         } else {
             log_output("[xllama] d3d12: shader model query failed\n");
         }
@@ -1622,7 +1625,11 @@ bool init_gpu(Gpu& g) {
     log_output(std::string("[xllama] d3d12: gemm=") + (g.gemm ? "1" : "0") +
                " gemm_ready=" + (g.gemm_ready ? "1" : "0") + "\n");
     g.f32x = d3d12_flag_enabled(read_local_text("d3d12-f32x.txt"));
-    g.q4k_f32x = d3d12_flag_enabled(read_local_text("d3d12-q4k-f32x.txt"));
+    // One S (SM 5.1) has no dot4 intrinsic and runs Q4_K faster on raw F32.
+    // The knob overrides the default; Series S/X keep q8_K.
+    const std::string q4k_f32x_knob = read_local_text("d3d12-q4k-f32x.txt");
+    g.q4k_f32x = !q4k_f32x_knob.empty() ? d3d12_flag_enabled(q4k_f32x_knob)
+                                        : d3d12_default_q4k_f32x(g.f32x, g.shader_model);
         #ifdef XLLAMA_D3D12_HAS_F32X
     if (g.f32x) {
         const void* fx_blobs[3] = {kGgmlD3d12GemmQ4_0F32xDxil, kGgmlD3d12MmvQ4_0F32xT64Dxil,
@@ -1731,7 +1738,8 @@ bool init_gpu(Gpu& g) {
     g.f32x = false;
         #endif
     log_output(std::string("[xllama] d3d12: vision=") + (g.vision ? "1" : "0") +
-               " f32x=" + (g.f32x ? "1" : "0") + " gemm=" + (g.f32x_gemm_ready ? "1" : "0") +
+               " f32x=" + (g.f32x ? "1" : "0") + " q4k32=" + (g.q4k_f32x ? "1" : "0") +
+               " gemm=" + (g.f32x_gemm_ready ? "1" : "0") +
                " mmv64=" + (g.f32x_mmv_ready[0] ? "1" : "0") +
                " mmv128=" + (g.f32x_mmv_ready[1] ? "1" : "0") +
                " q4k_gemm=" + (g.f32x_gemm_q4k_ready ? "1" : "0") +

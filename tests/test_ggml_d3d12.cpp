@@ -216,6 +216,13 @@ TEST_CASE("ggml_d3d12: kernel width follows K (D2a runs 1 and 2)") {
     CHECK(d3d12_mm_threads(11008) == 128); // Coder-3B ffn_down
 }
 
+TEST_CASE("ggml_d3d12: Q4_K F32X default follows the shader model") {
+    CHECK(d3d12_default_q4k_f32x(true, 0x51));  // Xbox One S
+    CHECK_FALSE(d3d12_default_q4k_f32x(true, 0x60)); // Series S/X or newer
+    CHECK_FALSE(d3d12_default_q4k_f32x(false, 0x51)); // F32X off
+    CHECK_FALSE(d3d12_default_q4k_f32x(true, 0));      // query failed
+}
+
 TEST_CASE("ggml_d3d12: kernel emulation matches the CPU backend (q8 activations)") {
     struct Case {
         ggml_type t;
