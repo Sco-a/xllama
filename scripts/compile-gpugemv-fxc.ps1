@@ -113,11 +113,12 @@ function Compile-Mmv {
 }
 
 foreach ($type in @("q4_0", "q4_k", "q6_k", "q8_0", "f16")) {
-    # Q4_K keeps the /Od baseline: /O2 /Gfp is correct with the bit-parallel
-    # unpack but drops the q8_K MMV from ~160 GB/s to ~28 GB/s on the console.
-    $fast = $type -ne "q4_k"
-    Compile-Mmv -Type $type -Threads 64 -FastMath:$fast
-    Compile-Mmv -Type $type -Threads 128 -FastMath:$fast
+    # MMV keeps the /Od baseline.  The 935daba /O2 /Gfp rollout dropped every
+    # decode MMV from ~126-164 GB/s to ~28-30 GB/s on the One S (Q4_0, Q4_K
+    # and Q6_K measured 2026-12-01); the bit-parallel Q4_K unpack is correct
+    # under /Od.  FastMath stays on the GEMM/vision/elementwise shaders.
+    Compile-Mmv -Type $type -Threads 64
+    Compile-Mmv -Type $type -Threads 128
 }
 foreach ($type in @("q5_k", "iq4_xs", "iq3_xxs")) {
     Compile-Mmv -Type $type -Threads 64
