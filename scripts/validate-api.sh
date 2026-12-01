@@ -442,7 +442,7 @@ fetch_api_log() {
 # A capability gate, not a hard gate: a build without C1 has no api_key
 # capability and must not fail the suite for a planned feature.
 validate_auth() {
-	echo "=== auth: optional LocalState\\api-key.txt Bearer gate ==="
+	printf '%s\n' '=== auth: optional LocalState\api-key.txt Bearer gate ==='
 	local health key log_path verdict=0
 	health=$(curl -fsS -m 10 "${API_URL}/health" || true)
 	if ! printf '%s' "$health" | python3 -c '

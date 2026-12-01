@@ -57,6 +57,7 @@ die() {
 	exit "$rc"
 }
 
+# shellcheck disable=SC2329 # invoked by the EXIT trap
 summary() {
 	local rc=$?
 	printf '\n===== summary =====\n'
