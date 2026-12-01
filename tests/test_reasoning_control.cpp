@@ -61,8 +61,9 @@ TEST_CASE("reasoning control: which models a request can switch") {
         // Thinking-only: no off switch.
         {"lfm25-1.2b-thinking", true, false},
         {"lfm25-8b-a1b", true, false},
-        // Ministral reasons by default and the API does not expose an off switch.
+        // Ministral Reasoning is thinking-only; the Instruct does not reason.
         {"ministral-3-3b-reasoning-2512-q4km", true, false},
+        {"ministral-3-3b-instruct-2512-q4km", false, false},
         {"Ministral-3-3B-Reasoning-2512-Q4_K_M.gguf", true, false},
         {"qwen3-4b-thinking-2507", true, false},
         // No thinking path.
@@ -108,7 +109,8 @@ TEST_CASE("reasoning control: decision per model family and request") {
     }
 
     // No reasoning: off restates, on is refused.
-    for (const char* id : {"lfm25-350m", "gemma4-e2b", "qwen25-coder-1.5b"}) {
+    for (const char* id :
+         {"lfm25-350m", "gemma4-e2b", "qwen25-coder-1.5b", "ministral-3-3b-instruct-2512-q4km"}) {
         CAPTURE(id);
         CHECK(decide_reasoning(id, effort(S::Off)).error.empty());
         ReasoningFields on;
@@ -249,12 +251,13 @@ TEST_CASE("reasoning control: plain chat renders the effective decision") {
 TEST_CASE("reasoning control: Mistral / Ministral square thinking") {
     const std::string id = "ministral-3-3b-reasoning-2512-q4km";
     // One system message: the custom text plus the official SYSTEM_PROMPT.txt.
-    CHECK(std::string(kDefaultSystemPrompt)
-              .starts_with("Você é a Sarah, uma assistente de IA criada pelo Alison."));
-    CHECK(std::string(kDefaultSystemPrompt)
+    CHECK(std::string(kDefaultSystemPrompt) == "Você é a Sarah, uma assistente de IA criada pelo "
+                                               "Alison. Responda em português brasileiro.");
+    CHECK(std::string(kMistralReasoningSystem)
               .ends_with("[/THINK]Here, provide a self-contained response."));
-    CHECK(default_system_for(id, false) == kDefaultSystemPrompt);
-    CHECK(default_system_for(id, true) == kDefaultSystemPrompt);
+    CHECK(default_system_for(id, false) == kMistralReasoningSystem);
+    CHECK(default_system_for(id, true) == kMistralReasoningSystem);
+    CHECK(default_system_for("ministral-3-3b-instruct-2512-q4km", false) == kDefaultSystemPrompt);
     CHECK(default_system_for("qwen25-coder-1.5b", true) == kDefaultSystemPrompt);
 
     const ChatFormat on = chat_format_for(id, true);

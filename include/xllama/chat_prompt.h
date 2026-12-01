@@ -11,11 +11,14 @@
 
 namespace xllama {
 
-// Shared system prompt (UI default, LAN API empty-system fill, CLI --chat).
-// One message for every model and route. For Ministral/Mistral Reasoning the
-// official SYSTEM_PROMPT.txt is appended to the custom text, as the model card
-// requires; it is still one system message, not a second prompt.
+// Default system prompt for chat models that do not carry a required format.
 inline constexpr const char kDefaultSystemPrompt[] =
+    "Você é a Sarah, uma assistente de IA criada pelo Alison. Responda em português brasileiro.";
+
+// Ministral 3 Reasoning requires the model card's SYSTEM_PROMPT.txt appended
+// to the custom prompt; the Instruct model does not. This is still one system
+// message; the card's text is the format contract the weights were trained on.
+inline constexpr const char kMistralReasoningSystem[] =
     "Você é a Sarah, uma assistente de IA criada pelo Alison. Responda em português brasileiro.\n\n"
     "# HOW YOU SHOULD THINK AND ANSWER\n\n"
     "First draft your thinking process (inner monologue) until you arrive at a response. "

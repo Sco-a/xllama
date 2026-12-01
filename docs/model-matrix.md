@@ -221,7 +221,7 @@ None. The 2026-09-30 gates (`2026-09-30-catalogue-gates`) closed every row:
 
 | Model                          | Catalogue                                   | Quant  | n_ctx | Status                                                                                       |
 | ------------------------------ | ------------------------------------------- | ------ | ----: | -------------------------------------------------------------------------------------------- |
-| Ministral 3 3B Reasoning 2512  | `ministral-3-3b-reasoning-2512-q4km`        | Q4_K_M |  2048 | **console PASS** · `[THINK]` square nativo · `reasoning_control` on/off · decode ~9,7 tok/s |
+| Ministral 3 3B Instruct 2512  | `ministral-3-3b-instruct-2512-q4km`        | Q4_K_M |  2048 | **a testar** · chat direto, sem `[THINK]` · arquitetura Q4_K_M |
 
 The 3B is the console's text/reasoning model; SmolVLM remains the vision model.
 No `mmproj`: the 841 MB projector does not fit LocalState beside SmolVLM.

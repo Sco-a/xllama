@@ -265,26 +265,19 @@
       ]
     },
     {
-      "_comment": "Ministral 3 3B Reasoning 2512 Q4_K_M (Mistral AI, Apache-2.0). Text/reasoning model for the D3D12 console: 26 layers, hidden 3072, 8 KV heads, rope YaRN. The GGUF chat template uses [SYSTEM_PROMPT]/[INST] turns and square [THINK] reasoning tokens; xllama preserves both tokens as text and prefills the block (reasoning on) or a closed block (off). No mmproj: the 841 MB projector does not fit LocalState beside SmolVLM in the 3071 MB volume. Console 1.11.2.141: 2+2=4; decode ~9.7 tok/s (13.3 GPU) at n_ctx 2048.",
-      "name": "ministral-3-3b-reasoning-2512-q4km",
-      "display": "Ministral 3 3B Reasoning 2512 (Q4_K_M · GGUF · D3D12)",
+      "_comment": "Ministral 3 3B Instruct 2512 Q4_K_M (unsloth GGUF, Apache-2.0). Text/chat model for the D3D12 console: 26 layers, hidden 3072, 32 Q heads, 8 KV heads, rope YaRN, no [THINK] block. Same [SYSTEM_PROMPT]/[INST] turns as the Reasoning model. Q4_K_M 2.146 GB; SmolVLM 0.28 GB fits the 3071 MB LocalState. The 841 MB mmproj is a separate sidecar for the vision variant (USB/MSIX).",
+      "name": "ministral-3-3b-instruct-2512-q4km",
+      "display": "Ministral 3 3B Instruct 2512 (Q4_K_M · GGUF · D3D12)",
       "kind": "gguf",
       "gpu_layers": 99,
       "n_ctx": 2048,
-      "sampling": { "temperature": 0.7, "top_p": 0.95 },
-      "reasoning_control": false,
-      "reasoning": {
-        "default": "on",
-        "levels": ["low", "medium", "high"],
-        "switch": false,
-        "budget_capable": true
-      },
-      "hf_base_url": "https://huggingface.co/mistralai/Ministral-3-3B-Reasoning-2512-GGUF/resolve/main",
+      "sampling": { "temperature": 0.15, "top_p": 0.95 },
+      "hf_base_url": "https://huggingface.co/unsloth/Ministral-3-3B-Instruct-2512-GGUF/resolve/main",
       "files": [
         {
-          "filename": "Ministral-3-3B-Reasoning-2512-Q4_K_M.gguf",
-          "approx_bytes": 2147021472,
-          "sha256": "7e9516cc01a039bb3e2d41227cdf388849bc1c942c4624c84567b1684cd9c0fc"
+          "filename": "Ministral-3-3B-Instruct-2512-Q4_K_M.gguf",
+          "approx_bytes": 2146497824,
+          "sha256": "fd46fc371ff0509bfa8657ac956b7de8534d7d9baaa4947975c0648c3aa397f4"
         }
       ]
     },

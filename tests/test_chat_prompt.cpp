@@ -15,7 +15,7 @@ TEST_CASE("ministral template and native reasoning") {
     CHECK(fmt.stop_sequences[0] == "</s>");
 
     const std::string prompt =
-        fmt.render_prompt(kDefaultSystemPrompt, {{"Qual é a capital do Brasil?", ""}}, "E 2+2?");
+        fmt.render_prompt(kMistralReasoningSystem, {{"Qual é a capital do Brasil?", ""}}, "E 2+2?");
     CHECK(prompt.find("[SYSTEM_PROMPT]") != std::string::npos);
     CHECK(prompt.find("[/SYSTEM_PROMPT]") != std::string::npos);
     CHECK(prompt.find("[INST]Qual é a capital do Brasil?[/INST]") != std::string::npos);
@@ -29,9 +29,26 @@ TEST_CASE("ministral template and native reasoning") {
     CHECK(split.reasoning == "dois mais dois e quatro");
     CHECK(split.content == "A resposta e 4.");
 
-    CHECK(default_system_for(model, false) == kDefaultSystemPrompt);
+    CHECK(default_system_for(model, false) == kMistralReasoningSystem);
     CHECK(default_system_for("smolvlm-256m", false) == kDefaultSystemPrompt);
-    CHECK(default_system_for(model, true) == kDefaultSystemPrompt);
+    CHECK(default_system_for(model, true) == kMistralReasoningSystem);
+    CHECK(default_system_for("ministral-3-3b-instruct-2512-q4km", false) == kDefaultSystemPrompt);
+}
+
+TEST_CASE("ministral instruct template has no thinking block") {
+    const std::string model = "ministral-3-3b-instruct-2512-q4km";
+    CHECK_FALSE(model_is_thinking(model));
+    CHECK(default_system_for(model, false) == kDefaultSystemPrompt);
+    const ChatFormat fmt = chat_format_for(model, false);
+    CHECK(fmt.kind == ChatFormatKind::Mistral);
+    CHECK(fmt.preserved_tokens.empty());
+    CHECK(fmt.gen_suffix.empty());
+    CHECK_FALSE(fmt.strip_thinking_content);
+    CHECK(fmt.reasoning_prefill().empty());
+    const std::string prompt = fmt.render_prompt(kDefaultSystemPrompt, {}, "Oi");
+    CHECK(prompt.find("[SYSTEM_PROMPT]") != std::string::npos);
+    CHECK(prompt.rfind("[/INST]") == prompt.size() - 7);
+    CHECK(prompt.find("[THINK]") == std::string::npos);
 }
 
 TEST_CASE("qwen detection") {

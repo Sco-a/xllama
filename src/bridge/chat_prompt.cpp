@@ -115,9 +115,10 @@ bool model_is_mistral(const std::string& model_id) {
 }
 
 std::string default_system_for(const std::string& model_id, bool coding, bool reasoning) {
-    (void)model_id;
     (void)coding;
     (void)reasoning;
+    if (model_is_mistral(model_id) && model_is_thinking(model_id))
+        return kMistralReasoningSystem;
     return kDefaultSystemPrompt;
 }
 
@@ -347,24 +348,19 @@ ChatFormat chat_format_for(const std::string& model_id, bool thinking) {
         f.system_sep = "";
         f.system_style = SystemStyle::DedicatedTurn;
         f.stop_sequences = {"</s>"};
-        // The template reasons in square [THINK] blocks, and the tokenizer
-        // marks both tags special: preserve them so the decode loop renders
-        // them and split_output can divide reasoning from content.
-        f.reasoning_open_tag = "[THINK]";
-        f.reasoning_close_tag = "[/THINK]";
-        f.preserved_tokens = {"[THINK]", "[/THINK]"};
-        // The model was trained to reason inside the square block and to end
-        // the turn with EOS. The single system prompt no longer asks for it,
-        // and without the opener the 3B drifts off-format and never emits
-        // </s>. Opening the block in the generation prompt (the assistant
-        // turn, not the system) puts it back in the format it stops from.
-        // The official SYSTEM_PROMPT.txt (already in kDefaultSystemPrompt)
-        // tells the model to emit [THINK] itself; the generation prompt ends
-        // at [/INST], as the Jinja template does. Turning reasoning off
-        // pre-fills the closed block so the model answers directly.
-        if (!thinking)
-            f.gen_suffix = "[THINK][/THINK]\n\n";
-        f.strip_thinking_content = true;
+        // Only the Reasoning variant uses the square [THINK] block. The
+        // Instruct model shares the [SYSTEM_PROMPT]/[INST] turns but has no
+        // thinking format: no preserved tags, no prefill, no split.
+        if (model_is_thinking(model_id)) {
+            f.reasoning_open_tag = "[THINK]";
+            f.reasoning_close_tag = "[/THINK]";
+            f.preserved_tokens = {"[THINK]", "[/THINK]"};
+            // The official SYSTEM_PROMPT.txt asks the model to emit the
+            // opener itself; the generation prompt ends at [/INST].
+            if (!thinking)
+                f.gen_suffix = "[THINK][/THINK]\n\n";
+            f.strip_thinking_content = true;
+        }
     } else {
         f.kind = ChatFormatKind::ChatML;
         f.turn_open = "<|im_start|>";
