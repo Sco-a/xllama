@@ -1156,6 +1156,7 @@ struct Gpu {
     // Q4_0 F32X: X is read as raw F32 from u1; no CPU q8 quantization.
     ComPtr<ID3D12PipelineState> pso_gemm_q40_f32x, pso_mmv_q40_f32x[2];
     ComPtr<ID3D12PipelineState> pso_gemm_q4k_f32x, pso_mmv_q4k_f32x[2];
+    std::uint64_t pso_guard = 0;
     ComPtr<ID3D12PipelineState> pso_gemm_q4k_n8, pso_gemm_q4k_n16;
     ComPtr<ID3D12PipelineState> pso_gemm_q6k_f32x, pso_mmv_q6k_f32x[2];
     ComPtr<ID3D12PipelineState> pso_gemm_q6k_n8, pso_gemm_q6k_n16;
@@ -1876,6 +1877,16 @@ bool init_gpu(Gpu& g) {
                    (g.pso_mmv_q4k_f32x[1] ? "1" : "0") + " n8=" +
                    (g.pso_gemm_q4k_n8 ? "1" : "0") + " n16=" +
                    (g.pso_gemm_q4k_n16 ? "1" : "0") + "\n");
+        {
+            char ab[256];
+            std::snprintf(ab, sizeof(ab),
+                          "[xllama] d3d12: q4k pso addr g=%p arr=%p v0=%p v1=%p\n",
+                          static_cast<void*>(&g),
+                          static_cast<void*>(&g.pso_mmv_q4k_f32x[0]),
+                          static_cast<void*>(g.pso_mmv_q4k_f32x[0].Get()),
+                          static_cast<void*>(g.pso_mmv_q4k_f32x[1].Get()));
+            log_output(ab);
+        }
             #ifdef XLLAMA_D3D12_HAS_Q6K_F32X
         const auto make_q6k = [&](int i, ComPtr<ID3D12PipelineState>& out) {
             D3D12_COMPUTE_PIPELINE_STATE_DESC pd = {};
@@ -1989,6 +2000,7 @@ bool init_gpu(Gpu& g) {
         log_output("[xllama] d3d12: F32X blobs absent; knob ignored\n");
     g.f32x = false;
         #endif
+    g.pso_guard = 0x51A7C0DE12345678ull;
     log_output(std::string("[xllama] d3d12: vision=") + (g.vision ? "1" : "0") +
                " f32x=" + (g.f32x ? "1" : "0") + " q4k32=" + (g.q4k_f32x ? "1" : "0") +
                " gemm=" + (g.f32x_gemm_ready ? "1" : "0") +
@@ -3650,12 +3662,14 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                             std::snprintf(tb, sizeof(tb),
                                           "[xllama] d3d12: q4k dispatch ncols=%lld fx_gemm=%d "
                                           "fx_cols=%d wide=%d pso=%p groups=[%lld,%lld] "
-                                          "c2=%u c3=%u c4=%u c6=%u\n",
+                                          "c2=%u c3=%u c4=%u c6=%u g=%p arr=%p guard=%llx\n",
                                           static_cast<long long>(node->ne[1]), fx_gemm ? 1 : 0,
                                           fx_cols, wide, static_cast<void*>(pso->Get()),
                                           static_cast<long long>(d.groups_x),
                                           static_cast<long long>(d.groups_y), c[2], c[3], c[4],
-                                          c[6]);
+                                          c[6], static_cast<void*>(&g),
+                                          static_cast<void*>(&g.pso_mmv_q4k_f32x[0]),
+                                          static_cast<unsigned long long>(g.pso_guard));
                             log_output(tb);
                         }
                         cl->SetPipelineState(pso->Get());
