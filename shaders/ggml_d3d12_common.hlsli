@@ -50,11 +50,13 @@ groupshared float red[NUM_ROWS][NUM_THREADS];
 #ifdef FXC_O2_SAFE
 uint ld32(uint a) {
     const uint b = a & ~3u;
-    const uint lo = W.Load(b);
-    const uint hi = W.Load(b + 4u);
+    // One 8-byte read instead of two dword reads: the block strides leave
+    // every header/scale at 4-byte alignment, so b+4 is in bounds (the
+    // weight buffers keep 16 B of tail padding).
+    const uint2 v = W.Load2(b);
     const uint sh = (a & 3u) * 8u;
     const uint mask = 0u - (uint)(sh != 0u);
-    return (lo >> sh) | ((hi << ((32u - sh) & 31u)) & mask);
+    return (v.x >> sh) | ((v.y << ((32u - sh) & 31u)) & mask);
 }
 
 uint ld16(uint a) {
@@ -77,10 +79,10 @@ uint xld16(uint a) {
 #else
 uint ld32(uint a) {
     const uint b = a & ~3u;
-    const uint lo = W.Load(b);
+    const uint2 v = W.Load2(b);
     if ((a & 3u) == 0u)
-        return lo;
-    return (lo >> 16) | (W.Load(b + 4u) << 16);
+        return v.x;
+    return (v.x >> 16) | (v.y << 16);
 }
 
 uint ld16(uint a) {
