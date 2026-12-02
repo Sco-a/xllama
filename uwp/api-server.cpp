@@ -1763,7 +1763,7 @@ std::string handle_chat_locked(JsonObject const& root, const std::string& body, 
             return error_json("mmproj not provisioned for '" + model +
                               "'; download or bundle it first");
         }
-        const ::xllama::CatalogueSessionPolicy policy = catalogue_session_policy(model);
+        const CatalogueSessionPolicy policy = catalogue_session_policy(model);
         const ::xllama::ApiTokenLimit limit =
             read_max_tokens(root, policy.n_ctx, native != nullptr);
         if (!limit.error.empty()) {
