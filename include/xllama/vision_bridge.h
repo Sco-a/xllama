@@ -6,6 +6,8 @@
 // and uses llama.cpp's libmtmd (tools/mtmd) plus the GGUF multimodal projector.
 #pragma once
 
+#include "xllama/grammar_spec.h"
+
 #include <atomic>
 #include <cstdint>
 #include <functional>
@@ -28,6 +30,11 @@ struct VisionRequest {
     int reasoning_budget = -2;
     std::string reasoning_open_tag;
     std::string reasoning_close_tag;
+    // Special tokens emitted as text (GenerateParams::preserved_tokens), so
+    // the tool markers and reasoning delimiters reach the parser/splitter.
+    std::vector<std::string> preserved_tokens;
+    // The template's tool grammar (ADR 0005). Empty for plain vision.
+    GrammarSpec grammar;
     // Set by a streaming caller whose client left; the loop stops early.
     const std::atomic<bool>* abort_flag = nullptr;
     // Every generated piece, in order, before generation returns.

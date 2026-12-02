@@ -1845,11 +1845,19 @@ std::string handle_chat_locked(JsonObject const& root, const std::string& body, 
             // tool path does.
             if (!thinking && vfmt.kind == ::xllama::ChatFormatKind::Mistral)
                 vreq.prompt += "[THINK][/THINK]\n\n";
+            // The template's special tokens and tool grammar, exactly as the
+            // text proposal passes them: [THINK]/[/THINK] reach the splitter
+            // and [TOOL_CALLS]/[ARGS] reach the parser instead of vanishing.
+            vreq.preserved_tokens = std::move(fit.rendered.preserved_tokens);
+            vreq.preserved_tokens.insert(vreq.preserved_tokens.end(), vfmt.preserved_tokens.begin(),
+                                         vfmt.preserved_tokens.end());
+            vreq.grammar = std::move(fit.rendered.grammar);
         } else {
             vreq.prompt = vfmt.render_prompt(
                 vision.system.empty() ? ::xllama::default_system_for(model, policy.coding, thinking)
                                       : vision.system,
                 vision.history, vision.user);
+            vreq.preserved_tokens = vfmt.preserved_tokens;
         }
 
         // Every request check is done, so a streamed reply opens its stream

@@ -15,6 +15,7 @@
     #include "llama_gpu.h"
     #include "mtmd-helper.h"
     #include "mtmd.h"
+    #include "sampler_chain.h"
     #include "stb/stb_image.h"
     #include "xllama/ggml_d3d12.h"
     #include "xllama/llama_raii.h"
@@ -25,6 +26,7 @@
     #include <atomic>
     #include <chrono>
     #include <climits>
+    #include <cmath>
     #include <cstddef>
     #include <cstdio>
     #include <cstdlib>
@@ -33,6 +35,7 @@
     #include <optional>
     #include <string>
     #include <string_view>
+    #include <unordered_set>
     #include <utility>
     #include <vector>
 
@@ -75,9 +78,9 @@ bool is_png_or_jpeg(const std::vector<std::uint8_t>& bytes) {
     return bytes.size() >= 3 && bytes[0] == 0xff && bytes[1] == 0xd8 && bytes[2] == 0xff;
 }
 
-void append_piece(std::string& out, const llama_vocab* vocab, llama_token token) {
+void append_piece(std::string& out, const llama_vocab* vocab, llama_token token, bool special) {
     char small[128];
-    int n = llama_token_to_piece(vocab, token, small, sizeof(small) - 1, 0, false);
+    int n = llama_token_to_piece(vocab, token, small, sizeof(small) - 1, 0, special);
     if (n > 0) {
         out.append(small, static_cast<size_t>(n));
         return;
@@ -85,7 +88,7 @@ void append_piece(std::string& out, const llama_vocab* vocab, llama_token token)
     if (n >= 0)
         return;
     std::vector<char> large(static_cast<size_t>(-n));
-    n = llama_token_to_piece(vocab, token, large.data(), large.size(), 0, false);
+    n = llama_token_to_piece(vocab, token, large.data(), large.size(), 0, special);
     if (n > 0)
         out.append(large.data(), static_cast<size_t>(n));
 }
@@ -452,8 +455,54 @@ bool vision_generate(const VisionRequest& request, VisionResult* result) {
                 reasoning_close = -1;
             }
         }
+        // The tool template's grammar (ADR 0005), built as llama-server does:
+        // lazy with its trigger, or full from the first token. The reasoning
+        // cap stays off with a grammar: a forced closer could violate it.
+        LlamaSamplerPtr grammar(make_grammar_sampler(r.state.vocab, request.grammar));
+        if (!request.grammar.empty()) {
+            if (!grammar)
+                return set_err("tool grammar did not parse");
+            if (!request.grammar.lazy &&
+                !prefill_grammar(grammar.get(), r.state.vocab, request.grammar.generation_prompt))
+                return set_err("tool grammar rejected the generation prompt");
+        }
         const bool reasoning_cap =
-            request.reasoning_budget > 0 && reasoning_open >= 0 && reasoning_close >= 0;
+            !grammar && request.reasoning_budget > 0 && reasoning_open >= 0 && reasoning_close >= 0;
+        // Special tokens the template emits as text (the reasoning delimiters
+        // and the tool markers) must reach the splitter/parser, not vanish.
+        std::unordered_set<llama_token> preserved;
+        for (const std::string& text : request.preserved_tokens) {
+            llama_token id = 0;
+            if (llama_tokenize(r.state.vocab, text.c_str(), static_cast<int32_t>(text.size()), &id,
+                               1, false, true) == 1)
+                preserved.insert(id);
+        }
+        // One token through the chain, checked against the grammar on rejection
+        // exactly as decode_loop's sample_with_grammar does.
+        std::vector<llama_token_data> grammar_cur(static_cast<size_t>(n_vocab > 0 ? n_vocab : 0));
+        const auto sample_grammar = [&]() -> llama_token {
+            auto fill = [&] {
+                const float* logits = llama_get_logits_ith(r.state.ctx.get(), -1);
+                for (llama_token i = 0; i < n_vocab; ++i)
+                    grammar_cur[static_cast<size_t>(i)] = llama_token_data{i, logits[i], 0.0f};
+                return llama_token_data_array{grammar_cur.data(), grammar_cur.size(), -1, false};
+            };
+            llama_token_data_array all = fill();
+            llama_sampler_apply(r.state.sampler.get(), &all);
+            llama_token id = all.data[all.selected].id;
+            llama_token_data one_data{id, 1.0f, 0.0f};
+            llama_token_data_array one{&one_data, 1, -1, false};
+            llama_sampler_apply(grammar.get(), &one);
+            if (one.data[0].logit == -INFINITY) {
+                all = fill();
+                llama_sampler_apply(grammar.get(), &all);
+                llama_sampler_apply(r.state.sampler.get(), &all);
+                id = all.data[all.selected].id;
+            }
+            llama_sampler_accept(grammar.get(), id);
+            llama_sampler_accept(r.state.sampler.get(), id);
+            return id;
+        };
         // The template's generation prompt ends at [/INST]: the model emits
         // its own opener, so the budget starts outside the block.
         bool in_reasoning = false;
@@ -470,14 +519,20 @@ bool vision_generate(const VisionRequest& request, VisionResult* result) {
             }
             const bool force_close =
                 reasoning_cap && in_reasoning && reasoning_tokens >= request.reasoning_budget;
-            const llama_token tok =
-                force_close ? reasoning_close
-                            : llama_sampler_sample(r.state.sampler.get(), r.state.ctx.get(), -1);
-            llama_sampler_accept(r.state.sampler.get(), tok);
+            llama_token tok;
+            if (force_close) {
+                tok = reasoning_close;
+                llama_sampler_accept(r.state.sampler.get(), tok);
+            } else if (grammar) {
+                tok = sample_grammar();
+            } else {
+                tok = llama_sampler_sample(r.state.sampler.get(), r.state.ctx.get(), -1);
+                llama_sampler_accept(r.state.sampler.get(), tok);
+            }
             if (llama_vocab_is_eog(r.state.vocab, tok))
                 break;
             std::string piece;
-            append_piece(piece, r.state.vocab, tok);
+            append_piece(piece, r.state.vocab, tok, preserved.count(tok) > 0);
             out += piece;
             if (request.on_token)
                 request.on_token(piece);
