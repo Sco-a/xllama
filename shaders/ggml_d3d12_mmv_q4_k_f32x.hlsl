@@ -54,7 +54,9 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
         [unroll]
         for (uint r = 0; r < NUM_ROWS; ++r) {
             const uint row = min(row0 + r, n - 1u);
-            const uint bb = row * w_row_bytes + blk * 144u;
+            // c[7]=1: repacked [blk][row]; rows of a block are 144 B apart.
+            const uint bb = pad1 != 0u ? (blk * n + row) * 144u
+                                       : row * w_row_bytes + blk * 144u;
             const uint4 hdr = W.Load4(bb);
             const uint2 q = W.Load2(bb + qs_byte);
             const float d = f16tof32(hdr.x & 0xffffu);

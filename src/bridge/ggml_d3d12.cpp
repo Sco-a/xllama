@@ -1223,6 +1223,7 @@ struct Gpu {
     bool f32x_gemm_q80_ready = false, f32x_mmv_q80_ready[2] = {false, false};
     bool f32x_gemm_f16_ready = false, f32x_mmv_f16_ready[2] = {false, false};
     bool f32x = false, f32x_gemm_ready = false;
+    bool repack_q4k = false; // d3d12-repack-q4k.txt: [blk][row] Q4_K layout
     // Q4_K F32X default is device-dependent: the One S (SM 5.1, no dot4
     // intrinsic) is faster on F32X; Series S/X stay on q8_K.
     bool q4k_f32x = false;
@@ -1935,6 +1936,7 @@ bool init_gpu(Gpu& g) {
     log_output(std::string("[xllama] d3d12: gemm=") + (g.gemm ? "1" : "0") +
                " gemm_ready=" + (g.gemm_ready ? "1" : "0") + "\n");
     g.f32x = d3d12_flag_enabled(read_local_text("d3d12-f32x.txt"));
+    g.repack_q4k = d3d12_flag_enabled(read_local_text("d3d12-repack-q4k.txt"));
     // One S (SM 5.1) has no dot4 intrinsic and runs Q4_K faster on raw F32.
     // The knob overrides the default; Series S/X keep q8_K.
     const std::string q4k_f32x_knob = read_local_text("d3d12-q4k-f32x.txt");
@@ -2766,6 +2768,44 @@ void weights_set(ggml_backend_buffer_t b, ggml_tensor* t, const void* data, size
     const bool repack = t->type == GGML_TYPE_Q6_K && gpu().repack_q6k && off == 0 &&
                         size == ggml_nbytes(t) &&
                         !(t->name[0] && std::strstr(t->name, "token_embd"));
+    // Q4_K [blk][row]: consecutive rows of the same 256-element block become
+    // 144 B apart, so a warp reading NUM_ROWS rows hits one contiguous span
+    // instead of a w_row_bytes-strided set. Same size, same values.
+    const bool repack4 =
+        t->type == GGML_TYPE_Q4_K && gpu().repack_q4k && off == 0 && size == ggml_nbytes(t) &&
+        !(t->name[0] && std::strstr(t->name, "token_embd"));
+    if (repack4) {
+        constexpr std::size_t kQ4kBlock = 144;
+        const std::size_t n = static_cast<std::size_t>(t->ne[1]);
+        const std::size_t nchunk = static_cast<std::size_t>(t->ne[0]) / 256;
+        if (n == 0 || nchunk == 0 || n * nchunk * kQ4kBlock != size) {
+            weights_write(b, tensor_offset(t) + off, data, size, 0);
+            return;
+        }
+        const std::size_t per_chunk = std::max<std::size_t>(1, (8u << 20) / kQ4kBlock);
+        std::vector<std::uint8_t> tmp(per_chunk * kQ4kBlock);
+        std::size_t dst_block = 0;
+        std::size_t fill = 0;
+        const auto flush = [&]() {
+            if (fill == 0)
+                return;
+            weights_write(b, tensor_offset(t) + dst_block * kQ4kBlock, tmp.data(),
+                          fill * kQ4kBlock, 0);
+            dst_block += fill;
+            fill = 0;
+        };
+        const auto* src = static_cast<const std::uint8_t*>(data);
+        for (std::size_t blk = 0; blk < nchunk; ++blk) {
+            for (std::size_t row = 0; row < n; ++row) {
+                std::memcpy(tmp.data() + fill * kQ4kBlock,
+                            src + (row * nchunk + blk) * kQ4kBlock, kQ4kBlock);
+                if (++fill == per_chunk)
+                    flush();
+            }
+        }
+        flush();
+        return;
+    }
     if (repack) {
         constexpr std::size_t kQ6kSrc = 210, kQ6kDst = 212;
         const std::size_t blocks = size / kQ6kSrc;
@@ -3984,6 +4024,9 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                 }
                 const bool repack_q6k = gpu().repack_q6k && w->type == GGML_TYPE_Q6_K &&
                                         !(w->name[0] && std::strstr(w->name, "token_embd"));
+                const bool repack_q4k = gpu().repack_q4k && w->type == GGML_TYPE_Q4_K &&
+                                        w->buffer && w->buffer->buft == &kWeightsBuft &&
+                                        !(w->name[0] && std::strstr(w->name, "token_embd"));
                 const std::uint32_t w_row_bytes =
                     repack_q6k
                         ? static_cast<std::uint32_t>((w->ne[0] / kD3d12Chunk) * 212)
@@ -4002,6 +4045,8 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                                                     : 0), // pad0 = ncols for cols2
                                       0};
                 const bool fx_q4k = fx && w->type == GGML_TYPE_Q4_K;
+                if (repack_q4k)
+                    c[7] = 1; // [blk][row] layout (read only by the F32X Q4_K shaders)
                 if (fx) {
                     // F32X: x_stride is bytes. The q4_0 MMV loops 256-element
                     // chunks and indexes their eight 32-weight blocks; the q4_K
