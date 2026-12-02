@@ -1827,14 +1827,18 @@ bool init_gpu(Gpu& g) {
             pd.pRootSignature = g.root.Get();
             pd.CS.pShaderBytecode = qk_blobs[i];
             pd.CS.BytecodeLength = qk_sizes[i];
-            const HRESULT xhr = g.device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&out));
+            // Raw out + Attach: IID_PPV_ARGS(&ComPtr) under /GL is the one
+            // difference between the 169 and 172 PSO creations, and the 172
+            // q4_k MMV pointer came out null while the flag said ready.
+            ID3D12PipelineState* raw = nullptr;
+            const HRESULT xhr = g.device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&raw));
             if (FAILED(xhr)) {
                 log_output(std::string("[xllama] d3d12: F32X PSO ") + qk_names[i] +
                            " unavailable: " +
                            d3d12c::hr_message("CreateComputePipelineState", xhr) + "\n");
-                out.Reset();
                 return false;
             }
+            out.Attach(raw);
             return true;
         };
         g.f32x_gemm_q4k_ready = make_qk(0, g.pso_gemm_q4k_f32x);
@@ -1850,13 +1854,14 @@ bool init_gpu(Gpu& g) {
             pd.pRootSignature = g.root.Get();
             pd.CS.pShaderBytecode = blob;
             pd.CS.BytecodeLength = size;
-            const HRESULT xhr = g.device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&out));
+            ID3D12PipelineState* raw = nullptr;
+            const HRESULT xhr = g.device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&raw));
             if (FAILED(xhr)) {
                 log_output(std::string("[xllama] d3d12: F32X PSO ") + name + " unavailable: " +
                            d3d12c::hr_message("CreateComputePipelineState", xhr) + "\n");
-                out.Reset();
                 return false;
             }
+            out.Attach(raw);
             return true;
         };
         g.f32x_gemm_q4k_n8_ready =
@@ -1880,14 +1885,15 @@ bool init_gpu(Gpu& g) {
                        : static_cast<const void*>(kGgmlD3d12MmvQ6KF32xT128Dxil);
             pd.CS.BytecodeLength =
                 i == 0 ? kGgmlD3d12MmvQ6KF32xT64DxilSize : kGgmlD3d12MmvQ6KF32xT128DxilSize;
-            const HRESULT xhr = g.device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&out));
+            ID3D12PipelineState* raw = nullptr;
+            const HRESULT xhr = g.device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&raw));
             if (FAILED(xhr)) {
                 log_output(std::string("[xllama] d3d12: F32X PSO mmv_q6_k_f32x_t") +
                            (i == 0 ? "64" : "128") + " unavailable: " +
                            d3d12c::hr_message("CreateComputePipelineState", xhr) + "\n");
-                out.Reset();
                 return false;
             }
+            out.Attach(raw);
             return true;
         };
         g.f32x_mmv_q6k_ready[0] = make_q6k(0, g.pso_mmv_q6k_f32x[0]);
@@ -2130,14 +2136,15 @@ bool init_gpu(Gpu& g) {
                 pd.pRootSignature = g.root.Get();
                 pd.CS.pShaderBytecode = blob;
                 pd.CS.BytecodeLength = size;
-                const HRESULT qhr = g.device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&out));
+                ID3D12PipelineState* raw = nullptr;
+                const HRESULT qhr = g.device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&raw));
                 if (FAILED(qhr)) {
                     log_output(std::string("[xllama] d3d12: FLASH_ATTN ") + name +
                                " PSO unavailable: " +
                                d3d12c::hr_message("CreateComputePipelineState", qhr) + "\n");
-                    out.Reset();
                     return false;
                 }
+                out.Attach(raw);
                 return true;
             };
             g.fa_q8_ready = make_fa_q8(kGgmlD3d12FlashAttnF16Q8Dxil,
@@ -2165,13 +2172,14 @@ bool init_gpu(Gpu& g) {
             pd.pRootSignature = g.root.Get();
             pd.CS.pShaderBytecode = blob;
             pd.CS.BytecodeLength = size;
-            const HRESULT khr = g.device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&out));
+            ID3D12PipelineState* raw = nullptr;
+            const HRESULT khr = g.device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&raw));
             if (FAILED(khr)) {
                 log_output(std::string("[xllama] d3d12: KV PSO ") + name + " unavailable: " +
                            d3d12c::hr_message("CreateComputePipelineState", khr) + "\n");
-                out.Reset();
                 return false;
             }
+            out.Attach(raw);
             return true;
         };
         const bool sr = make_kv_pso(kGgmlD3d12SetRowsF32F16Dxil, kGgmlD3d12SetRowsF32F16DxilSize,
