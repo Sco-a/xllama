@@ -154,6 +154,18 @@ int hybrid_prefix_snapshots_knob() {
 int gguf_n_threads_knob() {
     return ::xllama::read_local_int("gguf_n_threads.txt", ::xllama::kGgufNThreadsKnobAbsent);
 }
+
+int prompt_lookup_knob() {
+    return ::xllama::read_local_int("prompt_lookup.txt", 0);
+}
+
+int kv_q8_knob() {
+    // q8_0 SET_ROWS has no CPU implementation (ggml-cpu aborts on a quantized
+    // destination), so the GPU KV ops must be on or the first decode dies.
+    if (::xllama::read_local_text("d3d12-kv-ops.txt").find('1') == std::string::npos)
+        return 0;
+    return ::xllama::read_local_int("kv_q8.txt", 0);
+}
 #endif // XLLAMA_UWP
 
 // ---------------------------------------------------------------------------

@@ -60,6 +60,24 @@ float ldf16_byte(ByteAddressBuffer B, uint byte_off) {
     return f16tof32(h);
 }
 
+#ifdef KV_Q8
+// Four unaligned q8_0 bytes at |byte_off| (the 34 B block stride leaves every
+// scale at 2 mod 4, so blend two aligned dwords).
+uint ld_u32_byte(ByteAddressBuffer B, uint byte_off) {
+    const uint b = byte_off & ~3u;
+    const uint lo = B.Load(b);
+    const uint hi = B.Load(b + 4u);
+    const uint sh = (byte_off & 3u) * 8u;
+    const uint mask = 0u - (uint)(sh != 0u);
+    return (lo >> sh) | ((hi << ((32u - sh) & 31u)) & mask);
+}
+
+float q8_elem(uint word, uint i, float scale) {
+    int v = int((word >> (8u * i)) & 0xffu);
+    return (float)(v >= 128 ? v - 256 : v) * scale;
+}
+#endif
+
 [numthreads(NUM_THREADS, 1, 1)]
 void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
     const uint head = gid.x;
@@ -127,6 +145,34 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
         const uint d = (tid & 15u) * (4u * vecs);
         const bool valid_kv = kv < n_kv;
         const uint safe_kv = min(kv, n_kv - 1u);
+#ifdef KV_Q8
+        // K/V are q8_0 [dk, n_kv, n_head_kv]: one 34 B block per 32 dims, so
+        // this thread's 4 (DIM=64) or 8 (DIM=128) dims sit in one block.
+        const uint blk = d >> 5;
+        const uint boff = d & 31u;
+        const uint kblk = kv_head * k_nb2 + safe_kv * k_nb1 + blk * 34u;
+        const uint vblk = kv_head * v_nb2 + safe_kv * v_nb1 + blk * 34u;
+        const float ks = ldf16_byte(K, kblk);
+        const float vs = ldf16_byte(V, vblk);
+        const uint k0 = ld_u32_byte(K, kblk + 2u + boff);
+        const uint v0 = ld_u32_byte(V, vblk + 2u + boff);
+#if DIM == 128
+        const uint k1 = ld_u32_byte(K, kblk + 6u + boff);
+        const uint v1 = ld_u32_byte(V, vblk + 6u + boff);
+#endif
+        [unroll]
+        for (uint i = 0u; i < 4u; ++i) {
+            kTile[d + i][kv_local] = valid_kv ? q8_elem(k0, i, ks) : 0.0f;
+            vTile[kv_local][d + i] = valid_kv ? q8_elem(v0, i, vs) : 0.0f;
+        }
+#if DIM == 128
+        [unroll]
+        for (uint i1 = 0u; i1 < 4u; ++i1) {
+            kTile[d + 4u + i1][kv_local] = valid_kv ? q8_elem(k1, i1, ks) : 0.0f;
+            vTile[kv_local][d + 4u + i1] = valid_kv ? q8_elem(v1, i1, vs) : 0.0f;
+        }
+#endif
+#else
         const uint k_off = kv_head * k_nb2 + safe_kv * k_nb1 + d * 2u;
         const uint v_off = kv_head * v_nb2 + safe_kv * v_nb1 + d * 2u;
         [unroll]
@@ -142,6 +188,7 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
             vTile[kv_local][d + 4u * v + 2u] = valid_kv ? f16tof32(vpair.y & 0xffffu) : 0.0f;
             vTile[kv_local][d + 4u * v + 3u] = valid_kv ? f16tof32(vpair.y >> 16) : 0.0f;
         }
+#endif
         GroupMemoryBarrierWithGroupSync();
 
         const uint safe_tok = min(token, N - 1u);

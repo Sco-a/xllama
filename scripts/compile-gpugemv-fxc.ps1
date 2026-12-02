@@ -181,6 +181,18 @@ foreach ($threads in @(64, 128)) {
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q6_k_f32x.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_gemm_q6_k_f32x_dxil.h") `
     -Source "shaders/ggml_d3d12_gemm_q6_k_f32x.hlsl" -Symbol "kGgmlD3d12GemmQ6KF32xDxil"
+foreach ($cols in @(8, 16)) {
+    Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q4_k_f32x_n.hlsl") `
+        -Out (Join-Path $Generated "ggml_d3d12_gemm_q4_k_f32x_n$cols`_dxil.h") `
+        -Source "shaders/ggml_d3d12_gemm_q4_k_f32x_n.hlsl -D COLS_TILE=$cols" `
+        -Symbol "kGgmlD3d12GemmQ4KF32xN${cols}Dxil" `
+        -Defines @("/D", "COLS_TILE=$cols")
+    Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q6_k_f32x_n.hlsl") `
+        -Out (Join-Path $Generated "ggml_d3d12_gemm_q6_k_f32x_n$cols`_dxil.h") `
+        -Source "shaders/ggml_d3d12_gemm_q6_k_f32x_n.hlsl -D COLS_TILE=$cols" `
+        -Symbol "kGgmlD3d12GemmQ6KF32xN${cols}Dxil" `
+        -Defines @("/D", "COLS_TILE=$cols")
+}
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q4_0_f32x.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_gemm_q4_0_f32x_dxil.h") `
     -Source "shaders/ggml_d3d12_gemm_q4_0_f32x.hlsl" -Symbol "kGgmlD3d12GemmQ4_0F32xDxil" -FastMath
@@ -251,6 +263,15 @@ Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_flash_attn_f16.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_flash_attn_f16_d128_dxil.h") `
     -Source "shaders/ggml_d3d12_flash_attn_f16.hlsl -D DIM=128" `
     -Symbol "kGgmlD3d12FlashAttnF16D128Dxil" -Defines @("/D", "DIM=128") -FastMath
+Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_flash_attn_f16.hlsl") `
+    -Out (Join-Path $Generated "ggml_d3d12_flash_attn_f16_q8_dxil.h") `
+    -Source "shaders/ggml_d3d12_flash_attn_f16.hlsl -D KV_Q8=1" `
+    -Symbol "kGgmlD3d12FlashAttnF16Q8Dxil" -Defines @("/D", "KV_Q8=1") -FastMath
+Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_flash_attn_f16.hlsl") `
+    -Out (Join-Path $Generated "ggml_d3d12_flash_attn_f16_d128_q8_dxil.h") `
+    -Source "shaders/ggml_d3d12_flash_attn_f16.hlsl -D DIM=128 -D KV_Q8=1" `
+    -Symbol "kGgmlD3d12FlashAttnF16D128Q8Dxil" -Defines @("/D", "DIM=128", "/D", "KV_Q8=1") `
+    -FastMath
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_flash_attn_f32.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_flash_attn_f32_dxil.h") `
     -Source "shaders/ggml_d3d12_flash_attn_f32.hlsl" `
@@ -258,6 +279,9 @@ Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_flash_attn_f32.hlsl") `
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_set_rows_f32_f16.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_set_rows_f32_f16_dxil.h") `
     -Source "shaders/ggml_d3d12_set_rows_f32_f16.hlsl" -Symbol "kGgmlD3d12SetRowsF32F16Dxil" -FastMath
+Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_set_rows_f32_q8_0.hlsl") `
+    -Out (Join-Path $Generated "ggml_d3d12_set_rows_f32_q8_0_dxil.h") `
+    -Source "shaders/ggml_d3d12_set_rows_f32_q8_0.hlsl" -Symbol "kGgmlD3d12SetRowsF32Q80Dxil"
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_copy_strided_f32.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_copy_strided_f32_dxil.h") `
     -Source "shaders/ggml_d3d12_copy_strided_f32.hlsl -D COPY_MODE=0" `

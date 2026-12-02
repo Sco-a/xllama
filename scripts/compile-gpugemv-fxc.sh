@@ -126,6 +126,16 @@ done
 compile_one "$ROOT/shaders/ggml_d3d12_gemm_q6_k_f32x.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_gemm_q6_k_f32x_dxil.h" \
 	"shaders/ggml_d3d12_gemm_q6_k_f32x.hlsl" "kGgmlD3d12GemmQ6KF32xDxil"
+for cols in 8 16; do
+	compile_one "$ROOT/shaders/ggml_d3d12_gemm_q4_k_f32x_n.hlsl" \
+		"$ROOT/shaders/generated/ggml_d3d12_gemm_q4_k_f32x_n${cols}_dxil.h" \
+		"shaders/ggml_d3d12_gemm_q4_k_f32x_n.hlsl -D COLS_TILE=${cols}" \
+		"kGgmlD3d12GemmQ4KF32xN${cols}Dxil" /D "COLS_TILE=${cols}"
+	compile_one "$ROOT/shaders/ggml_d3d12_gemm_q6_k_f32x_n.hlsl" \
+		"$ROOT/shaders/generated/ggml_d3d12_gemm_q6_k_f32x_n${cols}_dxil.h" \
+		"shaders/ggml_d3d12_gemm_q6_k_f32x_n.hlsl -D COLS_TILE=${cols}" \
+		"kGgmlD3d12GemmQ6KF32xN${cols}Dxil" /D "COLS_TILE=${cols}"
+done
 for w in 64 128; do
 	compile_one "$ROOT/shaders/ggml_d3d12_mmv_q8_0.hlsl" \
 		"$ROOT/shaders/generated/ggml_d3d12_mmv_q8_0_t${w}_dxil.h" \
@@ -175,9 +185,20 @@ compile_one "$ROOT/shaders/ggml_d3d12_swiglu_f32.hlsl" \
 compile_one "$ROOT/shaders/ggml_d3d12_flash_attn_f16.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_flash_attn_f16_dxil.h" \
 	"shaders/ggml_d3d12_flash_attn_f16.hlsl" "kGgmlD3d12FlashAttnF16Dxil"
+compile_one "$ROOT/shaders/ggml_d3d12_flash_attn_f16.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_flash_attn_f16_q8_dxil.h" \
+	"shaders/ggml_d3d12_flash_attn_f16.hlsl -D KV_Q8=1" \
+	"kGgmlD3d12FlashAttnF16Q8Dxil" /D "KV_Q8=1"
+compile_one "$ROOT/shaders/ggml_d3d12_flash_attn_f16.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_flash_attn_f16_d128_q8_dxil.h" \
+	"shaders/ggml_d3d12_flash_attn_f16.hlsl -D DIM=128 -D KV_Q8=1" \
+	"kGgmlD3d12FlashAttnF16D128Q8Dxil" /D "DIM=128" /D "KV_Q8=1"
 compile_one "$ROOT/shaders/ggml_d3d12_set_rows_f32_f16.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_set_rows_f32_f16_dxil.h" \
 	"shaders/ggml_d3d12_set_rows_f32_f16.hlsl" "kGgmlD3d12SetRowsF32F16Dxil"
+compile_one "$ROOT/shaders/ggml_d3d12_set_rows_f32_q8_0.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_set_rows_f32_q8_0_dxil.h" \
+	"shaders/ggml_d3d12_set_rows_f32_q8_0.hlsl" "kGgmlD3d12SetRowsF32Q80Dxil"
 compile_one "$ROOT/shaders/ggml_d3d12_copy_strided_f32.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_copy_strided_f32_dxil.h" \
 	"shaders/ggml_d3d12_copy_strided_f32.hlsl -D COPY_MODE=0" \

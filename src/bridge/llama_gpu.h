@@ -182,6 +182,12 @@ inline int apply_gguf_gpu_layers(int requested, llama_model_params& mparams,
     return requested;
 }
 
+// Draft depth used by the app and the bench when prompt lookup is on. Four
+// drafts is the smallest batch that hits the tiled GEMM (ncols >= 4), so a
+// verify costs one weight read instead of one per draft. The library default
+// (kSpecDraftKDefault) stays at 2 for the pure-function tests.
+inline constexpr int kGgufSpecDraftK = 4;
+
 // Most logits rows a context will request per ubatch, for n_outputs_max: one
 // for prefill and decode, 1 + draft for a prompt-lookup verify batch
 // (decode_loop.h), unlimited (0 = llama.cpp's default) for embeddings, which
@@ -190,7 +196,7 @@ inline int apply_gguf_gpu_layers(int requested, llama_model_params& mparams,
 inline uint32_t gguf_gpu_outputs_max(bool embeddings, bool prompt_lookup) {
     if (embeddings)
         return 0;
-    return 1u + (prompt_lookup ? static_cast<uint32_t>(kSpecDraftKDefault) : 0u);
+    return 1u + (prompt_lookup ? static_cast<uint32_t>(kGgufSpecDraftK) : 0u);
 }
 
 // KV cache and attention stay on the CPU in ordinary memory unless the opt-in
