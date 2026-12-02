@@ -1318,7 +1318,7 @@ int f32x_gemm_cols_for(const Gpu& g, ggml_type wt, std::int64_t ncols) {
         const bool n64 = g.f32x_gemm_q80_ready;
         if (ncols <= 8)
             return n8 ? 8 : (n16 ? 16 : (n64 ? 64 : 0));
-        if (ncols < kD3d12GemmTile)
+        if (ncols <= 16)
             return n16 ? 16 : (n64 ? 64 : 0);
         return n64 ? 64 : 0;
     }
@@ -1332,9 +1332,15 @@ int f32x_gemm_cols_for(const Gpu& g, ggml_type wt, std::int64_t ncols) {
     const bool n16 = wt == GGML_TYPE_Q4_K ? g.f32x_gemm_q4k_n16_ready : g.f32x_gemm_q6k_n16_ready;
     const bool n64 = wt == GGML_TYPE_Q4_K ? g.f32x_gemm_q4k_ready : g.f32x_gemm_q6k_ready;
     if (ncols <= 8)
-        return n8 ? 8 : (n16 ? 16 : 0);
-    if (ncols < kD3d12GemmTile)
-        return n16 ? 16 : 0;
+        return n8 ? 8 : (n16 ? 16 : (n64 ? 64 : 0));
+    // Measured on the One S (selftest 182, GB/s): Q4_K 16-tile 7.2 vs
+    // 64-tile 2.65 at 64 cols; Q6_K 16-tile 5.5 is 4.5x below its own
+    // theoretical rate, so the 64-tile wins as soon as it covers <=64
+    // columns with one weight read (ncols >= 17). Q4_K keeps the 16-tile
+    // through 32 columns (1.39 ms at ncols=31 vs 2.0 ms for the 64-tile).
+    const bool q6 = wt == GGML_TYPE_Q6_K;
+    if (ncols <= (q6 ? 16 : 32))
+        return n16 ? 16 : (n64 ? 64 : 0);
     return n64 ? 64 : 0;
 }
 
