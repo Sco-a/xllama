@@ -2105,6 +2105,19 @@ bool init_gpu(Gpu& g) {
             #endif
         }
             #endif
+        // The dispatch binds the raw caches; creating them on first use put
+        // ~0.5 s of driver compile inside the first prefill (record_ms 458 on
+        // the 183). Pay it in the load phase instead.
+        for (int i = 0; i < 5; ++i) {
+            ID3D12PipelineState* p = nullptr;
+            raw_f32x_pso(g, GGML_TYPE_Q4_K, i, &p);
+            raw_f32x_pso(g, GGML_TYPE_Q6_K, i, &p);
+            raw_f32x_pso(g, GGML_TYPE_Q8_0, i, &p);
+        }
+        for (int i : {0, 1, 4}) {
+            ID3D12PipelineState* p = nullptr;
+            raw_f32x_pso(g, GGML_TYPE_F16, i, &p);
+        }
     }
         #else
     if (g.f32x)
