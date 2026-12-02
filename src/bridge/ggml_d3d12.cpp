@@ -1338,6 +1338,42 @@ int f32x_gemm_cols_for(const Gpu& g, ggml_type wt, std::int64_t ncols) {
     return n64 ? 64 : 0;
 }
 
+#ifdef XLLAMA_D3D12_HAS_F32X
+// 174/176: the q4_k/q6_k MMV ComPtrs were valid at init and null at the
+// selftest dispatch. Recreate one on demand; a null PSO would hang the GPU.
+bool ensure_f32x_mmv_pso(Gpu& g, ggml_type type, int wide) {
+    ComPtr<ID3D12PipelineState>& out =
+        type == GGML_TYPE_Q4_K ? g.pso_mmv_q4k_f32x[wide] : g.pso_mmv_q6k_f32x[wide];
+    if (out)
+        return true;
+    const void* blob = nullptr;
+    std::size_t size = 0;
+    if (type == GGML_TYPE_Q4_K) {
+        blob = wide ? static_cast<const void*>(kGgmlD3d12MmvQ4KF32xT128Dxil)
+                    : static_cast<const void*>(kGgmlD3d12MmvQ4KF32xT64Dxil);
+        size = wide ? kGgmlD3d12MmvQ4KF32xT128DxilSize : kGgmlD3d12MmvQ4KF32xT64DxilSize;
+    } else {
+        #ifdef XLLAMA_D3D12_HAS_Q6K_F32X
+        blob = wide ? static_cast<const void*>(kGgmlD3d12MmvQ6KF32xT128Dxil)
+                    : static_cast<const void*>(kGgmlD3d12MmvQ6KF32xT64Dxil);
+        size = wide ? kGgmlD3d12MmvQ6KF32xT128DxilSize : kGgmlD3d12MmvQ6KF32xT64DxilSize;
+        #else
+        return false;
+        #endif
+    }
+    D3D12_COMPUTE_PIPELINE_STATE_DESC pd = {};
+    pd.pRootSignature = g.root.Get();
+    pd.CS.pShaderBytecode = blob;
+    pd.CS.BytecodeLength = size;
+    ID3D12PipelineState* raw = nullptr;
+    const HRESULT hr = g.device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&raw));
+    if (FAILED(hr))
+        return false;
+    out.Attach(raw);
+    return true;
+}
+#endif
+
 int f32x_gemm_cols(const Gpu& g, const ggml_tensor* node) {
     if (!node || node->op != GGML_OP_MUL_MAT || !node->src[0])
         return 0;
@@ -3650,15 +3686,10 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                             pso = &g.pso_gemm_q4k_n16;
                         else if (fx_cols == 64)
                             pso = &g.pso_gemm_q4k_f32x;
-                        if (pso->Get() == nullptr) {
-                            log_output("[xllama] d3d12: q4k dispatch PSO is null\n");
-                            missing_pso = true;
-                            return;
-                        }
                         static int q4k_trace = 0;
-                        if (q4k_trace < 4) {
+                        if (q4k_trace < 6) {
                             ++q4k_trace;
-                            char tb[256];
+                            char tb[320];
                             std::snprintf(tb, sizeof(tb),
                                           "[xllama] d3d12: q4k dispatch ncols=%lld fx_gemm=%d "
                                           "fx_cols=%d wide=%d pso=%p groups=[%lld,%lld] "
@@ -3672,6 +3703,23 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                                               std::addressof(g.pso_mmv_q4k_f32x[0])),
                                           static_cast<unsigned long long>(g.pso_guard));
                             log_output(tb);
+                        }
+                        if (pso->Get() == nullptr) {
+                            log_output("[xllama] d3d12: q4k dispatch PSO is null; recreating\n");
+                            if (!ensure_f32x_mmv_pso(g, w->type, wide)) {
+                                missing_pso = true;
+                                return;
+                            }
+                            if (q4k_trace < 8) {
+                                ++q4k_trace;
+                                char rb[192];
+                                std::snprintf(rb, sizeof(rb),
+                                              "[xllama] d3d12: q4k dispatch PSO recreated=%p "
+                                              "guard=%llx\n",
+                                              static_cast<void*>(pso->Get()),
+                                              static_cast<unsigned long long>(g.pso_guard));
+                                log_output(rb);
+                            }
                         }
                         cl->SetPipelineState(pso->Get());
                     } else if (w->type == GGML_TYPE_Q6_K) {
