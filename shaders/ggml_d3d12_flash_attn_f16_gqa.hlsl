@@ -12,8 +12,9 @@
 //
 // Thread map (QK): slot = tid >> 3 (KVS = 32 KV positions per chunk),
 // sub = tid & 7 (DSUB = dk/8 dims each). The four Q slices stay in registers
-// for the whole kernel; the four dots are reduced with shuffles inside the
-// 8-lane group. Softmax is online per head; PV spreads the RATIO*dk outputs
+// for the whole kernel. cs_5_1 has no wave intrinsics (those are SM6), so the
+// four dots reduce through the qk[] groupshared array and the per-head max /
+// sum run on four threads. Softmax is online; PV spreads the RATIO*dk outputs
 // over the 256 threads. All chunks are masked explicitly, so a tail chunk
 // never reads past kv_end.
 
@@ -55,6 +56,7 @@ RWStructuredBuffer<float> Y : register(u0);
 #define DSUB (DIM / DPT)
 #define PACC (RATIO * DIM / NUM_THREADS)
 
+groupshared float qk[RATIO][KVS][DPT];
 groupshared float p[RATIO][KVS + 2];
 groupshared float mh[RATIO];
 groupshared float lh[RATIO];
@@ -148,47 +150,37 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
             s2 += q2[v] * kvf;
             s3 += q3[v] * kvf;
         }
-        s0 += __shfl_down(s0, 4, 8);
-        s1 += __shfl_down(s1, 4, 8);
-        s2 += __shfl_down(s2, 4, 8);
-        s3 += __shfl_down(s3, 4, 8);
-        s0 += __shfl_down(s0, 2, 8);
-        s1 += __shfl_down(s1, 2, 8);
-        s2 += __shfl_down(s2, 2, 8);
-        s3 += __shfl_down(s3, 2, 8);
-        s0 += __shfl_down(s0, 1, 8);
-        s1 += __shfl_down(s1, 1, 8);
-        s2 += __shfl_down(s2, 1, 8);
-        s3 += __shfl_down(s3, 1, 8);
+        qk[0][slot][sub] = s0;
+        qk[1][slot][sub] = s1;
+        qk[2][slot][sub] = s2;
+        qk[3][slot][sub] = s3;
+        GroupMemoryBarrierWithGroupSync();
 
         if (sub == 0u) {
             float mv = -1.0e30f;
             if (valid_kv)
                 mv = (has_mask != 0u) ? ldf16_byte(Mask, kv * 2u) : 0.0f;
             const bool keep = valid_kv && mv > -60000.0f;
-            p[0][slot] = keep ? s0 * scale + mv : -1.0e30f;
-            p[1][slot] = keep ? s1 * scale + mv : -1.0e30f;
-            p[2][slot] = keep ? s2 * scale + mv : -1.0e30f;
-            p[3][slot] = keep ? s3 * scale + mv : -1.0e30f;
+            [unroll]
+            for (uint h = 0u; h < RATIO; ++h) {
+                float s = 0.0f;
+                [unroll]
+                for (uint j = 0u; j < DPT; ++j)
+                    s += qk[h][slot][j];
+                p[h][slot] = keep ? s * scale + mv : -1.0e30f;
+            }
         }
         GroupMemoryBarrierWithGroupSync();
 
-        // Chunk max + running correction, 8 lanes per head (warp 0).
-        if (tid < 32u) {
-            const uint h = tid >> 3;
-            const uint l8 = tid & 7u;
-            float m = mh[h];
-            [unroll]
-            for (uint s = 0u; s < KVS / 8u; ++s)
-                m = max(m, p[h][l8 * (KVS / 8u) + s]);
-            m = max(m, __shfl_down(m, 4, 8));
-            m = max(m, __shfl_down(m, 2, 8));
-            m = max(m, __shfl_down(m, 1, 8));
-            if (l8 == 0u) {
-                const float corr = (mh[h] > -1.0e29f) ? exp(mh[h] - m) : 0.0f;
-                mh[h] = m;
-                ah[h] = corr;
-            }
+        // Chunk max + running correction; four threads, one per head.
+        if (tid < RATIO) {
+            float m = mh[tid];
+            [loop]
+            for (uint s = 0u; s < KVS; ++s)
+                m = max(m, p[tid][s]);
+            const float corr = (mh[tid] > -1.0e29f) ? exp(mh[tid] - m) : 0.0f;
+            mh[tid] = m;
+            ah[tid] = corr;
         }
         GroupMemoryBarrierWithGroupSync();
 
@@ -221,18 +213,12 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
         }
 
         // l update must see this chunk's p before the next overwrite.
-        if (tid < 32u) {
-            const uint h = tid >> 3;
-            const uint l8 = tid & 7u;
+        if (tid < RATIO) {
             float l = 0.0f;
-            [unroll]
-            for (uint s3 = 0u; s3 < KVS / 8u; ++s3)
-                l += p[h][l8 * (KVS / 8u) + s3];
-            l += __shfl_down(l, 4, 8);
-            l += __shfl_down(l, 2, 8);
-            l += __shfl_down(l, 1, 8);
-            if (l8 == 0u)
-                lh[h] = lh[h] * ah[h] + l;
+            [loop]
+            for (uint s3 = 0u; s3 < KVS; ++s3)
+                l += p[tid][s3];
+            lh[tid] = lh[tid] * ah[tid] + l;
         }
         GroupMemoryBarrierWithGroupSync();
     }

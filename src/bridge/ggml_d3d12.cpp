@@ -2810,6 +2810,9 @@ void weights_clear(ggml_backend_buffer_t b, uint8_t v) {
 bool gpu_cpy_tensor(ggml_backend_buffer_t, const ggml_tensor* src, ggml_tensor* dst) {
     if (src->buffer->buft != dst->buffer->buft)
         return false;
+    if (!ggml_is_contiguous(src) || !ggml_is_contiguous(dst) ||
+        ggml_nbytes(src) != ggml_nbytes(dst))
+        return false;
     auto* sc = static_cast<BufCtx*>(src->buffer->context);
     auto* dc = static_cast<BufCtx*>(dst->buffer->context);
     if (!sc->res || !dc->res || sc->is_host || dc->is_host)
