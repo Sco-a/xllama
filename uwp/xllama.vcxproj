@@ -332,6 +332,18 @@
     </None>
   </ItemGroup>
 
+  <!-- The Reasoning 2512 vision projector ships read-only inside the MSIX.
+       The text GGUF stays in LocalState (it fits), while the F16 projector
+       does not: bundling it keeps the GPU encoder at F16 (fast and coherent)
+       without spending the LocalState quota. The llamacpp lane downloads it
+       before MSBuild; the unified/Store lanes stay text-only. -->
+  <ItemGroup Condition="'$(XllamaBackend)' == 'llamacpp'">
+    <None Include="models\ministral-3-3b-reasoning-2512-q4km\mmproj\mmproj-F16.gguf">
+      <DeploymentContent>true</DeploymentContent>
+      <TargetPath>models\ministral-3-3b-reasoning-2512-q4km\mmproj\mmproj-F16.gguf</TargetPath>
+    </None>
+  </ItemGroup>
+
   <!-- Redistributed runtime licence texts. TargetPath puts them in
        InstalledPath\licenses\ so they travel with the MSIX. Source of
        truth is LICENSES/; do not paraphrase. -->

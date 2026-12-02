@@ -1180,6 +1180,27 @@ void move_media_marker_first(std::string& text) {
     text.insert(0, marker);
 }
 
+// A model can keep its text GGUF in LocalState while the MSIX carries the
+// vision projector read-only. Try the model dir first, then the bundled
+// InstalledPath\models\<id> directory.
+std::string resolve_mmproj_path(const std::string& model, const std::wstring& rel) {
+    std::error_code ec;
+    const std::filesystem::path local =
+        std::filesystem::path(::xllama::resolve_model_path(model)) / rel;
+    if (std::filesystem::is_regular_file(local, ec))
+        return local.string();
+    try {
+        const auto pkg = winrt::Windows::ApplicationModel::Package::Current();
+        const std::filesystem::path bundled =
+            std::filesystem::path(pkg.InstalledPath().c_str()) / L"models" /
+            std::filesystem::path(::xllama::utf8_to_wstring(model)) / rel;
+        if (std::filesystem::is_regular_file(bundled, ec))
+            return bundled.string();
+    } catch (...) {
+    }
+    return {};
+}
+
 // ---------------------------------------------------------------------------
 // OpenAI /v1/chat/completions
 // ---------------------------------------------------------------------------
@@ -1756,9 +1777,8 @@ std::string handle_chat_locked(JsonObject const& root, const std::string& body, 
             status = "400 Bad Request";
             return error_json("model '" + model + "' has no mmproj sidecar");
         }
-        const std::string mmproj = (std::filesystem::path(model_dir) / mmproj_rel).string();
-        std::error_code mmproj_ec;
-        if (!std::filesystem::is_regular_file(mmproj, mmproj_ec)) {
+        const std::string mmproj = resolve_mmproj_path(model, mmproj_rel);
+        if (mmproj.empty()) {
             status = "400 Bad Request";
             return error_json("mmproj not provisioned for '" + model +
                               "'; download or bundle it first");
