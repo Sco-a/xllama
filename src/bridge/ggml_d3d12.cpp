@@ -3839,7 +3839,10 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                 cl->SetComputeRootUnorderedAccessView(3, op.staged ? xq_va + op.xq_off
                                                                    : tensor_va(node->src[1]));
                 if (gemm || fx_gemm) {
-                    const std::int64_t col_tile = fx_gemm ? fx_cols : kD3d12GemmTile;
+                    // Q4_0/F16 have no narrow variant: fx_cols is 0 there and
+                    // the 64-column tile is the one the PSO expects.
+                    const std::int64_t col_tile =
+                        fx_gemm ? (fx_cols > 0 ? fx_cols : kD3d12GemmTile) : kD3d12GemmTile;
                     cl->Dispatch(
                         static_cast<UINT>((w->ne[1] + kD3d12GemmTile - 1) / kD3d12GemmTile),
                         static_cast<UINT>((node->ne[1] + col_tile - 1) / col_tile), 1);
