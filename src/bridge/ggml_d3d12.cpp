@@ -1882,7 +1882,7 @@ bool init_gpu(Gpu& g) {
             std::snprintf(ab, sizeof(ab),
                           "[xllama] d3d12: q4k pso addr g=%p arr=%p v0=%p v1=%p\n",
                           static_cast<void*>(&g),
-                          static_cast<void*>(&g.pso_mmv_q4k_f32x[0]),
+                          static_cast<void*>(std::addressof(g.pso_mmv_q4k_f32x[0])),
                           static_cast<void*>(g.pso_mmv_q4k_f32x[0].Get()),
                           static_cast<void*>(g.pso_mmv_q4k_f32x[1].Get()));
             log_output(ab);
@@ -3668,7 +3668,8 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                                           static_cast<long long>(d.groups_x),
                                           static_cast<long long>(d.groups_y), c[2], c[3], c[4],
                                           c[6], static_cast<void*>(&g),
-                                          static_cast<void*>(&g.pso_mmv_q4k_f32x[0]),
+                                          static_cast<void*>(
+                                              std::addressof(g.pso_mmv_q4k_f32x[0])),
                                           static_cast<unsigned long long>(g.pso_guard));
                             log_output(tb);
                         }
