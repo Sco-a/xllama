@@ -4469,8 +4469,9 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             {
                 const bool f16kv = k->type == GGML_TYPE_F16 && v->type == GGML_TYPE_F16;
                 const bool split_ok = g.fa_split && g.fa_split_ready && f16kv &&
-                                      node->ne[2] == 1 && (q->ne[0] == 64 || q->ne[0] == 128) &&
-                                      k->ne[1] >= 512 && mask != nullptr;
+                                      node->ne[2] == 1 && q->ne[2] <= 32 &&
+                                      (q->ne[0] == 64 || q->ne[0] == 128) && k->ne[1] >= 512 &&
+                                      mask != nullptr;
                 o.fa_split = split_ok;
                 o.fa_splits =
                     split_ok
