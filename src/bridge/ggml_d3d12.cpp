@@ -1067,8 +1067,10 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
             #include "ggml_d3d12_mmv_q4_k_f32x_t64_dxil.h"
         #endif
         #if __has_include("ggml_d3d12_mmv_q6_k_f32x_t64_dxil.h") && \
-            __has_include("ggml_d3d12_mmv_q6_k_f32x_t128_dxil.h")
+            __has_include("ggml_d3d12_mmv_q6_k_f32x_t128_dxil.h") && \
+            __has_include("ggml_d3d12_gemm_q6_k_f32x_dxil.h")
             #define XLLAMA_D3D12_HAS_Q6K_F32X 1
+            #include "ggml_d3d12_gemm_q6_k_f32x_dxil.h"
             #include "ggml_d3d12_mmv_q6_k_f32x_t128_dxil.h"
             #include "ggml_d3d12_mmv_q6_k_f32x_t64_dxil.h"
         #endif
@@ -1128,7 +1130,8 @@ struct Gpu {
     // Q4_0 F32X: X is read as raw F32 from u1; no CPU q8 quantization.
     ComPtr<ID3D12PipelineState> pso_gemm_q40_f32x, pso_mmv_q40_f32x[2];
     ComPtr<ID3D12PipelineState> pso_gemm_q4k_f32x, pso_mmv_q4k_f32x[2];
-    ComPtr<ID3D12PipelineState> pso_mmv_q6k_f32x[2];
+    ComPtr<ID3D12PipelineState> pso_gemm_q6k_f32x, pso_mmv_q6k_f32x[2];
+    bool f32x_gemm_q6k_ready = false;
     bool f32x_mmv_q6k_ready[2] = {false, false};
     ComPtr<ID3D12PipelineState> pso_ln, pso_gelu, pso_mulbcast, pso_addbcast, pso_mulbcast_tok;
     bool ln_ready = false, gelu_ready = false, mulbcast_ready = false, addbcast_ready = false;
@@ -1281,8 +1284,12 @@ bool f32x_available(const Gpu& g, const ggml_tensor* node) {
     }
     if (wt == GGML_TYPE_Q6_K) {
         const std::uint32_t k6 = static_cast<std::uint32_t>(node->src[0]->ne[0]);
-        if (!g.f32x || k6 % kD3d12Chunk != 0 || node->ne[1] >= kD3d12GemmTile)
-            return false; // Q6_K F32X GEMM is not built yet; q8_K handles ncols>=64
+        if (!g.f32x || k6 % kD3d12Chunk != 0)
+            return false;
+        // The tiled Q6_K GEMM clamps the X column and guards the output, so
+        // it reuses each 210 B block for 4..63 columns as well as >=64.
+        if (node->ne[1] >= 4)
+            return g.f32x_gemm_q6k_ready;
         const int wide6 = d3d12_mm_threads(k6) == kD3d12MmvThreadsLong ? 1 : 0;
         return g.f32x_mmv_q6k_ready[wide6];
     }
@@ -1309,7 +1316,8 @@ bool f32x_available(const Gpu& g, const ggml_tensor* node) {
 
 bool f32x_gemm(const Gpu& g, const ggml_tensor* node) {
     const bool q4k = node->src[0] && node->src[0]->type == GGML_TYPE_Q4_K;
-    return f32x_available(g, node) && node->ne[1] >= (q4k ? 4 : kD3d12GemmTile);
+    const bool q6k = node->src[0] && node->src[0]->type == GGML_TYPE_Q6_K;
+    return f32x_available(g, node) && node->ne[1] >= (q4k || q6k ? 4 : kD3d12GemmTile);
 }
 
 // Batched F32 x F32 GEMM for the CLIP attention. W [K,N,H], X [K,M,H] and a
@@ -1770,6 +1778,21 @@ bool init_gpu(Gpu& g) {
         };
         g.f32x_mmv_q6k_ready[0] = make_q6k(0, g.pso_mmv_q6k_f32x[0]);
         g.f32x_mmv_q6k_ready[1] = make_q6k(1, g.pso_mmv_q6k_f32x[1]);
+        {
+            D3D12_COMPUTE_PIPELINE_STATE_DESC pd = {};
+            pd.pRootSignature = g.root.Get();
+            pd.CS.pShaderBytecode = kGgmlD3d12GemmQ6KF32xDxil;
+            pd.CS.BytecodeLength = kGgmlD3d12GemmQ6KF32xDxilSize;
+            const HRESULT xhr = g.device->CreateComputePipelineState(
+                &pd, IID_PPV_ARGS(&g.pso_gemm_q6k_f32x));
+            if (FAILED(xhr)) {
+                log_output(std::string("[xllama] d3d12: F32X PSO gemm_q6_k_f32x unavailable: ") +
+                           d3d12c::hr_message("CreateComputePipelineState", xhr) + "\n");
+                g.pso_gemm_q6k_f32x.Reset();
+            } else {
+                g.f32x_gemm_q6k_ready = true;
+            }
+        }
             #endif
             #ifdef XLLAMA_D3D12_HAS_VISION_MM
         if (g.vision) {
@@ -2804,7 +2827,9 @@ D3d12DispatchKind dispatch_kind(const ggml_tensor* node, bool cols2 = false, boo
         k.op = "gemm_f32_attn";
         k.threads = kD3d12GemmThreads;
     } else if (fx_gemm) {
-        k.op = w->type == GGML_TYPE_Q4_K ? "gemm_q4k_f32x" : "gemm_q40_f32x";
+        k.op = w->type == GGML_TYPE_Q4_K ? "gemm_q4k_f32x"
+               : w->type == GGML_TYPE_Q6_K ? "gemm_q6k_f32x"
+                                           : "gemm_q40_f32x";
         k.threads = kD3d12GemmThreads;
     } else if (gemm) {
         k.op = "gemm_q4k";
@@ -3431,7 +3456,8 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         cl->SetPipelineState(fx_gemm ? g.pso_gemm_q4k_f32x.Get()
                                                      : g.pso_mmv_q4k_f32x[wide].Get());
                     else if (w->type == GGML_TYPE_Q6_K)
-                        cl->SetPipelineState(g.pso_mmv_q6k_f32x[wide].Get());
+                        cl->SetPipelineState(fx_gemm ? g.pso_gemm_q6k_f32x.Get()
+                                                     : g.pso_mmv_q6k_f32x[wide].Get());
                     else if (w->type == GGML_TYPE_Q8_0)
                         // The v2 Q8_0 fill (4 rows x 2 k) measured 10% slower
                         // than v1 on the 1080p encoder (9.32 s vs 8.43 s): the
@@ -5282,8 +5308,10 @@ D3d12SelftestRow run_case(ggml_backend_t backend, const SelftestCase& sc) {
     // Q4_0-with-f32x against the dequantized-F32 reference instead.
     const bool q4k_f32x_case = sc.type == GGML_TYPE_Q4_K && gpu().q4k_f32x;
     const bool q6k_f32x_case =
-        sc.type == GGML_TYPE_Q6_K && gpu().f32x && sc.ncols < kD3d12GemmTile &&
-        gpu().f32x_mmv_q6k_ready[d3d12_mm_threads(sc.k) == kD3d12MmvThreadsLong ? 1 : 0];
+        sc.type == GGML_TYPE_Q6_K && gpu().f32x &&
+        (sc.ncols >= 4
+             ? gpu().f32x_gemm_q6k_ready
+             : gpu().f32x_mmv_q6k_ready[d3d12_mm_threads(sc.k) == kD3d12MmvThreadsLong ? 1 : 0]);
     const bool f32x_case = gpu().f32x && (sc.type == GGML_TYPE_Q4_0 || sc.type == GGML_TYPE_Q8_0 ||
                                           sc.type == GGML_TYPE_F16 || q4k_f32x_case ||
                                           q6k_f32x_case);

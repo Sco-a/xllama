@@ -178,6 +178,9 @@ foreach ($threads in @(64, 128)) {
         -Symbol "kGgmlD3d12MmvQ6KF32xT${threads}Dxil" `
         -Defines @("/D", "NUM_THREADS=$threads")
 }
+Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q6_k_f32x.hlsl") `
+    -Out (Join-Path $Generated "ggml_d3d12_gemm_q6_k_f32x_dxil.h") `
+    -Source "shaders/ggml_d3d12_gemm_q6_k_f32x.hlsl" -Symbol "kGgmlD3d12GemmQ6KF32xDxil"
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q4_0_f32x.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_gemm_q4_0_f32x_dxil.h") `
     -Source "shaders/ggml_d3d12_gemm_q4_0_f32x.hlsl" -Symbol "kGgmlD3d12GemmQ4_0F32xDxil" -FastMath
