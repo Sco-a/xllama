@@ -1382,6 +1382,9 @@ class LlamaSession final : public Session {
         dlp.stop_sequences = &gp.stop_sequences;
         dlp.preserved_tokens = preserved.empty() ? nullptr : &preserved;
         dlp.grammar = grammar.get();
+        dlp.greedy = sc.is_greedy();
+        if (dlp.greedy && dlp.grammar == nullptr)
+            dlp.argmax_gpu = d3d12_gpu_argmax_proc();
         // reasoning_effort: resolve the template's delimiters to token ids the
         // loop can compare against. A tag that is not one token disables the
         // cap (the reply still splits on text) rather than forcing a partial id.

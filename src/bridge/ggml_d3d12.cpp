@@ -1080,6 +1080,10 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
             #include "ggml_d3d12_mmv_q8_0_t128_dxil.h"
             #include "ggml_d3d12_mmv_q8_0_t64_dxil.h"
         #endif
+        #if __has_include("ggml_d3d12_argmax_f32_dxil.h")
+            #define XLLAMA_D3D12_HAS_ARGMAX 1
+            #include "ggml_d3d12_argmax_f32_dxil.h"
+        #endif
         #if __has_include("ggml_d3d12_gemm_q4_0_f32x_dxil.h") &&                    \
                           __has_include(                                            \
                               "ggml_d3d12_mmv_q4_0_f32x_t64_dxil.h") &&             \
@@ -1289,6 +1293,8 @@ struct Gpu {
     UINT dts_cap = 0;
     ComPtr<ID3D12Resource> staging;  // weight upload ring (kStagingBytes)
     ComPtr<ID3D12Resource> readback; // get_tensor on weights (kStagingBytes)
+    ComPtr<ID3D12Resource> argmax_out; // GPU greedy argmax result (16 B, UAV)
+    D3D12_GPU_VIRTUAL_ADDRESS argmax_out_va = 0;
     std::uint8_t* staging_ptr = nullptr;
     std::uint8_t* readback_ptr = nullptr;
     // q8 activations for the next submission (CPU-written, GPU-read; grows on
@@ -2683,7 +2689,20 @@ struct BufCtx {
     D3D12_GPU_VIRTUAL_ADDRESS va = 0;
     std::uint8_t* host = nullptr; // mapped pointer (D3D12_Host only)
     bool is_host = false;
+    std::size_t size = 0;
 };
+
+// Host buffers are registered so a CPU pointer (the logits row) can be mapped
+// back to its resource VA for the GPU argmax. The containers are leaked on
+// purpose: buffers may be freed during app shutdown, after static destructors.
+std::vector<BufCtx*>& host_buf_registry() {
+    static auto* v = new std::vector<BufCtx*>();
+    return *v;
+}
+std::mutex& host_buf_registry_mutex() {
+    static auto* m = new std::mutex();
+    return *m;
+}
 
 void* buf_base(ggml_backend_buffer_t b) {
     auto* c = static_cast<BufCtx*>(b->context);
@@ -2692,7 +2711,18 @@ void* buf_base(ggml_backend_buffer_t b) {
 }
 
 void buf_free(ggml_backend_buffer_t b) {
-    delete static_cast<BufCtx*>(b->context);
+    auto* c = static_cast<BufCtx*>(b->context);
+    if (c->is_host) {
+        std::lock_guard<std::mutex> lk(host_buf_registry_mutex());
+        auto& v = host_buf_registry();
+        for (auto it = v.begin(); it != v.end(); ++it) {
+            if (*it == c) {
+                v.erase(it);
+                break;
+            }
+        }
+    }
+    delete c;
 }
 
 std::size_t tensor_offset(const ggml_tensor* t) {
@@ -2828,6 +2858,72 @@ bool gpu_cpy_tensor(ggml_backend_buffer_t, const ggml_tensor* src, ggml_tensor* 
     return true;
 }
 
+// Greedy argmax over a host-visible logits row: one dispatch + a 4-byte
+// readback. Matches llama_sampler_init_greedy (first maximum wins, NaN never).
+int32_t xllama_argmax(const float* logits, int32_t n) {
+    static const bool on = d3d12_flag_enabled(read_local_text("d3d12-gpu-argmax.txt"));
+    if (!on || logits == nullptr || n <= 0)
+        return -1;
+    Gpu& g = gpu();
+    if (!g.ok || !g.root || !g.readback)
+        return -1;
+    BufCtx* host = nullptr;
+    {
+        std::lock_guard<std::mutex> lk(host_buf_registry_mutex());
+        const auto* lo = reinterpret_cast<const std::uint8_t*>(logits);
+        const auto* hi = lo + static_cast<std::size_t>(n) * sizeof(float);
+        for (BufCtx* b : host_buf_registry()) {
+            if (b->is_host && lo >= b->host && hi <= b->host + b->size) {
+                host = b;
+                break;
+            }
+        }
+    }
+    if (!host)
+        return -1;
+    std::lock_guard<std::mutex> lk(g.mu);
+    if (!g.argmax_out) {
+        std::string err;
+        g.argmax_out = d3d12c::create_buffer(g.device.Get(), 16, D3D12_HEAP_TYPE_DEFAULT,
+                                             D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                                             D3D12_RESOURCE_STATE_COMMON, "argmax_out", &err);
+        if (!g.argmax_out) {
+            log_output("[xllama] d3d12: argmax buffer unavailable: " + err + "\n");
+            return -1;
+        }
+        g.argmax_out_va = g.argmax_out->GetGPUVirtualAddress();
+    }
+    static ID3D12PipelineState* pso = nullptr;
+    if (!pso) {
+        #ifdef XLLAMA_D3D12_HAS_ARGMAX
+        pso = create_raw_pso(g, kGgmlD3d12ArgmaxF32Dxil, kGgmlD3d12ArgmaxF32DxilSize);
+        #endif
+    }
+    if (!pso)
+        return -1;
+    const std::size_t off =
+        static_cast<std::size_t>(reinterpret_cast<const std::uint8_t*>(logits) - host->host);
+    const D3D12_GPU_VIRTUAL_ADDRESS va = host->va + off;
+    std::uint32_t c[8] = {static_cast<std::uint32_t>(n), 0, 0, 0, 0, 0, 0, 0};
+    D3D12_RESOURCE_BARRIER uav = {};
+    uav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+    const bool ok = run_now(g, [&](ID3D12GraphicsCommandList* cl) {
+        cl->SetComputeRootSignature(g.root.Get());
+        cl->SetPipelineState(pso);
+        cl->SetComputeRoot32BitConstants(0, 8, c, 0);
+        cl->SetComputeRootShaderResourceView(1, va);
+        cl->SetComputeRootUnorderedAccessView(2, g.argmax_out_va);
+        cl->Dispatch(1, 1, 1);
+        cl->ResourceBarrier(1, &uav);
+        cl->CopyBufferRegion(g.readback.Get(), 0, g.argmax_out.Get(), 0, sizeof(std::uint32_t));
+    });
+    if (!ok)
+        return -1;
+    std::uint32_t idx = 0;
+    std::memcpy(&idx, g.readback_ptr, sizeof(idx));
+    return idx < static_cast<std::uint32_t>(n) ? static_cast<int32_t>(idx) : -1;
+}
+
 const ggml_backend_buffer_i kWeightsBufIface = {
     /* .free_buffer   = */ buf_free,
     /* .get_base      = */ buf_base,
@@ -2891,6 +2987,7 @@ ggml_backend_buffer_t alloc_buf(ggml_backend_buffer_type_t buft, size_t size, bo
     size = std::max<size_t>(size, 256);
     auto* c = new BufCtx;
     c->is_host = host;
+    c->size = size;
     std::string err;
     if (host) {
         D3D12_HEAP_PROPERTIES hp = {};
@@ -2924,6 +3021,10 @@ ggml_backend_buffer_t alloc_buf(ggml_backend_buffer_type_t buft, size_t size, bo
                       host ? "D3D12_Host" : (uav ? "D3D12_KV" : "D3D12_Weights"),
                       static_cast<double>(size) / 1048576.0);
         log_output(msg);
+    }
+    if (host) {
+        std::lock_guard<std::mutex> lk(host_buf_registry_mutex());
+        host_buf_registry().push_back(c);
     }
     return ggml_backend_buffer_init(
         buft, host ? kHostBufIface : (uav ? kKvBufIface : kWeightsBufIface), c, size);
@@ -5760,6 +5861,8 @@ void* reg_proc_address(ggml_backend_reg_t, const char* name) {
         return reinterpret_cast<void*>(dev_extra_bufts);
     if (std::strcmp(name, "xllama_kv_buft") == 0)
         return reinterpret_cast<void*>(kv_buft_if_enabled);
+    if (std::strcmp(name, "xllama_argmax") == 0)
+        return reinterpret_cast<void*>(xllama_argmax);
     return nullptr;
 }
 

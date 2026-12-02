@@ -212,6 +212,19 @@ inline uint32_t gguf_gpu_outputs_max(bool embeddings, bool prompt_lookup) {
 // Coder-3B) instead of n_batch rows (~1.2 GiB), and the matmuls still see all
 // n_ubatch columns. On the GPU path the output buffer is a committed
 // D3D12_Host allocation, so that saving is real working set (#309).
+// The D3D12 backend exports an optional greedy argmax through the registry.
+// Null when the backend lacks it; the caller falls back to the sampler chain.
+inline int (*d3d12_gpu_argmax_proc())(const float*, int) {
+    ggml_backend_dev_t dev = ggml_backend_dev_by_name("D3D12");
+    if (dev == nullptr)
+        return nullptr;
+    ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(dev);
+    if (reg == nullptr)
+        return nullptr;
+    return reinterpret_cast<int (*)(const float*, int)>(
+        ggml_backend_reg_get_proc_address(reg, "xllama_argmax"));
+}
+
 inline void apply_gguf_gpu_context(int applied_layers, llama_context_params& cparams,
                                    uint32_t outputs_max) {
     if (applied_layers > 0) {

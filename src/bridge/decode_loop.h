@@ -124,6 +124,9 @@ struct DecodeLoopParams {
     // turns speculative drafting off: drafts are accepted into samplers before
     // a rejected tail is rolled back, and a grammar cannot rewind.
     llama_sampler* grammar = nullptr;
+    // Greedy fast path: a backend GPU argmax (no grammar), or the sampler chain.
+    bool greedy = false;
+    int (*argmax_gpu)(const float*, int) = nullptr;
     // Finite reasoning cap (reasoning_effort): the block's delimiter token ids
     // (-1 = none), the cap in reasoning tokens, and whether the prompt already
     // opened the block. The loop forces reasoning_close when the cap is spent;
@@ -308,6 +311,16 @@ inline llama_token sample_with_grammar(const DecodeLoopParams& p) {
     return id;
 }
 
+// Greedy GPU argmax; -1 or an out-of-range id falls back to the chain.
+inline llama_token sample_greedy_gpu(const DecodeLoopParams& p) {
+    const float* logits = llama_get_logits_ith(p.ctx, -1);
+    const int n_vocab = llama_vocab_n_tokens(p.vocab);
+    const int id = p.argmax_gpu(logits, n_vocab);
+    if (id < 0 || id >= n_vocab)
+        return llama_sampler_sample(p.sampler, p.ctx, -1);
+    return static_cast<llama_token>(id);
+}
+
 // Record an accepted token in history / session bookkeeping.
 inline void accept_token(const DecodeLoopParams& p, llama_token token) {
     if (p.on_accepted)
@@ -433,8 +446,12 @@ inline DecodeLoopResult decode_loop(const DecodeLoopParams& p, std::string& outp
             reasoning_cap && in_reasoning && reasoning_tokens >= p.reasoning_budget;
         const auto t_samp = std::chrono::steady_clock::now();
         llama_token token = force_close ? p.reasoning_close
-                                        : (p.grammar ? detail::sample_with_grammar(p)
-                                                     : llama_sampler_sample(p.sampler, p.ctx, -1));
+                                        : (p.grammar
+                                               ? detail::sample_with_grammar(p)
+                                               : (p.greedy && p.argmax_gpu
+                                                      ? detail::sample_greedy_gpu(p)
+                                                      : llama_sampler_sample(p.sampler, p.ctx,
+                                                                             -1)));
         out.sample_ms += detail::since_ms(t_samp);
         if (force_close)
             llama_sampler_accept(p.sampler, token); // the chain saw every token

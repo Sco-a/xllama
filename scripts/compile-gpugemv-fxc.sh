@@ -102,6 +102,9 @@ compile_one "$ROOT/shaders/ggml_d3d12_ssm_conv_f32.hlsl" \
 compile_one "$ROOT/shaders/ggml_d3d12_gemm_q4_k.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_gemm_q4_k_dxil.h" \
 	"shaders/ggml_d3d12_gemm_q4_k.hlsl" "kGgmlD3d12GemmQ4KDxil"
+compile_one "$ROOT/shaders/ggml_d3d12_argmax_f32.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_argmax_f32_dxil.h" \
+	"shaders/ggml_d3d12_argmax_f32.hlsl" "kGgmlD3d12ArgmaxF32Dxil"
 compile_one "$ROOT/shaders/ggml_d3d12_softmax_f32.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_softmax_f32_dxil.h" \
 	"shaders/ggml_d3d12_softmax_f32.hlsl" "kGgmlD3d12SoftmaxF32Dxil"
