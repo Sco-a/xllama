@@ -1338,7 +1338,6 @@ int f32x_gemm_cols_for(const Gpu& g, ggml_type wt, std::int64_t ncols) {
     return n64 ? 64 : 0;
 }
 
-#ifdef XLLAMA_D3D12_HAS_F32X
 // 177: the q4_k/q6_k ComPtrs are valid right after init and null at every
 // dispatch, with the Gpu address and the pso_guard intact. Release is not an
 // overwrite, so keep the F32X PSOs in process-lifetime raw pointers and use
@@ -1355,6 +1354,7 @@ ID3D12PipelineState* create_raw_pso(Gpu& g, const void* blob, std::size_t size) 
     return raw;
 }
 
+#ifdef XLLAMA_D3D12_HAS_F32X
 // Index: 0 mmv64, 1 mmv128, 2 n8, 3 n16, 4 gemm64.
 ID3D12PipelineState** raw_f32x_cache(ggml_type type) {
     static ID3D12PipelineState* q4k[5] = {};
@@ -3408,16 +3408,56 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                             node->src[1] ? node->src[1]->type : GGML_TYPE_F16;
                         const bool f32kv = kvt == GGML_TYPE_F32;
                         const bool q8kv = kvt == GGML_TYPE_Q8_0;
-                        cl->SetPipelineState(
-                            op.fa_c[4] == 128u
-                                ? (q8kv ? g.pso_fa_d128_q8.Get() : g.pso_fa_d128.Get())
-                                : (f32kv ? g.pso_fa_f32.Get()
-                                         : (q8kv ? g.pso_fa_q8.Get() : g.pso_fa.Get())));
+                        if (q8kv) {
+                            #ifdef XLLAMA_D3D12_HAS_FA_Q8
+                            static ID3D12PipelineState* fa_q8_raw[2] = {};
+                            const int idx = op.fa_c[4] == 128u ? 1 : 0;
+                            if (!fa_q8_raw[idx]) {
+                                const void* blob =
+                                    idx ? static_cast<const void*>(
+                                              kGgmlD3d12FlashAttnF16D128Q8Dxil)
+                                        : static_cast<const void*>(kGgmlD3d12FlashAttnF16Q8Dxil);
+                                const std::size_t size =
+                                    idx ? kGgmlD3d12FlashAttnF16D128Q8DxilSize
+                                        : kGgmlD3d12FlashAttnF16Q8DxilSize;
+                                fa_q8_raw[idx] = create_raw_pso(g, blob, size);
+                            }
+                            if (!fa_q8_raw[idx]) {
+                                missing_pso = true;
+                                return;
+                            }
+                            cl->SetPipelineState(fa_q8_raw[idx]);
+                            #else
+                            missing_pso = true;
+                            return;
+                            #endif
+                        } else {
+                            cl->SetPipelineState(
+                                op.fa_c[4] == 128u
+                                    ? (f32kv ? g.pso_fa_f32.Get() : g.pso_fa_d128.Get())
+                                    : (f32kv ? g.pso_fa_f32.Get() : g.pso_fa.Get()));
+                        }
                     }
-                    else if (op.elem == 9)
-                        cl->SetPipelineState(node->type == GGML_TYPE_Q8_0
-                                                 ? g.pso_set_rows_q8.Get()
-                                                 : g.pso_set_rows.Get());
+                    else if (op.elem == 9) {
+                        if (node->type == GGML_TYPE_Q8_0) {
+                            #ifdef XLLAMA_D3D12_HAS_SET_ROWS_Q8
+                            static ID3D12PipelineState* sr_q8_raw = nullptr;
+                            if (!sr_q8_raw)
+                                sr_q8_raw = create_raw_pso(g, kGgmlD3d12SetRowsF32Q80Dxil,
+                                                           kGgmlD3d12SetRowsF32Q80DxilSize);
+                            if (!sr_q8_raw) {
+                                missing_pso = true;
+                                return;
+                            }
+                            cl->SetPipelineState(sr_q8_raw);
+                            #else
+                            missing_pso = true;
+                            return;
+                            #endif
+                        } else {
+                            cl->SetPipelineState(g.pso_set_rows.Get());
+                        }
+                    }
                     else if (op.elem == 10)
                         cl->SetPipelineState(g.pso_copy_strided.Get());
                     else if (op.elem == 11)
