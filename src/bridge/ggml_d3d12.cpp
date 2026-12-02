@@ -1359,7 +1359,14 @@ ID3D12PipelineState* create_raw_pso(Gpu& g, const void* blob, std::size_t size) 
 ID3D12PipelineState** raw_f32x_cache(ggml_type type) {
     static ID3D12PipelineState* q4k[5] = {};
     static ID3D12PipelineState* q6k[5] = {};
-    return type == GGML_TYPE_Q4_K ? q4k : q6k;
+    static ID3D12PipelineState* q80[5] = {};
+    static ID3D12PipelineState* f16[5] = {};
+    switch (type) {
+    case GGML_TYPE_Q4_K: return q4k;
+    case GGML_TYPE_Q6_K: return q6k;
+    case GGML_TYPE_Q8_0: return q80;
+    default: return f16;
+    }
 }
 
 bool raw_f32x_pso(Gpu& g, ggml_type type, int idx, ID3D12PipelineState** out) {
@@ -1378,7 +1385,7 @@ bool raw_f32x_pso(Gpu& g, ggml_type type, int idx, ID3D12PipelineState** out) {
         case 3: blob = kGgmlD3d12GemmQ4KF32xN16Dxil; size = kGgmlD3d12GemmQ4KF32xN16DxilSize; break;
         default: blob = kGgmlD3d12GemmQ4KF32xDxil; size = kGgmlD3d12GemmQ4KF32xDxilSize; break;
         }
-    } else {
+    } else if (type == GGML_TYPE_Q6_K) {
         #ifdef XLLAMA_D3D12_HAS_Q6K_F32X
         switch (idx) {
         case 0: blob = kGgmlD3d12MmvQ6KF32xT64Dxil; size = kGgmlD3d12MmvQ6KF32xT64DxilSize; break;
@@ -1386,6 +1393,38 @@ bool raw_f32x_pso(Gpu& g, ggml_type type, int idx, ID3D12PipelineState** out) {
         case 2: blob = kGgmlD3d12GemmQ6KF32xN8Dxil; size = kGgmlD3d12GemmQ6KF32xN8DxilSize; break;
         case 3: blob = kGgmlD3d12GemmQ6KF32xN16Dxil; size = kGgmlD3d12GemmQ6KF32xN16DxilSize; break;
         default: blob = kGgmlD3d12GemmQ6KF32xDxil; size = kGgmlD3d12GemmQ6KF32xDxilSize; break;
+        }
+        #else
+        return false;
+        #endif
+    } else if (type == GGML_TYPE_Q8_0) {
+        #ifdef XLLAMA_D3D12_HAS_VISION_MM
+        switch (idx) {
+        case 0: blob = kGgmlD3d12MmvQ80T64Dxil; size = kGgmlD3d12MmvQ80T64DxilSize; break;
+        case 1: blob = kGgmlD3d12MmvQ80T128Dxil; size = kGgmlD3d12MmvQ80T128DxilSize; break;
+        case 2:
+            #ifdef XLLAMA_D3D12_HAS_Q80_NARROW
+            blob = kGgmlD3d12GemmQ8_0F32xN8Dxil; size = kGgmlD3d12GemmQ8_0F32xN8DxilSize; break;
+            #else
+            return false;
+            #endif
+        case 3:
+            #ifdef XLLAMA_D3D12_HAS_Q80_NARROW
+            blob = kGgmlD3d12GemmQ8_0F32xN16Dxil; size = kGgmlD3d12GemmQ8_0F32xN16DxilSize; break;
+            #else
+            return false;
+            #endif
+        default: blob = kGgmlD3d12GemmQ80Dxil; size = kGgmlD3d12GemmQ80DxilSize; break;
+        }
+        #else
+        return false;
+        #endif
+    } else {
+        #ifdef XLLAMA_D3D12_HAS_VISION_MM
+        switch (idx) {
+        case 0: blob = kGgmlD3d12MmvF16T64Dxil; size = kGgmlD3d12MmvF16T64DxilSize; break;
+        case 1: blob = kGgmlD3d12MmvF16T128Dxil; size = kGgmlD3d12MmvF16T128DxilSize; break;
+        default: blob = kGgmlD3d12GemmF16Dxil; size = kGgmlD3d12GemmF16DxilSize; break;
         }
         #else
         return false;
@@ -1463,7 +1502,11 @@ bool f32x_available(const Gpu& g, const ggml_tensor* node) {
 }
 
 bool f32x_gemm(const Gpu& g, const ggml_tensor* node) {
-    return f32x_gemm_cols(g, node) != 0;
+    const ggml_type wt = node->src[0] ? node->src[0]->type : GGML_TYPE_COUNT;
+    if (wt == GGML_TYPE_Q4_K || wt == GGML_TYPE_Q6_K || wt == GGML_TYPE_Q8_0)
+        return f32x_gemm_cols(g, node) != 0;
+    // Q4_0 / F16 have only the 64-column GEMM (no narrow variant).
+    return f32x_available(g, node) && node->ne[1] >= kD3d12GemmTile;
 }
 
 // Batched F32 x F32 GEMM for the CLIP attention. W [K,N,H], X [K,M,H] and a
@@ -3724,23 +3767,24 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         cl->SetPipelineState(pso);
                     }
                     else if (w->type == GGML_TYPE_Q8_0) {
-                        // The v2 Q8_0 fill (4 rows x 2 k) measured 10% slower
-                        // than v1 on the 1080p encoder (9.32 s vs 8.43 s): the
-                        // kernel is DRAM/L2-bound, not LDS-bound. Keep v2 for
-                        // the F32 attention only; the v2 q8_0 shader stays for
-                        // a future batched/streaming variant.
-                        ComPtr<ID3D12PipelineState>* pso = &g.pso_mmv_q80_f32x[wide];
-                        if (fx_cols == 8)
-                            pso = &g.pso_gemm_q80_n8;
-                        else if (fx_cols == 16)
-                            pso = &g.pso_gemm_q80_n16;
-                        else if (fx_cols == 64)
-                            pso = &g.pso_gemm_q80_f32x;
-                        cl->SetPipelineState(pso->Get());
+                        const int idx = fx_cols == 8 ? 2 : fx_cols == 16 ? 3
+                                        : fx_cols == 64 ? 4 : wide;
+                        ID3D12PipelineState* pso = nullptr;
+                        if (!raw_f32x_pso(g, GGML_TYPE_Q8_0, idx, &pso)) {
+                            missing_pso = true;
+                            return;
+                        }
+                        cl->SetPipelineState(pso);
                     }
-                    else if (w->type == GGML_TYPE_F16)
-                        cl->SetPipelineState(fx_gemm ? g.pso_gemm_f16_f32x.Get()
-                                                     : g.pso_mmv_f16_f32x[wide].Get());
+                    else if (w->type == GGML_TYPE_F16) {
+                        const int idx = fx_gemm ? 4 : wide;
+                        ID3D12PipelineState* pso = nullptr;
+                        if (!raw_f32x_pso(g, GGML_TYPE_F16, idx, &pso)) {
+                            missing_pso = true;
+                            return;
+                        }
+                        cl->SetPipelineState(pso);
+                    }
                     else
                         cl->SetPipelineState(fx_gemm ? g.pso_gemm_q40_f32x.Get()
                                                      : g.pso_mmv_q40_f32x[wide].Get());
