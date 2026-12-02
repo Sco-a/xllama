@@ -1095,12 +1095,9 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
                                           "ggml_d3d12_gemm_q4_k_f32x_n32_dxil.h") && \
                                       __has_include(                                \
                                           "ggml_d3d12_mmv_q4_k_f32x_t64_dxil.h") && \
-                                          __has_include(                                \
-                                              "ggml_d3d12_gemm_q4_k_f32x_4x8_dxil.h") && \
                                           __has_include("ggml_d3d12_mmv_q4_k_f32x_t128_dxil.h")
             #define XLLAMA_D3D12_HAS_F32X 1
             #include "ggml_d3d12_gemm_q4_0_f32x_dxil.h"
-            #include "ggml_d3d12_gemm_q4_k_f32x_4x8_dxil.h"
             #include "ggml_d3d12_gemm_q4_k_f32x_dxil.h"
             #include "ggml_d3d12_gemm_q4_k_f32x_n16_dxil.h"
             #include "ggml_d3d12_gemm_q4_k_f32x_n32_dxil.h"
@@ -1226,7 +1223,6 @@ struct Gpu {
     bool f32x_gemm_q80_ready = false, f32x_mmv_q80_ready[2] = {false, false};
     bool f32x_gemm_f16_ready = false, f32x_mmv_f16_ready[2] = {false, false};
     bool f32x = false, f32x_gemm_ready = false;
-    bool gemm_4x8 = false; // d3d12-gemm-4x8.txt: 4x8/128-thread Q4_K prefill tile
     // Q4_K F32X default is device-dependent: the One S (SM 5.1, no dot4
     // intrinsic) is faster on F32X; Series S/X stay on q8_K.
     bool q4k_f32x = false;
@@ -1397,10 +1393,10 @@ ID3D12PipelineState* create_raw_pso(Gpu& g, const void* blob, std::size_t size) 
 #ifdef XLLAMA_D3D12_HAS_F32X
 // Index: 0 mmv64, 1 mmv128, 2 n8, 3 n16, 4 gemm64.
 ID3D12PipelineState** raw_f32x_cache(ggml_type type) {
-    static ID3D12PipelineState* q4k[7] = {};
-    static ID3D12PipelineState* q6k[7] = {};
-    static ID3D12PipelineState* q80[7] = {};
-    static ID3D12PipelineState* f16[7] = {};
+    static ID3D12PipelineState* q4k[6] = {};
+    static ID3D12PipelineState* q6k[6] = {};
+    static ID3D12PipelineState* q80[6] = {};
+    static ID3D12PipelineState* f16[6] = {};
     switch (type) {
     case GGML_TYPE_Q4_K: return q4k;
     case GGML_TYPE_Q6_K: return q6k;
@@ -1424,10 +1420,6 @@ bool raw_f32x_pso(Gpu& g, ggml_type type, int idx, ID3D12PipelineState** out) {
         case 2: blob = kGgmlD3d12GemmQ4KF32xN8Dxil; size = kGgmlD3d12GemmQ4KF32xN8DxilSize; break;
         case 3: blob = kGgmlD3d12GemmQ4KF32xN16Dxil; size = kGgmlD3d12GemmQ4KF32xN16DxilSize; break;
         case 5: blob = kGgmlD3d12GemmQ4KF32xN32Dxil; size = kGgmlD3d12GemmQ4KF32xN32DxilSize; break;
-        case 6:
-            blob = kGgmlD3d12GemmQ4KF32x4x8Dxil;
-            size = kGgmlD3d12GemmQ4KF32x4x8DxilSize;
-            break;
         default: blob = kGgmlD3d12GemmQ4KF32xDxil; size = kGgmlD3d12GemmQ4KF32xDxilSize; break;
         }
     } else if (type == GGML_TYPE_Q6_K) {
@@ -1943,7 +1935,6 @@ bool init_gpu(Gpu& g) {
     log_output(std::string("[xllama] d3d12: gemm=") + (g.gemm ? "1" : "0") +
                " gemm_ready=" + (g.gemm_ready ? "1" : "0") + "\n");
     g.f32x = d3d12_flag_enabled(read_local_text("d3d12-f32x.txt"));
-    g.gemm_4x8 = d3d12_flag_enabled(read_local_text("d3d12-gemm-4x8.txt"));
     // One S (SM 5.1) has no dot4 intrinsic and runs Q4_K faster on raw F32.
     // The knob overrides the default; Series S/X keep q8_K.
     const std::string q4k_f32x_knob = read_local_text("d3d12-q4k-f32x.txt");
@@ -4035,10 +4026,8 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                 }
                 if (fx) {
                     if (fx_q4k) {
-                        int idx = fx_cols == 8 ? 2 : fx_cols == 16 ? 3
-                                  : fx_cols == 32 ? 5 : fx_cols == 64 ? 4 : wide;
-                        if (fx_gemm && g.gemm_4x8)
-                            idx = 6; // 4x8 register tile, 128 threads
+                        const int idx = fx_cols == 8 ? 2 : fx_cols == 16 ? 3
+                                        : fx_cols == 32 ? 5 : fx_cols == 64 ? 4 : wide;
                         ID3D12PipelineState* pso = nullptr;
                         if (!raw_f32x_pso(g, GGML_TYPE_Q4_K, idx, &pso)) {
                             missing_pso = true;
