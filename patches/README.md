@@ -47,3 +47,12 @@ UWP variants. It compares the llama, ggml/CPU and chat source directories with
 the two MSBuild projects, including wildcard matches. Review new backend
 directories and changes to the chat link closure separately. The upstream common
 sources omitted from UWP are listed in `scripts/check-uwp-sources.py`.
+
+## 0011-kv-cache-device-buft
+
+xllama-only. `llama_kv_cache` asks the layer backend, through the registry's
+`get_proc_address("xllama_kv_buft")`, for a device-local KV heap. The D3D12
+backend returns `D3D12_KV` (DEFAULT + ALLOW_UNORDERED_ACCESS) when
+`d3d12-kv-device.txt` is on; otherwise the proc returns null and the cache
+stays on `D3D12_Host`. Purpose: the decode attention rereads K/V every token
+and the CPU-snooped host heap is ~0.4x for GPU reads.

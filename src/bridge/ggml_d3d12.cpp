@@ -2805,6 +2805,25 @@ void weights_get(ggml_backend_buffer_t b, const ggml_tensor* t, void* data, size
 void weights_clear(ggml_backend_buffer_t b, uint8_t v) {
     weights_write(b, 0, nullptr, b->size, v);
 }
+// Same-buffer copy for the device heaps (KV defrag): one CopyBufferRegion
+// instead of a staging round trip. Cross-buft copies fall back to ggml.
+bool gpu_cpy_tensor(ggml_backend_buffer_t, const ggml_tensor* src, ggml_tensor* dst) {
+    if (src->buffer->buft != dst->buffer->buft)
+        return false;
+    auto* sc = static_cast<BufCtx*>(src->buffer->context);
+    auto* dc = static_cast<BufCtx*>(dst->buffer->context);
+    if (!sc->res || !dc->res || sc->is_host || dc->is_host)
+        return false;
+    Gpu& g = gpu();
+    std::lock_guard<std::mutex> lock(g.mu);
+    const std::size_t bytes = ggml_nbytes(src);
+    const std::size_t src_off = tensor_offset(src);
+    const std::size_t dst_off = tensor_offset(dst);
+    run_now(g, [&](ID3D12GraphicsCommandList* cl) {
+        cl->CopyBufferRegion(dc->res.Get(), dst_off, sc->res.Get(), src_off, bytes);
+    });
+    return true;
+}
 
 const ggml_backend_buffer_i kWeightsBufIface = {
     /* .free_buffer   = */ buf_free,
@@ -2819,6 +2838,19 @@ const ggml_backend_buffer_i kWeightsBufIface = {
     /* .clear         = */ weights_clear,
     /* .reset         = */ nullptr,
 };
+const ggml_backend_buffer_i kKvBufIface = {
+    /* .free_buffer   = */ buf_free,
+    /* .get_base      = */ buf_base,
+    /* .init_tensor   = */ nullptr,
+    /* .memset_tensor = */ weights_memset,
+    /* .set_tensor    = */ weights_set,
+    /* .get_tensor    = */ weights_get,
+    /* .set_tensor_2d = */ nullptr,
+    /* .get_tensor_2d = */ nullptr,
+    /* .cpy_tensor    = */ gpu_cpy_tensor,
+    /* .clear         = */ weights_clear,
+    /* .reset         = */ nullptr,
+};
 
 // --- Buffer types ---
 
@@ -2829,6 +2861,9 @@ const char* host_buft_name(ggml_backend_buffer_type_t) {
 }
 const char* weights_buft_name(ggml_backend_buffer_type_t) {
     return "D3D12_Weights";
+}
+const char* kv_buft_name(ggml_backend_buffer_type_t) {
+    return "D3D12_KV";
 }
 size_t buft_alignment(ggml_backend_buffer_type_t) {
     return 256;
@@ -2845,7 +2880,8 @@ size_t weights_alloc_size(ggml_backend_buffer_type_t, const ggml_tensor* t) {
     return ggml_nbytes(t) + pad + 16;
 }
 
-ggml_backend_buffer_t alloc_buf(ggml_backend_buffer_type_t buft, size_t size, bool host) {
+ggml_backend_buffer_t alloc_buf(ggml_backend_buffer_type_t buft, size_t size, bool host,
+                               bool uav = false) {
     Gpu& g = gpu();
     if (!g.ok)
         return nullptr;
@@ -2865,9 +2901,10 @@ ggml_backend_buffer_t alloc_buf(ggml_backend_buffer_type_t buft, size_t size, bo
         if (c->res && SUCCEEDED(c->res->Map(0, nullptr, &p)))
             c->host = static_cast<std::uint8_t*>(p);
     } else {
-        c->res = d3d12c::create_buffer(g.device.Get(), size, D3D12_HEAP_TYPE_DEFAULT,
-                                       D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON,
-                                       "D3D12_Weights", &err);
+        c->res = d3d12c::create_buffer(
+            g.device.Get(), size, D3D12_HEAP_TYPE_DEFAULT,
+            uav ? D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS : D3D12_RESOURCE_FLAG_NONE,
+            D3D12_RESOURCE_STATE_COMMON, uav ? "D3D12_KV" : "D3D12_Weights", &err);
     }
     if (!c->res || (host && !c->host)) {
         char msg[256];
@@ -2881,7 +2918,8 @@ ggml_backend_buffer_t alloc_buf(ggml_backend_buffer_type_t buft, size_t size, bo
     if (size >= (1u << 20)) {
         char msg[128];
         std::snprintf(msg, sizeof(msg), "[xllama] d3d12: %s buffer %.1f MiB\n",
-                      host ? "D3D12_Host" : "D3D12_Weights", static_cast<double>(size) / 1048576.0);
+                      host ? "D3D12_Host" : (uav ? "D3D12_KV" : "D3D12_Weights"),
+                      static_cast<double>(size) / 1048576.0);
         log_output(msg);
     }
     return ggml_backend_buffer_init(buft, host ? kHostBufIface : kWeightsBufIface, c, size);
@@ -2894,6 +2932,12 @@ ggml_backend_buffer_t host_alloc(ggml_backend_buffer_type_t buft, size_t size) {
 }
 ggml_backend_buffer_t weights_alloc(ggml_backend_buffer_type_t buft, size_t size) {
     return alloc_buf(buft, size, false);
+}
+ggml_backend_buffer_t kv_alloc(ggml_backend_buffer_type_t buft, size_t size) {
+    return alloc_buf(buft, size, false, true);
+}
+size_t kv_alloc_size(ggml_backend_buffer_type_t, const ggml_tensor* t) {
+    return ggml_nbytes(t) + 16;
 }
 
 ggml_backend_buffer_type kHostBuft = {
@@ -2926,6 +2970,25 @@ ggml_backend_buffer_type kWeightsBuft = {
     /* .device  = */ nullptr,
     /* .context = */ nullptr,
 };
+// D3D12_KV: DEFAULT heap with UAV access for the KV cache. SET_ROWS/ROPE
+// write it and FLASH_ATTN reads it; DEFAULT avoids the CPU-snooped host
+// heap, which is roughly 0.4x for GPU reads. Opt-in via
+// d3d12-kv-device.txt so a regression can fall back to D3D12_Host.
+ggml_backend_buffer_type kKvBuft = {
+    /* .iface = */
+    {
+        /* .get_name         = */ kv_buft_name,
+        /* .alloc_buffer     = */ kv_alloc,
+        /* .alloc_buffer_n   = */ nullptr,
+        /* .get_alignment    = */ buft_alignment,
+        /* .get_max_size     = */ nullptr,
+        /* .get_alloc_size   = */ kv_alloc_size,
+        /* .get_alloc_size_n = */ nullptr,
+        /* .is_host          = */ nullptr,
+    },
+    /* .device  = */ nullptr,
+    /* .context = */ nullptr,
+};
 
 // Called from the clip.cpp patch (patches/0009): the mmproj is immutable, so
 // allocate its 556 MiB on the DEFAULT heap instead of the CPU-snooped host
@@ -2936,7 +2999,7 @@ xllama_clip_weights_buft(ggml_backend_buffer_type_t fallback) {
 }
 
 bool is_ours(ggml_backend_buffer_type_t buft) {
-    return buft == &kHostBuft || buft == &kWeightsBuft;
+    return buft == &kHostBuft || buft == &kWeightsBuft || buft == &kKvBuft;
 }
 
 // --- Backend ---
@@ -5679,9 +5742,17 @@ ggml_backend_buffer_type_t* dev_extra_bufts(ggml_backend_dev_t) {
     return list;
 }
 
+// llama.cpp asks for this at KV-cache init; null keeps D3D12_Host.
+ggml_backend_buffer_type_t kv_buft_if_enabled() {
+    static const bool on = d3d12_flag_enabled(read_local_text("d3d12-kv-device.txt"));
+    return on ? &kKvBuft : nullptr;
+}
+
 void* reg_proc_address(ggml_backend_reg_t, const char* name) {
     if (std::strcmp(name, "ggml_backend_dev_get_extra_bufts") == 0)
         return reinterpret_cast<void*>(dev_extra_bufts);
+    if (std::strcmp(name, "xllama_kv_buft") == 0)
+        return reinterpret_cast<void*>(kv_buft_if_enabled);
     return nullptr;
 }
 
@@ -5721,6 +5792,7 @@ bool ggml_d3d12_register() {
         }
         kHostBuft.device = &kDevice;
         kWeightsBuft.device = &kDevice;
+        kKvBuft.device = &kDevice;
         ggml_backend_register(&kReg);
         registered = true;
     });
