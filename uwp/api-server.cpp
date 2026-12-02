@@ -1411,6 +1411,7 @@ std::string chat_reply_json(const ChatResponse& response, const std::string& mod
 std::string write_tool_proposal(::xllama::GenerateParams& gp, const ::xllama::ToolRequest& request,
                                 const std::vector<::xllama::ChatMessage>& messages,
                                 ::xllama::Session* session, const std::string& model, bool thinking,
+                                const ::xllama::ChatFormat* fmt,
                                 ::xllama::ApiActivity::Ticket& ticket, const char*& status,
                                 std::chrono::steady_clock::time_point started,
                                 ::xllama::ReasoningTokenCounter& reasoning_tokens, ChatStream* sse,
@@ -1419,7 +1420,33 @@ std::string write_tool_proposal(::xllama::GenerateParams& gp, const ::xllama::To
     const bool native = native_wire(response);
     const bool stream = sse != nullptr;
     const auto prepared = Clock::now();
+    // The proposal is parsed only after the full generation (the tool call is
+    // at the end), but the reasoning must not wait for it: stream the [THINK]
+    // block as it is produced, through the same splitter plain chat uses. The
+    // final message then omits the reasoning to avoid sending it twice.
+    bool streamed_reasoning = false;
+    std::optional<::xllama::ThinkingStreamSplitter> splitter;
+    const auto previous_token = gp.on_token;
+    if (stream && fmt != nullptr && fmt->strip_thinking_content) {
+        splitter.emplace(fmt->reasoning_prefill());
+        gp.on_token = [&](std::string_view piece) {
+            if (previous_token)
+                previous_token(piece);
+            const ::xllama::ThinkingSplit split = splitter->push(piece);
+            if (!split.reasoning.empty()) {
+                streamed_reasoning = true;
+                sse->write_delta(split.reasoning, /*reasoning=*/true);
+            }
+        };
+    }
     const ::xllama::InferenceResult generated = session->generate(gp);
+    if (splitter) {
+        const ::xllama::ThinkingSplit tail = splitter->finish();
+        if (!tail.reasoning.empty()) {
+            streamed_reasoning = true;
+            sse->write_delta(tail.reasoning, /*reasoning=*/true);
+        }
+    }
     const auto generated_at = Clock::now();
     ticket.tokens(generated.n_prompt, generated.n_eval);
     if (!generated.success) {
@@ -1461,7 +1488,7 @@ std::string write_tool_proposal(::xllama::GenerateParams& gp, const ::xllama::To
         message.Insert(L"content",
                        JsonValue::CreateStringValue(winrt::to_hstring(assembly.content)));
     }
-    if (!assembly.reasoning.empty())
+    if (!assembly.reasoning.empty() && !streamed_reasoning)
         message.Insert(native ? L"thinking" : L"reasoning_content",
                        JsonValue::CreateStringValue(winrt::to_hstring(assembly.reasoning)));
     if (!assembly.tool_calls.empty()) {
@@ -1619,8 +1646,8 @@ std::string handle_tool_proposal_locked(JsonObject const& root, ::xllama::ToolRe
             return failed_body;
         gp.abort_flag = &abort;
         try {
-            write_tool_proposal(gp, request, fit.messages, session, model, thinking, ticket, status,
-                                started, reasoning_tokens, sse.get(), abort, response);
+            write_tool_proposal(gp, request, fit.messages, session, model, thinking, &tfmt, ticket,
+                                status, started, reasoning_tokens, sse.get(), abort, response);
         } catch (...) {
             const ::xllama::ApiFailureReply failure = reply_for_current_exception(
                 "chat tool stream", "malformed request body", "generation failed");
@@ -1629,8 +1656,8 @@ std::string handle_tool_proposal_locked(JsonObject const& root, ::xllama::ToolRe
         }
         return {}; // the stream owns the response
     }
-    return write_tool_proposal(gp, request, fit.messages, session, model, thinking, ticket, status,
-                               started, reasoning_tokens, nullptr, abort, response);
+    return write_tool_proposal(gp, request, fit.messages, session, model, thinking, &tfmt, ticket,
+                               status, started, reasoning_tokens, nullptr, abort, response);
 }
 
 // Handles one chat request under session_hub().mtx (already locked by the caller).
