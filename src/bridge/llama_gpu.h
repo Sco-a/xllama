@@ -186,7 +186,7 @@ inline int apply_gguf_gpu_layers(int requested, llama_model_params& mparams,
 // drafts is the smallest batch that hits the tiled GEMM (ncols >= 4), so a
 // verify costs one weight read instead of one per draft. The library default
 // (kSpecDraftKDefault) stays at 2 for the pure-function tests.
-inline constexpr int kGgufSpecDraftK = 4;
+inline constexpr int kGgufSpecDraftK = 8;
 
 // Most logits rows a context will request per ubatch, for n_outputs_max: one
 // for prefill and decode, 1 + draft for a prompt-lookup verify batch
