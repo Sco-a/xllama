@@ -90,9 +90,7 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
         // --- W tile: 8 dequantized weights for this row/quarter half --------
         {
             const uint row = min(row0 + row_l, n - 1u);
-            // c[7]=1: repacked [blk][row]; rows of a block are 144 B apart.
-            const uint bb = pad0 != 0u ? (blk * n + row) * 144u
-                                       : row * w_row_bytes + blk * 144u;
+            const uint bb = row * w_row_bytes + blk * 144u;
             const uint4 hdr = W.Load4(bb);
             const float d = f16tof32(hdr.x & 0xffffu);
             const float dmin = f16tof32(hdr.x >> 16);
