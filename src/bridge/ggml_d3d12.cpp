@@ -978,6 +978,14 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
             #define XLLAMA_D3D12_HAS_FA_F32 1
             #include "ggml_d3d12_flash_attn_f32_dxil.h"
         #endif
+        #if __has_include("ggml_d3d12_flash_attn_f16_splitk_dxil.h") && \
+            __has_include("ggml_d3d12_flash_attn_f16_d128_splitk_dxil.h") && \
+            __has_include("ggml_d3d12_flash_attn_reduce_dxil.h")
+            #define XLLAMA_D3D12_HAS_FA_SPLIT 1
+            #include "ggml_d3d12_flash_attn_f16_splitk_dxil.h"
+            #include "ggml_d3d12_flash_attn_f16_d128_splitk_dxil.h"
+            #include "ggml_d3d12_flash_attn_reduce_dxil.h"
+        #endif
         #if __has_include("ggml_d3d12_flash_attn_f16_q8_dxil.h") && \
             __has_include("ggml_d3d12_flash_attn_f16_d128_q8_dxil.h")
             #define XLLAMA_D3D12_HAS_FA_Q8 1
@@ -1242,6 +1250,10 @@ struct Gpu {
     bool fa_f32_ready = false;
     ComPtr<ID3D12PipelineState> pso_fa_q8, pso_fa_d128_q8; // q8_0 KV cache
     bool fa_q8_ready = false, fa_d128_q8_ready = false;
+    // Split-K decode FA (F16 KV, N=1): partial buffer + readiness.
+    ComPtr<ID3D12Resource> fa_partial;
+    D3D12_GPU_VIRTUAL_ADDRESS fa_partial_va = 0;
+    bool fa_split = false, fa_split_ready = false;
     int fa_k_param = -1, fa_v_param = -1, fa_mask_param = -1; // t2/t3/t4 root indices
     bool elementwise = false; // elementwise knob, plus t1 when ssmconv/softmax is on
     // Debug mask for the elementwise kernels, from d3d12-elementwise-mask.txt:
@@ -1725,6 +1737,7 @@ bool init_gpu(Gpu& g) {
     }
         #ifdef XLLAMA_D3D12_HAS_FA
     g.flash_attn = d3d12_flash_attn_enabled();
+    g.fa_split = d3d12_flag_enabled(read_local_text("d3d12-fa-splitk.txt"));
     {
         const std::string fa128_knob = read_local_text("d3d12-fa-d128.txt");
         g.fa_d128 = fa128_knob.empty() || d3d12_flag_enabled(fa128_knob);
@@ -2317,6 +2330,20 @@ bool init_gpu(Gpu& g) {
             g.fa_d128_q8_ready =
                 make_fa_q8(kGgmlD3d12FlashAttnF16D128Q8Dxil,
                            kGgmlD3d12FlashAttnF16D128Q8DxilSize, "q8 d128", g.pso_fa_d128_q8);
+        }
+            #endif
+            #ifdef XLLAMA_D3D12_HAS_FA_SPLIT
+        if (g.fa_split) {
+            std::string perr;
+            g.fa_partial = d3d12c::create_buffer(
+                g.device.Get(), 8ull * 32ull * 130ull * 4ull, D3D12_HEAP_TYPE_DEFAULT,
+                D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS, "fa_partial", &perr);
+            g.fa_split_ready = static_cast<bool>(g.fa_partial);
+            if (g.fa_split_ready)
+                g.fa_partial_va = g.fa_partial->GetGPUVirtualAddress();
+            else
+                log_output("[xllama] d3d12: FA split partial buffer unavailable: " + perr + "\n");
         }
             #endif
     }
@@ -2997,6 +3024,9 @@ struct Op {
     std::uint32_t fa_dk = 64, fa_mask_stride = 0;
     // Strided zero-copy FA: the 16 root constants (strides in bytes).
     std::uint32_t fa_c[16] = {};
+    // Split-K decode FA: gid.y is the KV split and u0 is the partial buffer.
+    bool fa_split = false;
+    std::uint32_t fa_splits = 0;
     // elem 16: b is a per-token [1,1,N] scale (Ministral inp_attn_scale).
     bool bcast_tok = false;
 };
@@ -3353,6 +3383,7 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                 prev_add = fenced;
                 if (op.elem) {
                     std::uint32_t c[11] = {};
+                    static ID3D12PipelineState* fa_split_raw[3] = {};
                     if (op.elem == 6) {
                         c[0] = op.sc_d;
                         c[1] = op.sc_e;
@@ -3475,6 +3506,29 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                                 return;
                             }
                             cl->SetPipelineState(fa_q8_raw[idx]);
+                            #else
+                            missing_pso = true;
+                            return;
+                            #endif
+                        } else if (op.fa_split) {
+                            #ifdef XLLAMA_D3D12_HAS_FA_SPLIT
+                            const int sidx = op.fa_c[4] == 128u ? 1 : 0;
+                            if (!fa_split_raw[sidx]) {
+                                const void* blob =
+                                    sidx ? static_cast<const void*>(
+                                               kGgmlD3d12FlashAttnF16D128SplitkDxil)
+                                         : static_cast<const void*>(
+                                               kGgmlD3d12FlashAttnF16SplitkDxil);
+                                const std::size_t size =
+                                    sidx ? kGgmlD3d12FlashAttnF16D128SplitkDxilSize
+                                         : kGgmlD3d12FlashAttnF16SplitkDxilSize;
+                                fa_split_raw[sidx] = create_raw_pso(g, blob, size);
+                            }
+                            if (!fa_split_raw[sidx]) {
+                                missing_pso = true;
+                                return;
+                            }
+                            cl->SetPipelineState(fa_split_raw[sidx]);
                             #else
                             missing_pso = true;
                             return;
@@ -3657,8 +3711,43 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                                      static_cast<UINT>(node->ne[2] * node->ne[1]), 1);
                     } else if (op.elem == 19)
                         cl->Dispatch(static_cast<UINT>((op.total + 255) / 256), 1, 1);
-                    else if (op.elem == 8)
-                        cl->Dispatch(op.sc_t, static_cast<UINT>((op.sc_e + 15) / 16), 1);
+                    else if (op.elem == 8) {
+                        if (op.fa_split) {
+                            #ifdef XLLAMA_D3D12_HAS_FA_SPLIT
+                            if (!fa_split_raw[2])
+                                fa_split_raw[2] = create_raw_pso(
+                                    g, kGgmlD3d12FlashAttnReduceDxil,
+                                    kGgmlD3d12FlashAttnReduceDxilSize);
+                            if (!fa_split_raw[2]) {
+                                missing_pso = true;
+                                return;
+                            }
+                            std::uint32_t fc[16];
+                            std::memcpy(fc, op.fa_c, sizeof(fc));
+                            fc[14] = op.fa_splits;
+                            cl->SetComputeRoot32BitConstants(0, 16, fc, 0);
+                            cl->SetComputeRootUnorderedAccessView(2, g.fa_partial_va);
+                            cl->Dispatch(op.sc_t, op.fa_splits, 1);
+                            cl->ResourceBarrier(1, &uav);
+                            after_dispatch();
+                            const std::uint32_t rc[8] = {op.sc_t, op.fa_dk, op.fa_splits,
+                                                         0,        0,        0,
+                                                         0,        0};
+                            cl->SetComputeRoot32BitConstants(0, 8, rc, 0);
+                            cl->SetComputeRootShaderResourceView(1, g.fa_partial_va);
+                            cl->SetComputeRootUnorderedAccessView(2, tensor_va(node));
+                            cl->SetPipelineState(fa_split_raw[2]);
+                            cl->Dispatch(op.sc_t, 1, 1);
+                            cl->ResourceBarrier(1, &uav);
+                            after_dispatch();
+                            #else
+                            missing_pso = true;
+                            return;
+                            #endif
+                        } else {
+                            cl->Dispatch(op.sc_t, static_cast<UINT>((op.sc_e + 15) / 16), 1);
+                        }
+                    }
                     else if (op.elem == 12)
                         cl->Dispatch(static_cast<UINT>((op.sc_d + 255) / 256),
                                      static_cast<UINT>(op.sc_e), 1);
@@ -4377,6 +4466,18 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             o.fa_c[11] = static_cast<std::uint32_t>(v->nb[2]);
             o.fa_c[12] = mask ? static_cast<std::uint32_t>(mask->nb[1]) : 0;
             o.fa_c[13] = mask ? 1u : 0u;
+            {
+                const bool f16kv = k->type == GGML_TYPE_F16 && v->type == GGML_TYPE_F16;
+                const bool split_ok = g.fa_split && g.fa_split_ready && f16kv &&
+                                      node->ne[2] == 1 && (q->ne[0] == 64 || q->ne[0] == 128) &&
+                                      k->ne[1] >= 512 && mask != nullptr;
+                o.fa_split = split_ok;
+                o.fa_splits =
+                    split_ok
+                        ? static_cast<std::uint32_t>(std::min<std::int64_t>(
+                              8, std::max<std::int64_t>(2, (k->ne[1] + 511) / 512)))
+                        : 0;
+            }
             // No CPU pack: submit_ops binds Q/K/V/mask as their tensor VAs.
             // The ROPE/SET_ROWS writes in this command list are ordered by the
             // UAV barrier before the FA dispatch.
