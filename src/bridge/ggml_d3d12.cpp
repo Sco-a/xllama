@@ -1042,9 +1042,11 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
             #include "ggml_d3d12_mul_broadcast_tok_f32_dxil.h"
         #endif
         #if __has_include("ggml_d3d12_gemm_q8_0_f32x_n8_dxil.h") && \
-            __has_include("ggml_d3d12_gemm_q8_0_f32x_n16_dxil.h")
+            __has_include("ggml_d3d12_gemm_q8_0_f32x_n16_dxil.h") && \
+            __has_include("ggml_d3d12_gemm_q8_0_f32x_n32_dxil.h")
             #define XLLAMA_D3D12_HAS_Q80_NARROW 1
             #include "ggml_d3d12_gemm_q8_0_f32x_n16_dxil.h"
+            #include "ggml_d3d12_gemm_q8_0_f32x_n32_dxil.h"
             #include "ggml_d3d12_gemm_q8_0_f32x_n8_dxil.h"
         #endif
         #if __has_include("ggml_d3d12_mmv_q8_0_t64_dxil.h") &&                           \
@@ -1076,12 +1078,15 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
                                       __has_include(                                \
                                           "ggml_d3d12_gemm_q4_k_f32x_n16_dxil.h") && \
                                       __has_include(                                \
+                                          "ggml_d3d12_gemm_q4_k_f32x_n32_dxil.h") && \
+                                      __has_include(                                \
                                           "ggml_d3d12_mmv_q4_k_f32x_t64_dxil.h") && \
                                           __has_include("ggml_d3d12_mmv_q4_k_f32x_t128_dxil.h")
             #define XLLAMA_D3D12_HAS_F32X 1
             #include "ggml_d3d12_gemm_q4_0_f32x_dxil.h"
             #include "ggml_d3d12_gemm_q4_k_f32x_dxil.h"
             #include "ggml_d3d12_gemm_q4_k_f32x_n16_dxil.h"
+            #include "ggml_d3d12_gemm_q4_k_f32x_n32_dxil.h"
             #include "ggml_d3d12_gemm_q4_k_f32x_n8_dxil.h"
             #include "ggml_d3d12_mmv_q4_0_f32x_t128_dxil.h"
             #include "ggml_d3d12_mmv_q4_0_f32x_t64_dxil.h"
@@ -1092,10 +1097,12 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
             __has_include("ggml_d3d12_mmv_q6_k_f32x_t128_dxil.h") && \
             __has_include("ggml_d3d12_gemm_q6_k_f32x_dxil.h") && \
             __has_include("ggml_d3d12_gemm_q6_k_f32x_n8_dxil.h") && \
-            __has_include("ggml_d3d12_gemm_q6_k_f32x_n16_dxil.h")
+            __has_include("ggml_d3d12_gemm_q6_k_f32x_n16_dxil.h") && \
+            __has_include("ggml_d3d12_gemm_q6_k_f32x_n32_dxil.h")
             #define XLLAMA_D3D12_HAS_Q6K_F32X 1
             #include "ggml_d3d12_gemm_q6_k_f32x_dxil.h"
             #include "ggml_d3d12_gemm_q6_k_f32x_n16_dxil.h"
+            #include "ggml_d3d12_gemm_q6_k_f32x_n32_dxil.h"
             #include "ggml_d3d12_gemm_q6_k_f32x_n8_dxil.h"
             #include "ggml_d3d12_mmv_q6_k_f32x_t128_dxil.h"
             #include "ggml_d3d12_mmv_q6_k_f32x_t64_dxil.h"
@@ -1157,12 +1164,14 @@ struct Gpu {
     ComPtr<ID3D12PipelineState> pso_gemm_q40_f32x, pso_mmv_q40_f32x[2];
     ComPtr<ID3D12PipelineState> pso_gemm_q4k_f32x, pso_mmv_q4k_f32x[2];
     std::uint64_t pso_guard = 0;
-    ComPtr<ID3D12PipelineState> pso_gemm_q4k_n8, pso_gemm_q4k_n16;
+    ComPtr<ID3D12PipelineState> pso_gemm_q4k_n8, pso_gemm_q4k_n16, pso_gemm_q4k_n32;
     ComPtr<ID3D12PipelineState> pso_gemm_q6k_f32x, pso_mmv_q6k_f32x[2];
-    ComPtr<ID3D12PipelineState> pso_gemm_q6k_n8, pso_gemm_q6k_n16;
+    ComPtr<ID3D12PipelineState> pso_gemm_q6k_n8, pso_gemm_q6k_n16, pso_gemm_q6k_n32;
     bool f32x_gemm_q4k_n8_ready = false, f32x_gemm_q4k_n16_ready = false;
+    bool f32x_gemm_q4k_n32_ready = false;
     bool f32x_gemm_q6k_ready = false;
     bool f32x_gemm_q6k_n8_ready = false, f32x_gemm_q6k_n16_ready = false;
+    bool f32x_gemm_q6k_n32_ready = false;
     bool f32x_mmv_q6k_ready[2] = {false, false};
     ComPtr<ID3D12PipelineState> pso_ln, pso_gelu, pso_mulbcast, pso_addbcast, pso_mulbcast_tok;
     bool ln_ready = false, gelu_ready = false, mulbcast_ready = false, addbcast_ready = false;
@@ -1174,8 +1183,9 @@ struct Gpu {
     ComPtr<ID3D12PipelineState> pso_upscale;
     bool upscale_ready = false;
     ComPtr<ID3D12PipelineState> pso_gemm_q80_f32x, pso_mmv_q80_f32x[2];
-    ComPtr<ID3D12PipelineState> pso_gemm_q80_n8, pso_gemm_q80_n16;
+    ComPtr<ID3D12PipelineState> pso_gemm_q80_n8, pso_gemm_q80_n16, pso_gemm_q80_n32;
     bool f32x_gemm_q80_n8_ready = false, f32x_gemm_q80_n16_ready = false;
+    bool f32x_gemm_q80_n32_ready = false;
     ComPtr<ID3D12PipelineState> pso_gemm_f16_f32x, pso_mmv_f16_f32x[2];
     // P1.2: transposed float4-LDS GEMM variants, behind d3d12-gemm-v2.txt.
     bool gemm_v2 = false;
@@ -1315,11 +1325,14 @@ int f32x_gemm_cols_for(const Gpu& g, ggml_type wt, std::int64_t ncols) {
             return 0;
         const bool n8 = g.f32x_gemm_q80_n8_ready;
         const bool n16 = g.f32x_gemm_q80_n16_ready;
+        const bool n32 = g.f32x_gemm_q80_n32_ready;
         const bool n64 = g.f32x_gemm_q80_ready;
         if (ncols <= 8)
             return n8 ? 8 : (n16 ? 16 : (n64 ? 64 : 0));
         if (ncols <= 16)
             return n16 ? 16 : (n64 ? 64 : 0);
+        if (ncols <= 32)
+            return n32 ? 32 : (n64 ? 64 : 0);
         return n64 ? 64 : 0;
     }
     if (wt != GGML_TYPE_Q4_K && wt != GGML_TYPE_Q6_K)
@@ -1330,17 +1343,16 @@ int f32x_gemm_cols_for(const Gpu& g, ggml_type wt, std::int64_t ncols) {
         return 0;
     const bool n8 = wt == GGML_TYPE_Q4_K ? g.f32x_gemm_q4k_n8_ready : g.f32x_gemm_q6k_n8_ready;
     const bool n16 = wt == GGML_TYPE_Q4_K ? g.f32x_gemm_q4k_n16_ready : g.f32x_gemm_q6k_n16_ready;
+    const bool n32 = wt == GGML_TYPE_Q4_K ? g.f32x_gemm_q4k_n32_ready : g.f32x_gemm_q6k_n32_ready;
     const bool n64 = wt == GGML_TYPE_Q4_K ? g.f32x_gemm_q4k_ready : g.f32x_gemm_q6k_ready;
     if (ncols <= 8)
         return n8 ? 8 : (n16 ? 16 : (n64 ? 64 : 0));
-    // Measured on the One S (selftest 182, GB/s): Q4_K 16-tile 7.2 vs
-    // 64-tile 2.65 at 64 cols; Q6_K 16-tile 5.5 is 4.5x below its own
-    // theoretical rate, so the 64-tile wins as soon as it covers <=64
-    // columns with one weight read (ncols >= 17). Q4_K keeps the 16-tile
-    // through 32 columns (1.39 ms at ncols=31 vs 2.0 ms for the 64-tile).
-    const bool q6 = wt == GGML_TYPE_Q6_K;
-    if (ncols <= (q6 ? 16 : 32))
+    if (ncols <= 16)
         return n16 ? 16 : (n64 ? 64 : 0);
+    // A 32-column tile keeps 256 threads and turns 17..32 columns into one
+    // weight read (the 16-tile needs two); above 32 the 64-col tile wins.
+    if (ncols <= 32)
+        return n32 ? 32 : (n64 ? 64 : 0);
     return n64 ? 64 : 0;
 }
 
@@ -1363,10 +1375,10 @@ ID3D12PipelineState* create_raw_pso(Gpu& g, const void* blob, std::size_t size) 
 #ifdef XLLAMA_D3D12_HAS_F32X
 // Index: 0 mmv64, 1 mmv128, 2 n8, 3 n16, 4 gemm64.
 ID3D12PipelineState** raw_f32x_cache(ggml_type type) {
-    static ID3D12PipelineState* q4k[5] = {};
-    static ID3D12PipelineState* q6k[5] = {};
-    static ID3D12PipelineState* q80[5] = {};
-    static ID3D12PipelineState* f16[5] = {};
+    static ID3D12PipelineState* q4k[6] = {};
+    static ID3D12PipelineState* q6k[6] = {};
+    static ID3D12PipelineState* q80[6] = {};
+    static ID3D12PipelineState* f16[6] = {};
     switch (type) {
     case GGML_TYPE_Q4_K: return q4k;
     case GGML_TYPE_Q6_K: return q6k;
@@ -1389,6 +1401,7 @@ bool raw_f32x_pso(Gpu& g, ggml_type type, int idx, ID3D12PipelineState** out) {
         case 1: blob = kGgmlD3d12MmvQ4KF32xT128Dxil; size = kGgmlD3d12MmvQ4KF32xT128DxilSize; break;
         case 2: blob = kGgmlD3d12GemmQ4KF32xN8Dxil; size = kGgmlD3d12GemmQ4KF32xN8DxilSize; break;
         case 3: blob = kGgmlD3d12GemmQ4KF32xN16Dxil; size = kGgmlD3d12GemmQ4KF32xN16DxilSize; break;
+        case 5: blob = kGgmlD3d12GemmQ4KF32xN32Dxil; size = kGgmlD3d12GemmQ4KF32xN32DxilSize; break;
         default: blob = kGgmlD3d12GemmQ4KF32xDxil; size = kGgmlD3d12GemmQ4KF32xDxilSize; break;
         }
     } else if (type == GGML_TYPE_Q6_K) {
@@ -1398,6 +1411,7 @@ bool raw_f32x_pso(Gpu& g, ggml_type type, int idx, ID3D12PipelineState** out) {
         case 1: blob = kGgmlD3d12MmvQ6KF32xT128Dxil; size = kGgmlD3d12MmvQ6KF32xT128DxilSize; break;
         case 2: blob = kGgmlD3d12GemmQ6KF32xN8Dxil; size = kGgmlD3d12GemmQ6KF32xN8DxilSize; break;
         case 3: blob = kGgmlD3d12GemmQ6KF32xN16Dxil; size = kGgmlD3d12GemmQ6KF32xN16DxilSize; break;
+        case 5: blob = kGgmlD3d12GemmQ6KF32xN32Dxil; size = kGgmlD3d12GemmQ6KF32xN32DxilSize; break;
         default: blob = kGgmlD3d12GemmQ6KF32xDxil; size = kGgmlD3d12GemmQ6KF32xDxilSize; break;
         }
         #else
@@ -1417,6 +1431,12 @@ bool raw_f32x_pso(Gpu& g, ggml_type type, int idx, ID3D12PipelineState** out) {
         case 3:
             #ifdef XLLAMA_D3D12_HAS_Q80_NARROW
             blob = kGgmlD3d12GemmQ8_0F32xN16Dxil; size = kGgmlD3d12GemmQ8_0F32xN16DxilSize; break;
+            #else
+            return false;
+            #endif
+        case 5:
+            #ifdef XLLAMA_D3D12_HAS_Q80_NARROW
+            blob = kGgmlD3d12GemmQ8_0F32xN32Dxil; size = kGgmlD3d12GemmQ8_0F32xN32DxilSize; break;
             #else
             return false;
             #endif
@@ -1982,6 +2002,9 @@ bool init_gpu(Gpu& g) {
         g.f32x_gemm_q4k_n16_ready =
             make_named(kGgmlD3d12GemmQ4KF32xN16Dxil, kGgmlD3d12GemmQ4KF32xN16DxilSize,
                        "gemm_q4_k_f32x_n16", g.pso_gemm_q4k_n16);
+        g.f32x_gemm_q4k_n32_ready =
+            make_named(kGgmlD3d12GemmQ4KF32xN32Dxil, kGgmlD3d12GemmQ4KF32xN32DxilSize,
+                       "gemm_q4_k_f32x_n32", g.pso_gemm_q4k_n32);
         log_output(std::string("[xllama] d3d12: q4k pso after narrow gemm=") +
                    (g.pso_gemm_q4k_f32x ? "1" : "0") + " mmv64=" +
                    (g.pso_mmv_q4k_f32x[0] ? "1" : "0") + " mmv128=" +
@@ -2029,6 +2052,9 @@ bool init_gpu(Gpu& g) {
         g.f32x_gemm_q6k_n16_ready =
             make_named(kGgmlD3d12GemmQ6KF32xN16Dxil, kGgmlD3d12GemmQ6KF32xN16DxilSize,
                        "gemm_q6_k_f32x_n16", g.pso_gemm_q6k_n16);
+        g.f32x_gemm_q6k_n32_ready =
+            make_named(kGgmlD3d12GemmQ6KF32xN32Dxil, kGgmlD3d12GemmQ6KF32xN32DxilSize,
+                       "gemm_q6_k_f32x_n32", g.pso_gemm_q6k_n32);
             #endif
             #ifdef XLLAMA_D3D12_HAS_VISION_MM
         if (g.vision) {
@@ -2102,13 +2128,16 @@ bool init_gpu(Gpu& g) {
             g.f32x_gemm_q80_n16_ready =
                 make_q80_n(kGgmlD3d12GemmQ8_0F32xN16Dxil, kGgmlD3d12GemmQ8_0F32xN16DxilSize,
                            "gemm_q8_0_n16", g.pso_gemm_q80_n16);
+            g.f32x_gemm_q80_n32_ready =
+                make_q80_n(kGgmlD3d12GemmQ8_0F32xN32Dxil, kGgmlD3d12GemmQ8_0F32xN32DxilSize,
+                           "gemm_q8_0_n32", g.pso_gemm_q80_n32);
             #endif
         }
             #endif
         // The dispatch binds the raw caches; creating them on first use put
         // ~0.5 s of driver compile inside the first prefill (record_ms 458 on
         // the 183). Pay it in the load phase instead.
-        for (int i = 0; i < 5; ++i) {
+        for (int i = 0; i < 6; ++i) {
             ID3D12PipelineState* p = nullptr;
             raw_f32x_pso(g, GGML_TYPE_Q4_K, i, &p);
             raw_f32x_pso(g, GGML_TYPE_Q6_K, i, &p);
@@ -3808,7 +3837,7 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                 if (fx) {
                     if (fx_q4k) {
                         const int idx = fx_cols == 8 ? 2 : fx_cols == 16 ? 3
-                                        : fx_cols == 64 ? 4 : wide;
+                                        : fx_cols == 32 ? 5 : fx_cols == 64 ? 4 : wide;
                         ID3D12PipelineState* pso = nullptr;
                         if (!raw_f32x_pso(g, GGML_TYPE_Q4_K, idx, &pso)) {
                             missing_pso = true;
@@ -3817,7 +3846,7 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         cl->SetPipelineState(pso);
                     } else if (w->type == GGML_TYPE_Q6_K) {
                         const int idx = fx_cols == 8 ? 2 : fx_cols == 16 ? 3
-                                        : fx_cols == 64 ? 4 : wide;
+                                        : fx_cols == 32 ? 5 : fx_cols == 64 ? 4 : wide;
                         ID3D12PipelineState* pso = nullptr;
                         if (!raw_f32x_pso(g, GGML_TYPE_Q6_K, idx, &pso)) {
                             missing_pso = true;
@@ -3827,7 +3856,7 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                     }
                     else if (w->type == GGML_TYPE_Q8_0) {
                         const int idx = fx_cols == 8 ? 2 : fx_cols == 16 ? 3
-                                        : fx_cols == 64 ? 4 : wide;
+                                        : fx_cols == 32 ? 5 : fx_cols == 64 ? 4 : wide;
                         ID3D12PipelineState* pso = nullptr;
                         if (!raw_f32x_pso(g, GGML_TYPE_Q8_0, idx, &pso)) {
                             missing_pso = true;

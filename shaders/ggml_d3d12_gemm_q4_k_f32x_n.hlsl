@@ -20,6 +20,8 @@
 #define RPT 2
 #elif COLS_TILE == 16
 #define RPT 4
+#elif COLS_TILE == 32
+#define RPT 8
 #else
 #error unsupported COLS_TILE
 #endif

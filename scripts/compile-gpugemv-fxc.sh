@@ -126,7 +126,7 @@ done
 compile_one "$ROOT/shaders/ggml_d3d12_gemm_q6_k_f32x.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_gemm_q6_k_f32x_dxil.h" \
 	"shaders/ggml_d3d12_gemm_q6_k_f32x.hlsl" "kGgmlD3d12GemmQ6KF32xDxil"
-for cols in 8 16; do
+for cols in 8 16 32; do
 	compile_one "$ROOT/shaders/ggml_d3d12_gemm_q4_k_f32x_n.hlsl" \
 		"$ROOT/shaders/generated/ggml_d3d12_gemm_q4_k_f32x_n${cols}_dxil.h" \
 		"shaders/ggml_d3d12_gemm_q4_k_f32x_n.hlsl -D COLS_TILE=${cols}" \
@@ -149,7 +149,7 @@ done
 compile_one "$ROOT/shaders/ggml_d3d12_gemm_q8_0.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_gemm_q8_0_dxil.h" \
 	"shaders/ggml_d3d12_gemm_q8_0.hlsl" "kGgmlD3d12GemmQ80Dxil"
-for cols in 8 16; do
+for cols in 8 16 32; do
 	compile_one "$ROOT/shaders/ggml_d3d12_gemm_q8_0_f32x_n.hlsl" \
 		"$ROOT/shaders/generated/ggml_d3d12_gemm_q8_0_f32x_n${cols}_dxil.h" \
 		"shaders/ggml_d3d12_gemm_q8_0_f32x_n.hlsl -D COLS_TILE=${cols}" \

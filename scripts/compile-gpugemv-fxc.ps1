@@ -181,7 +181,7 @@ foreach ($threads in @(64, 128)) {
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q6_k_f32x.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_gemm_q6_k_f32x_dxil.h") `
     -Source "shaders/ggml_d3d12_gemm_q6_k_f32x.hlsl" -Symbol "kGgmlD3d12GemmQ6KF32xDxil" -FastMath
-foreach ($cols in @(8, 16)) {
+foreach ($cols in @(8, 16, 32)) {
     Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q4_k_f32x_n.hlsl") `
         -Out (Join-Path $Generated "ggml_d3d12_gemm_q4_k_f32x_n$cols`_dxil.h") `
         -Source "shaders/ggml_d3d12_gemm_q4_k_f32x_n.hlsl -D COLS_TILE=$cols" `
@@ -206,7 +206,7 @@ foreach ($threads in @(64, 128)) {
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q8_0.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_gemm_q8_0_dxil.h") `
     -Source "shaders/ggml_d3d12_gemm_q8_0.hlsl" -Symbol "kGgmlD3d12GemmQ80Dxil" -FastMath
-foreach ($cols in @(8, 16)) {
+foreach ($cols in @(8, 16, 32)) {
     Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q8_0_f32x_n.hlsl") `
         -Out (Join-Path $Generated "ggml_d3d12_gemm_q8_0_f32x_n$cols`_dxil.h") `
         -Source "shaders/ggml_d3d12_gemm_q8_0_f32x_n.hlsl -D COLS_TILE=$cols" `
