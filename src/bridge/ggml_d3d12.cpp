@@ -4476,7 +4476,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 o.fa_splits =
                     split_ok
                         ? static_cast<std::uint32_t>(std::min<std::int64_t>(
-                              8, std::max<std::int64_t>(2, (k->ne[1] + 511) / 512)))
+                              8, std::max<std::int64_t>(2, (k->ne[1] + 255) / 256)))
                         : 0;
             }
             // No CPU pack: submit_ops binds Q/K/V/mask as their tensor VAs.
