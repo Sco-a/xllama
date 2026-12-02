@@ -429,18 +429,70 @@ bool vision_generate(const VisionRequest& request, VisionResult* result) {
         }
         const bool trace = d3d12_flag_enabled(read_local_text("d3d12-vision-oplog.txt"));
         const int n_vocab = llama_vocab_n_tokens(r.state.vocab);
+        // reasoning_effort: resolve the template's delimiters to single token
+        // ids, exactly as Session::generate does. Anything else leaves the cap
+        // off (the reply still splits on text).
+        llama_token reasoning_open = -1;
+        llama_token reasoning_close = -1;
+        if (request.reasoning_budget > 0 && !request.reasoning_open_tag.empty() &&
+            !request.reasoning_close_tag.empty()) {
+            const auto one = [&](const std::string& text) -> llama_token {
+                llama_token id = -1;
+                if (llama_tokenize(r.state.vocab, text.c_str(), static_cast<int32_t>(text.size()),
+                                   &id, 1, false, true) != 1)
+                    return -1;
+                return id;
+            };
+            reasoning_open = one(request.reasoning_open_tag);
+            reasoning_close = one(request.reasoning_close_tag);
+            if (reasoning_open < 0 || reasoning_close < 0) {
+                log_output(
+                    "[xllama] vision: reasoning delimiters are not single tokens; cap off\n");
+                reasoning_open = -1;
+                reasoning_close = -1;
+            }
+        }
+        const bool reasoning_cap =
+            request.reasoning_budget > 0 && reasoning_open >= 0 && reasoning_close >= 0;
+        // The template's generation prompt ends at [/INST]: the model emits
+        // its own opener, so the budget starts outside the block.
+        bool in_reasoning = false;
+        int reasoning_tokens = 0;
         log_output("[xllama] vision: sample\n");
+        const int n_prompt = static_cast<int>(n_past);
         std::chrono::steady_clock::time_point t_first{};
         int n_out = 0;
+        bool aborted = false;
         for (int i = 0; i < budget; ++i) {
+            if (request.abort_flag && request.abort_flag->load()) {
+                aborted = true;
+                break;
+            }
+            const bool force_close =
+                reasoning_cap && in_reasoning && reasoning_tokens >= request.reasoning_budget;
             const llama_token tok =
-                llama_sampler_sample(r.state.sampler.get(), r.state.ctx.get(), -1);
+                force_close ? reasoning_close
+                            : llama_sampler_sample(r.state.sampler.get(), r.state.ctx.get(), -1);
             llama_sampler_accept(r.state.sampler.get(), tok);
             if (llama_vocab_is_eog(r.state.vocab, tok))
                 break;
             std::string piece;
             append_piece(piece, r.state.vocab, tok);
             out += piece;
+            if (request.on_token)
+                request.on_token(piece);
+            if (reasoning_cap) {
+                if (tok == reasoning_open) {
+                    if (!in_reasoning) {
+                        in_reasoning = true;
+                        reasoning_tokens = 0;
+                    }
+                } else if (tok == reasoning_close) {
+                    in_reasoning = false;
+                } else if (in_reasoning) {
+                    ++reasoning_tokens;
+                }
+            }
             if (n_out == 0) {
                 t_first = std::chrono::steady_clock::now();
                 const double ttft = elapsed_ms(t_begin, t_first);
@@ -502,8 +554,9 @@ bool vision_generate(const VisionRequest& request, VisionResult* result) {
             const double ms = n_out > 1 ? elapsed_ms(t_first, t_end) : 0.0;
             char msg[160];
             std::snprintf(msg, sizeof(msg),
-                          "[xllama] vision: decode tokens=%d ms=%.0f tok_s=%.2f\n", n_out, ms,
-                          ms > 0.0 ? static_cast<double>(n_out - 1) * 1000.0 / ms : 0.0);
+                          "[xllama] vision: decode tokens=%d ms=%.0f tok_s=%.2f%s\n", n_out, ms,
+                          ms > 0.0 ? static_cast<double>(n_out - 1) * 1000.0 / ms : 0.0,
+                          aborted ? " aborted=1" : "");
             log_output(msg);
         }
         {
@@ -512,6 +565,9 @@ bool vision_generate(const VisionRequest& request, VisionResult* result) {
         }
         result->text = std::move(out);
         result->error.clear();
+        result->n_prompt = n_prompt;
+        result->n_generated = n_out;
+        result->hit_limit = n_out >= budget;
         result->ok = true;
         return true;
     } catch (const std::exception& e) {
@@ -523,6 +579,28 @@ bool vision_generate(const VisionRequest& request, VisionResult* result) {
     } catch (...) {
         return set_err("vision generation failed (unknown exception)");
     }
+}
+
+const void* vision_llama_model() {
+    VisionRuntime& r = runtime();
+    std::lock_guard<std::mutex> lock(r.mu);
+    return r.ready.load(std::memory_order_acquire) && r.state.model ? r.state.model.get() : nullptr;
+}
+
+int vision_context_size() {
+    VisionRuntime& r = runtime();
+    std::lock_guard<std::mutex> lock(r.mu);
+    return r.ready.load(std::memory_order_acquire) ? r.state.n_ctx : 0;
+}
+
+int vision_count_tokens(const std::string& text) {
+    VisionRuntime& r = runtime();
+    std::lock_guard<std::mutex> lock(r.mu);
+    if (!r.ready.load(std::memory_order_acquire) || !r.state.vocab)
+        return 0;
+    const int32_t n = llama_tokenize(r.state.vocab, text.c_str(), static_cast<int32_t>(text.size()),
+                                     nullptr, 0, true, true);
+    return n < 0 ? -n : n;
 }
 
 void vision_unload() {
@@ -554,6 +632,18 @@ bool vision_generate(const VisionRequest&, VisionResult* result) {
         result->error = "vision support is not compiled in (XLLAMA_USE_MTMD is undefined)";
     }
     return false;
+}
+
+const void* vision_llama_model() {
+    return nullptr;
+}
+
+int vision_context_size() {
+    return 0;
+}
+
+int vision_count_tokens(const std::string&) {
+    return 0;
 }
 
 void vision_unload() {}

@@ -1405,79 +1405,15 @@ std::string chat_reply_json(const ChatResponse& response, const std::string& mod
             .Stringify());
 }
 
-// Generates, parses and answers one tool proposal. With |sse| the stream is
-// already open, so a failure is an SSE error event and the return is empty;
-// without it, the return is the JSON response.
-std::string write_tool_proposal(::xllama::GenerateParams& gp, const ::xllama::ToolRequest& request,
-                                const std::vector<::xllama::ChatMessage>& messages,
-                                ::xllama::Session* session, const std::string& model, bool thinking,
-                                const ::xllama::ChatFormat* fmt,
-                                ::xllama::ApiActivity::Ticket& ticket, const char*& status,
-                                std::chrono::steady_clock::time_point started,
-                                ::xllama::ReasoningTokenCounter& reasoning_tokens, ChatStream* sse,
-                                const std::atomic<bool>& abort, const ChatResponse& response) {
-    using Clock = std::chrono::steady_clock;
+// The parsed proposal's final message (content, tool calls, finish reason)
+// and, when streaming, its one delta. Reasoning already streamed is omitted
+// here so the client does not receive it twice.
+std::string write_tool_reply(const ::xllama::InferenceResult& generated,
+                             const ::xllama::ChoiceAssembly& assembly, const std::string& model,
+                             int n_reasoning, bool streamed_reasoning, ChatStream* sse,
+                             const char*& status, const ChatResponse& response) {
     const bool native = native_wire(response);
     const bool stream = sse != nullptr;
-    const auto prepared = Clock::now();
-    // The proposal is parsed only after the full generation (the tool call is
-    // at the end), but the reasoning must not wait for it: stream the [THINK]
-    // block as it is produced, through the same splitter plain chat uses. The
-    // final message then omits the reasoning to avoid sending it twice.
-    bool streamed_reasoning = false;
-    std::optional<::xllama::ThinkingStreamSplitter> splitter;
-    const auto previous_token = gp.on_token;
-    if (stream && fmt != nullptr && fmt->strip_thinking_content) {
-        splitter.emplace(fmt->reasoning_prefill());
-        gp.on_token = [&](std::string_view piece) {
-            if (previous_token)
-                previous_token(piece);
-            const ::xllama::ThinkingSplit split = splitter->push(piece);
-            if (!split.reasoning.empty()) {
-                streamed_reasoning = true;
-                sse->write_delta(split.reasoning, /*reasoning=*/true);
-            }
-        };
-    }
-    const ::xllama::InferenceResult generated = session->generate(gp);
-    if (splitter) {
-        const ::xllama::ThinkingSplit tail = splitter->finish();
-        if (!tail.reasoning.empty()) {
-            streamed_reasoning = true;
-            sse->write_delta(tail.reasoning, /*reasoning=*/true);
-        }
-    }
-    const auto generated_at = Clock::now();
-    ticket.tokens(generated.n_prompt, generated.n_eval);
-    if (!generated.success) {
-        status = "500 Internal Server Error";
-        if (stream) {
-            sse->write_error("generation failed: " + generated.error_msg);
-            return {};
-        }
-        return error_json("generation failed: " + generated.error_msg);
-    }
-    if (stream && abort.load()) {
-        // The client left mid-decode: nobody reads the parsed reply.
-        status = "200 OK";
-        return {};
-    }
-    const bool hit_cap = generated.hit_token_limit(gp.n_predict);
-    const ::xllama::ToolParseResult parsed = ::xllama::parse_tool_generation(
-        session->resident_llama_model(), thinking, "", messages, request.tools, request.choice,
-        request.forced_name, generated.output_text, hit_cap);
-    const auto parsed_at = Clock::now();
-    const auto elapsed_us = [](Clock::time_point begin, Clock::time_point end) {
-        return std::chrono::duration_cast<std::chrono::microseconds>(end - begin).count();
-    };
-    ::xllama::log_output(
-        "[xllama] api: tool_proposal prepare_us=" + std::to_string(elapsed_us(started, prepared)) +
-        " generate_us=" + std::to_string(elapsed_us(prepared, generated_at)) +
-        " parse_us=" + std::to_string(elapsed_us(generated_at, parsed_at)) + "\n");
-    const ::xllama::ChoiceAssembly assembly = ::xllama::assemble_choice(
-        generated.output_text, parsed.content, parsed.calls, hit_cap, thinking, parsed.reasoning);
-    const int n_reasoning = reasoning_tokens.count(thinking, parsed.reasoning);
-
     // Native Ollama content is always a string (empty beside tool calls), its
     // reasoning is `thinking`, and a call's arguments are an object.
     JsonObject message;
@@ -1539,6 +1475,96 @@ std::string write_tool_proposal(::xllama::GenerateParams& gp, const ::xllama::To
     return {};
 }
 
+// Generates, parses and answers one tool proposal. With |sse| the stream is
+// already open, so a failure is an SSE error event and the return is empty;
+// without it, the return is the JSON response.
+std::string write_tool_proposal(::xllama::GenerateParams& gp, const ::xllama::ToolRequest& request,
+                                const std::vector<::xllama::ChatMessage>& messages,
+                                ::xllama::Session* session, const std::string& model, bool thinking,
+                                const ::xllama::ChatFormat* fmt,
+                                ::xllama::ApiActivity::Ticket& ticket, const char*& status,
+                                std::chrono::steady_clock::time_point started,
+                                ::xllama::ReasoningTokenCounter& reasoning_tokens, ChatStream* sse,
+                                const std::atomic<bool>& abort, const ChatResponse& response) {
+    using Clock = std::chrono::steady_clock;
+    const bool stream = sse != nullptr;
+    const auto prepared = Clock::now();
+    // The proposal is parsed only after the full generation (the tool call is
+    // at the end), but the reasoning must not wait for it: stream the [THINK]
+    // block as it is produced, through the same splitter plain chat uses. The
+    // final message then omits the reasoning to avoid sending it twice.
+    bool streamed_reasoning = false;
+    std::optional<::xllama::ThinkingStreamSplitter> splitter;
+    const auto previous_token = gp.on_token;
+    if (stream && fmt != nullptr && fmt->strip_thinking_content) {
+        splitter.emplace(fmt->reasoning_prefill());
+        gp.on_token = [&](std::string_view piece) {
+            if (previous_token)
+                previous_token(piece);
+            const ::xllama::ThinkingSplit split = splitter->push(piece);
+            if (!split.reasoning.empty()) {
+                streamed_reasoning = true;
+                sse->write_delta(split.reasoning, /*reasoning=*/true);
+            }
+        };
+    }
+    const ::xllama::InferenceResult generated = session->generate(gp);
+    if (splitter) {
+        const ::xllama::ThinkingSplit tail = splitter->finish();
+        if (!tail.reasoning.empty()) {
+            streamed_reasoning = true;
+            sse->write_delta(tail.reasoning, /*reasoning=*/true);
+        }
+    }
+    const auto generated_at = Clock::now();
+    ticket.tokens(generated.n_prompt, generated.n_eval);
+    if (!generated.success) {
+        status = "500 Internal Server Error";
+        if (stream) {
+            sse->write_error("generation failed: " + generated.error_msg);
+            return {};
+        }
+        return error_json("generation failed: " + generated.error_msg);
+    }
+    if (stream && abort.load()) {
+        // The client left mid-decode: nobody reads the parsed reply.
+        status = "200 OK";
+        return {};
+    }
+    const bool hit_cap = generated.hit_token_limit(gp.n_predict);
+    const ::xllama::ToolParseResult parsed = ::xllama::parse_tool_generation(
+        session->resident_llama_model(), thinking, "", messages, request.tools, request.choice,
+        request.forced_name, generated.output_text, hit_cap);
+    const auto parsed_at = Clock::now();
+    const auto elapsed_us = [](Clock::time_point begin, Clock::time_point end) {
+        return std::chrono::duration_cast<std::chrono::microseconds>(end - begin).count();
+    };
+    ::xllama::log_output(
+        "[xllama] api: tool_proposal prepare_us=" + std::to_string(elapsed_us(started, prepared)) +
+        " generate_us=" + std::to_string(elapsed_us(prepared, generated_at)) +
+        " parse_us=" + std::to_string(elapsed_us(generated_at, parsed_at)) + "\n");
+    const ::xllama::ChoiceAssembly assembly = ::xllama::assemble_choice(
+        generated.output_text, parsed.content, parsed.calls, hit_cap, thinking, parsed.reasoning);
+    const int n_reasoning = reasoning_tokens.count(thinking, parsed.reasoning);
+    return write_tool_reply(generated, assembly, model, n_reasoning, streamed_reasoning, sse,
+                            status, response);
+}
+
+// The template renders the system prompt as part of the transcript; when the
+// client omits one, the app's default keeps the tool schema and the model's
+// reasoning instructions in the same place plain chat puts them.
+void ensure_system_message(std::vector<::xllama::ChatMessage>& messages, const std::string& model,
+                           bool coding, bool thinking) {
+    for (const ::xllama::ChatMessage& message : messages) {
+        if (message.role == ::xllama::ChatRole::System)
+            return;
+    }
+    ::xllama::ChatMessage system;
+    system.role = ::xllama::ChatRole::System;
+    system.content = ::xllama::default_system_for(model, coding, thinking);
+    messages.insert(messages.begin(), std::move(system));
+}
+
 // Client-side tool proposal. The process does not run the tool. One generate,
 // constrained by the template's own grammar (ADR 0005), then its parser. KV reuse stays off: the
 // schema lives in the template's system prefix, so a pinned plain-chat prefix would be wrong.
@@ -1552,19 +1578,7 @@ std::string handle_tool_proposal_locked(JsonObject const& root, ::xllama::ToolRe
                                         const ChatResponse& response) {
     using Clock = std::chrono::steady_clock;
     const auto started = Clock::now();
-    bool has_system = false;
-    for (const ::xllama::ChatMessage& message : request.messages) {
-        if (message.role == ::xllama::ChatRole::System) {
-            has_system = true;
-            break;
-        }
-    }
-    if (!has_system) {
-        ::xllama::ChatMessage system;
-        system.role = ::xllama::ChatRole::System;
-        system.content = ::xllama::default_system_for(model, model_is_coding, thinking);
-        request.messages.insert(request.messages.begin(), std::move(system));
-    }
+    ensure_system_message(request.messages, model, model_is_coding, thinking);
 
     ::xllama::GenerateParams gp;
     gp.reuse_kv = false;
@@ -1679,17 +1693,6 @@ std::string handle_chat_locked(JsonObject const& root, const std::string& body, 
         status = "400 Bad Request";
         return error_json(vision.error);
     }
-    const auto has_schema = [&root](const wchar_t* key) {
-        if (!root.HasKey(key))
-            return false;
-        const auto value = root.GetNamedValue(key);
-        return value.ValueType() == JsonValueType::Array && value.GetArray().Size() > 0;
-    };
-    if (vision.present && (native || has_schema(L"tools") || has_schema(L"functions"))) {
-        status = "400 Bad Request";
-        return error_json("images are not supported with tool calls or the native Ollama wire; "
-                          "send the image on /v1/chat/completions without tools");
-    }
     // A tool proposal is parsed here and executed by the client. This process
     // does not run tools. Plain chat (no schema, empty tools, tool_choice none)
     // stays on ChatFormat below. A native transcript that replays tool calls
@@ -1732,8 +1735,10 @@ std::string handle_chat_locked(JsonObject const& root, const std::string& body, 
             ollama_chat_json(response, model, JsonObject{}, L"unload").Stringify());
     }
 
-    // OpenAI multimodal: one image_url part moves this request off the text
-    // Session and onto the mtmd bridge. No image: the path below is unchanged.
+    // Multimodal chat: one image part moves this request off the text Session
+    // and onto the mtmd bridge. Tool proposals share it: the rendered tool
+    // prompt keeps the media marker in the last user turn, and the complete
+    // reply goes through the same parser once generation ends.
     if (vision.present) {
         const auto catalogue = ::xllama::LoadModelManifest();
         const auto* entry =
@@ -1742,7 +1747,7 @@ std::string handle_chat_locked(JsonObject const& root, const std::string& body, 
             status = "400 Bad Request";
             return error_json("model '" + model + "' has no vision projector");
         }
-        if (::xllama::model_is_smolvlm(model))
+        if (::xllama::model_is_smolvlm(model) && !proposal)
             move_media_marker_first(vision.user);
         const std::wstring mmproj_rel = ::xllama::manifest_mmproj_file(*entry);
         const std::string model_dir = ::xllama::resolve_model_path(model);
@@ -1758,8 +1763,9 @@ std::string handle_chat_locked(JsonObject const& root, const std::string& body, 
             return error_json("mmproj not provisioned for '" + model +
                               "'; download or bundle it first");
         }
+        const ::xllama::CatalogueSessionPolicy policy = catalogue_session_policy(model);
         const ::xllama::ApiTokenLimit limit =
-            read_max_tokens(root, ::xllama::CatalogueSessionParams(model).n_ctx);
+            read_max_tokens(root, policy.n_ctx, native != nullptr);
         if (!limit.error.empty()) {
             status = "400 Bad Request";
             return error_json(limit.error);
@@ -1775,44 +1781,168 @@ std::string handle_chat_locked(JsonObject const& root, const std::string& body, 
             status = "500 Internal Server Error";
             return error_json("vision model load failed: " + load_error);
         }
-        ::xllama::VisionRequest vreq;
+        const void* vmodel = ::xllama::vision_llama_model();
+        if (!vmodel) {
+            status = "500 Internal Server Error";
+            return error_json("vision model loaded without a llama model");
+        }
         const ::xllama::ChatFormat vfmt = ::xllama::chat_format_for(model, thinking);
-        vreq.prompt = vfmt.render_prompt(vision.system.empty()
-                                             ? ::xllama::default_system_for(model, false, thinking)
-                                             : vision.system,
-                                         vision.history, vision.user);
+
+        ::xllama::VisionRequest vreq;
         vreq.image = std::move(vision.image);
         vreq.max_tokens = limit.value;
-        ::xllama::VisionResult vres;
-        if (!::xllama::vision_generate(vreq, &vres)) {
-            status = "500 Internal Server Error";
-            return error_json("vision generation failed: " + vres.error);
+        vreq.reasoning_budget = reasoning_budget;
+        vreq.reasoning_open_tag = vfmt.reasoning_open_tag.empty()
+                                      ? std::string(::xllama::kThinkOpenTag)
+                                      : vfmt.reasoning_open_tag;
+        vreq.reasoning_close_tag = vfmt.reasoning_close_tag.empty()
+                                       ? std::string(::xllama::kThinkCloseTag)
+                                       : vfmt.reasoning_close_tag;
+
+        // A tool proposal renders through the GGUF template so the image
+        // marker stays where the client put it; plain vision uses the app's
+        // ChatFormat renderer, unchanged.
+        ::xllama::ToolTemplateFit fit;
+        if (proposal) {
+            ensure_system_message(request.messages, model, policy.coding, thinking);
+            const int vision_ctx = ::xllama::vision_context_size();
+            if (vision_ctx <= 0) {
+                status = "500 Internal Server Error";
+                return error_json("vision context is not available");
+            }
+            try {
+                fit = ::xllama::fit_tool_template(
+                    request.messages, request.tools, vision_ctx, limit.value,
+                    [&](const std::vector<::xllama::ChatMessage>& messages,
+                        const std::vector<::xllama::ToolSpec>& tools) {
+                        return ::xllama::render_tool_prompt(vmodel, thinking, "", messages, tools,
+                                                            request.choice, request.forced_name);
+                    },
+                    [](const std::string& text) { return ::xllama::vision_count_tokens(text); });
+            } catch (const std::bad_alloc&) {
+                throw; // #591: the route handler answers 503, not a 400 naming bad_alloc
+            } catch (const std::exception& ex) {
+                status = "400 Bad Request";
+                return error_json(ex.what());
+            }
+            if (!fit.rendered.ok) {
+                status = "400 Bad Request";
+                return error_json(fit.rendered.error);
+            }
+            if (!fit.fits) {
+                status = "400 Bad Request";
+                const ::xllama::ToolBudgetError overflow = ::xllama::tool_prompt_too_long(
+                    fit.n_tokens, fit.n_tokens_without_tools, limit.value, vision_ctx);
+                return error_json(overflow.message, overflow.code, overflow.param);
+            }
+            if (fit.dropped > 0)
+                ::xllama::log_output("[xllama] api: dropped " + std::to_string(fit.dropped) +
+                                     " oldest message(s) to fit vision n_ctx " +
+                                     std::to_string(vision_ctx) + "\n");
+            vreq.prompt = std::move(fit.rendered.prompt);
+            // The Ministral Jinja has no enable_thinking variable; a request
+            // that turns reasoning off pre-fills the closed block, as the text
+            // tool path does.
+            if (!thinking && vfmt.kind == ::xllama::ChatFormatKind::Mistral)
+                vreq.prompt += "[THINK][/THINK]\n\n";
+        } else {
+            vreq.prompt = vfmt.render_prompt(
+                vision.system.empty() ? ::xllama::default_system_for(model, policy.coding, thinking)
+                                      : vision.system,
+                vision.history, vision.user);
         }
-        // The bridge returns text, not llama tokens. These counts are the same
-        // chars-per-token estimate routing_policy uses elsewhere; they are
-        // reported as usage, never used to trim the prompt or the reply.
-        ChatUsage usage;
-        usage.prompt = ::xllama::estimate_tokens_from_chars(vreq.prompt.size());
-        usage.completion = ::xllama::estimate_tokens_from_chars(vres.text.size());
-        const wchar_t* finish_reason = usage.completion >= limit.value ? L"length" : L"stop";
-        JsonObject message;
-        message.Insert(L"role", JsonValue::CreateStringValue(L"assistant"));
-        message.Insert(L"content", JsonValue::CreateStringValue(winrt::to_hstring(vres.text)));
-        ::xllama::InferenceResult vr;
-        vr.success = true;
-        vr.n_prompt = usage.prompt;
-        vr.n_eval = usage.completion;
+
+        // Every request check is done, so a streamed reply opens its stream
+        // before generation: the keepalive watches the socket through the
+        // image prefill, and a client that leaves aborts it.
+        std::atomic<bool> abort{false};
+        std::unique_ptr<ChatStream> sse;
         if (stream) {
             std::string failed_body;
-            const std::unique_ptr<ChatStream> sse =
-                open_chat_stream(socket, model, nullptr, root, response, status, failed_body);
+            sse = open_chat_stream(socket, model, &abort, root, response, status, failed_body);
             if (!sse)
                 return failed_body;
-            sse->write_delta(vres.text);
-            sse->finish(finish_reason, vr, 0);
-            status = "200 OK";
-            return std::string(); // the stream owns the socket
+            vreq.abort_flag = &abort;
         }
+        ::xllama::ReasoningTokenCounter reasoning_tokens(proposal ? std::string_view{}
+                                                                  : vfmt.reasoning_prefill());
+        bool streamed_reasoning = false;
+        std::optional<::xllama::ThinkingStreamSplitter> splitter;
+        if (stream) {
+            splitter.emplace(proposal ? std::string_view{} : vfmt.reasoning_prefill());
+            vreq.on_token = [&](std::string_view piece) {
+                reasoning_tokens.push(piece);
+                const ::xllama::ThinkingSplit split = splitter->push(piece);
+                if (!split.reasoning.empty()) {
+                    streamed_reasoning = true;
+                    sse->write_delta(split.reasoning, /*reasoning=*/true);
+                }
+                // A proposal may end in a tool call, so its content waits for
+                // the parser; plain vision streams content as it arrives.
+                if (!proposal && !split.content.empty())
+                    sse->write_delta(split.content, /*reasoning=*/false);
+            };
+        } else {
+            vreq.on_token = [&](std::string_view piece) { reasoning_tokens.push(piece); };
+        }
+
+        ::xllama::VisionResult vres;
+        if (!::xllama::vision_generate(vreq, &vres)) {
+            const std::string failed = "vision generation failed: " + vres.error;
+            status = "500 Internal Server Error";
+            if (stream) {
+                sse->write_error(failed);
+                return {};
+            }
+            return error_json(failed);
+        }
+        if (splitter) {
+            const ::xllama::ThinkingSplit tail = splitter->finish();
+            if (!tail.reasoning.empty()) {
+                streamed_reasoning = true;
+                sse->write_delta(tail.reasoning, /*reasoning=*/true);
+            }
+            if (!proposal && !tail.content.empty())
+                sse->write_delta(tail.content, /*reasoning=*/false);
+        }
+        if (stream && abort.load())
+            return {}; // the client left; the stream owns the socket
+
+        ::xllama::InferenceResult vr;
+        vr.success = true;
+        vr.output_text = vres.text;
+        vr.n_prompt = vres.n_prompt;
+        vr.n_eval = vres.n_generated;
+
+        if (proposal) {
+            const ::xllama::ToolParseResult parsed = ::xllama::parse_tool_generation(
+                vmodel, thinking, "", fit.messages, request.tools, request.choice,
+                request.forced_name, vres.text, vres.hit_limit);
+            const ::xllama::ChoiceAssembly assembly =
+                ::xllama::assemble_choice(vres.text, parsed.content, parsed.calls, vres.hit_limit,
+                                          thinking, parsed.reasoning);
+            const int n_reasoning = reasoning_tokens.count(thinking, parsed.reasoning);
+            return write_tool_reply(vr, assembly, model, n_reasoning, streamed_reasoning, sse.get(),
+                                    status, response);
+        }
+
+        const ::xllama::ThinkingSplit split = vfmt.split_output(vres.text);
+        const int n_reasoning = reasoning_tokens.count(thinking, split.reasoning);
+        const wchar_t* finish_reason = vres.hit_limit ? L"length" : L"stop";
+        if (stream) {
+            sse->finish(finish_reason, vr, n_reasoning);
+            status = "200 OK";
+            return {}; // the stream owns the socket
+        }
+        ChatUsage usage;
+        usage.prompt = vres.n_prompt;
+        usage.completion = vres.n_generated;
+        JsonObject message;
+        message.Insert(L"role", JsonValue::CreateStringValue(L"assistant"));
+        message.Insert(L"content", JsonValue::CreateStringValue(winrt::to_hstring(split.content)));
+        if (!split.reasoning.empty())
+            message.Insert(native ? L"thinking" : L"reasoning_content",
+                           JsonValue::CreateStringValue(winrt::to_hstring(split.reasoning)));
         return completion_json(model, message, finish_reason, usage, status);
     }
 

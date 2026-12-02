@@ -119,11 +119,15 @@ TEST_CASE("Ollama: requests xllama cannot honour are refused before admission") 
     CHECK(error(R"({"model":"chat","format":"json"})") == "format is unsupported");
     CHECK(error(R"({"model":"chat","prompt":"x","raw":true})", OllamaRoute::Generate) ==
           "raw is unsupported");
-    CHECK(error(R"({"model":"chat","prompt":"x","images":["AA=="]})", OllamaRoute::Generate) ==
-          "images is unsupported");
-    CHECK(
-        error(R"({"model":"chat","messages":[{"role":"user","content":"x","images":["AA=="]}]})") ==
-        "messages[].images is unsupported");
+    CHECK(error(R"({"model":"chat","prompt":"x","images":"AA=="})", OllamaRoute::Generate) ==
+          "images must be an array");
+    CHECK(error(R"({"model":"chat","prompt":"x","images":[1]})", OllamaRoute::Generate) ==
+          "images must be non-empty base64 strings");
+    CHECK(error(R"({"model":"chat","images":["AA=="]})", OllamaRoute::Generate) ==
+          "images requires a prompt");
+    CHECK(error(R"({"model":"chat","messages":[{"role":"assistant","content":"x",)"
+                R"("images":["AA=="]}]})") ==
+          "messages[].images is only accepted on a user message");
     CHECK(error(R"({"model":"chat","messages":[{"role":"user","content":[]}]})") ==
           "messages[].content must be a string");
     CHECK(error(R"({"model":"chat","messages":[{"role":"user","content":"x"},)"
@@ -132,6 +136,30 @@ TEST_CASE("Ollama: requests xllama cannot honour are refused before admission") 
     CHECK(error(R"({"model":"chat","format":"","raw":false,"images":[],"logprobs":false,)"
                 R"("top_logprobs":0,"messages":[{"role":"user","content":"x"}]})")
               .empty());
+}
+
+TEST_CASE("Ollama: images become OpenAI content parts") {
+    const auto chat = parse_ollama_request(
+        R"({"model":"chat","messages":[{"role":"user","content":"what is this?",)"
+        R"("images":["iVBORw0KGgoAAAA"]}]})",
+        OllamaRoute::Chat);
+    REQUIRE_MESSAGE(chat.error.empty(), chat.error);
+    const json chat_body = json::parse(chat.body);
+    const json& content = chat_body["messages"][0]["content"];
+    REQUIRE(content.is_array());
+    CHECK(content[0] == json{{"type", "text"}, {"text", "what is this?"}});
+    CHECK(content[1]["type"] == "image_url");
+    CHECK(content[1]["image_url"]["url"] == "data:image/png;base64,iVBORw0KGgoAAAA");
+    CHECK(!chat_body["messages"][0].contains("images"));
+
+    const auto generate = parse_ollama_request(
+        R"({"model":"chat","prompt":"describe","images":["/9j/AAAA"]})", OllamaRoute::Generate);
+    REQUIRE_MESSAGE(generate.error.empty(), generate.error);
+    const json generate_body = json::parse(generate.body);
+    const json& parts = generate_body["messages"][0]["content"];
+    REQUIRE(parts.is_array());
+    CHECK(parts[0] == json{{"type", "text"}, {"text", "describe"}});
+    CHECK(parts[1]["image_url"]["url"] == "data:image/jpeg;base64,/9j/AAAA");
 }
 
 TEST_CASE("Ollama: think maps onto the shared reasoning decision (#648)") {

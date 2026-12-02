@@ -17,6 +17,7 @@
 #include "xllama/routing_policy.h"
 #include "xllama/session_hub.h"
 #include "xllama/utf8_utils.h"
+#include "xllama/vision_bridge.h"
 
 #include <algorithm>
 #include <cctype>
@@ -2369,6 +2370,11 @@ std::unique_ptr<Session> create_llama(const SessionParams& sp, std::string* err)
     int n_ctx = plan->n_ctx;
 
     install_llama_log();
+    // The vision bridge owns a second copy of a multimodal model on its own
+    // context. A text session must not be admitted while that copy is
+    // resident: free it before sizing the budget. vision_unload() is a no-op
+    // when nothing is loaded.
+    vision_unload();
     // Admission before any weight is read: the dry run sizes weights, context
     // (the real per-layer KV and recurrent state) and compute buffers for the
     // context this session will create, against the app's memory limit and
