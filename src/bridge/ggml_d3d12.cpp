@@ -6329,6 +6329,7 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
         {GGML_TYPE_Q8_0, "q8_0", 576, 576, 1},
         {GGML_TYPE_Q8_0, "q8_0", 576, 576, 8},
         {GGML_TYPE_Q8_0, "q8_0", 576, 576, 16},
+        {GGML_TYPE_Q8_0, "q8_0", 576, 576, 24},
         {GGML_TYPE_Q8_0, "q8_0", 576, 576, 64},
         {GGML_TYPE_Q8_0, "q8_0", 192, 576, 1},
         {GGML_TYPE_Q8_0, "q8_0", 1536, 576, 64},
