@@ -3189,6 +3189,7 @@ struct Op {
     std::uint32_t sc_d = 0, sc_e = 0, sc_t = 0, sc_s = 0; // SSM_CONV / SOFT_MAX constants
     bool has_mask = false;                                // SOFT_MAX: t1 holds a mask
     bool f32x = false; // Q4_0 F32X: u1 is raw F32, xq_row is its byte stride
+    bool norm_w = false; // fused RMSNorm+MUL: multiply by the weight in t1
     // Batched F32 attention GEMM (CLIP): W/X strides and the 12-head batch.
     std::uint32_t af_k = 0, af_n = 0, af_m = 0, af_h = 0;
     std::uint32_t af_w1 = 0, af_w2 = 0, af_x1 = 0, af_x2 = 0;
@@ -3644,7 +3645,7 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                                             : (op.elem == 5 ? op.sc_d : op.total);
                         c[1] = op.elem == 1 ? op.rows : (op.elem == 5 ? op.sc_e : 0);
                         c[2] = op.elem == 1 ? op.eps_bits : (op.elem == 5 ? op.sc_t : 0);
-                        c[3] = op.elem == 5 ? op.sc_s : 0;
+                        c[3] = op.elem == 5 ? op.sc_s : (op.norm_w ? 1u : 0u);
                     }
                     if (op.elem == 1)
                         cl->SetPipelineState(g.pso_rmsnorm.Get());
@@ -3818,7 +3819,8 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                                    ? op.fused_bx_va
                                    : (op.staged ? xq_va + op.xq_off : tensor_va(node->src[0])));
                     cl->SetComputeRootShaderResourceView(1, src0_va);
-                    if (op.elem == 3 || op.elem == 4 || op.elem == 5 || op.elem == 6 ||
+                    if (op.elem == 1 || op.elem == 3 || op.elem == 4 || op.elem == 5 ||
+                        op.elem == 6 ||
                         op.elem == 7 || op.elem == 14 || op.elem == 16 ||
                         (op.elem >= 9 && op.elem != 17)) {
                         if (g.t1_param < 0) {
@@ -4390,6 +4392,49 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
         }
     }
 
+    // RMSNorm followed by a same-shape MUL(weight): fold the weight into the
+    // norm shader and skip the MUL dispatch. Only when the norm's output has
+    // exactly one consumer (the MUL) and the weight is a contiguous F32 row.
+    std::unordered_map<const ggml_tensor*, const ggml_tensor*> norm_mul;
+    std::unordered_set<const ggml_tensor*> norm_mul_skip;
+    if (g.elementwise && g.rmsnorm_ready && g.t1_param >= 0) {
+        for (const ggml_tensor* node : mm) {
+            if (node->op != GGML_OP_MUL || !node->src[0] || !node->src[1])
+                continue;
+            const ggml_tensor* norm = node->src[0];
+            if (norm->op != GGML_OP_RMS_NORM || !norm->src[0])
+                continue;
+            const ggml_tensor* w = node->src[1];
+            if (w->type != GGML_TYPE_F32 || !ggml_is_contiguous(w) || w->ne[0] != node->ne[0] ||
+                w->ne[1] != 1 || w->ne[2] != 1 || w->ne[3] != 1)
+                continue;
+            if (node->ne[0] != norm->ne[0] || ggml_nrows(node) != ggml_nrows(norm))
+                continue;
+            if (!norm->buffer || norm->buffer->buft != &kHostBuft || !node->buffer ||
+                !is_ours(node->buffer->buft))
+                continue;
+            if (node->data == norm->src[0]->data)
+                continue; // the output aliases the norm's input
+            if (!norm->src[0]->buffer || !ggml_backend_buffer_is_host(norm->src[0]->buffer))
+                continue; // the fused shader reads the norm input in place
+            int uses = 0;
+            bool other = false;
+            for (const ggml_tensor* m : mm) {
+                for (int s = 0; s < 4; ++s) {
+                    if (m->src[s] == norm) {
+                        ++uses;
+                        if (m != node)
+                            other = true;
+                    }
+                }
+            }
+            if (uses != 1 || other)
+                continue;
+            norm_mul.emplace(norm, node);
+            norm_mul_skip.insert(node);
+        }
+    }
+
     std::lock_guard<std::mutex> lock(g.mu);
     const auto t0 = std::chrono::steady_clock::now();
     g.last_gpu_ms = 0.0;
@@ -4467,6 +4512,44 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             produced.push_back(base_of(node));
             done.clear();
             continue;
+        }
+        if (norm_mul_skip.count(node))
+            continue; // emitted by the fused RMSNorm below
+        {
+            const auto nm = norm_mul.find(node);
+            if (nm != norm_mul.end()) {
+                const ggml_tensor* mul = nm->second;
+                const ggml_tensor* x = node->src[0];
+                if (!x || !x->buffer)
+                    return GGML_STATUS_FAILED;
+                Op o{mul, 0, 0, false};
+                o.elem = 1;
+                o.total = static_cast<std::uint32_t>(ggml_nelements(mul));
+                o.rows = static_cast<std::uint32_t>(ggml_nrows(mul));
+                float eps = 0.0f;
+                std::memcpy(&eps, node->op_params, sizeof(eps));
+                std::uint32_t eps_bits = 0;
+                std::memcpy(&eps_bits, &eps, sizeof(eps_bits));
+                o.eps_bits = eps_bits;
+                if (x->buffer->buft == &kHostBuft) {
+                    o.staged = false;
+                } else {
+                    const std::size_t bytes = static_cast<std::size_t>(ggml_nbytes(x));
+                    if (used + bytes > g.xq_bytes && !flush())
+                        return GGML_STATUS_FAILED;
+                    if (!ensure_xq(g, used + bytes))
+                        return GGML_STATUS_FAILED;
+                    std::memcpy(g.xq_ptr + used, x->data, bytes);
+                    o.xq_off = used;
+                    used += (bytes + 255) & ~std::size_t(255);
+                    o.staged = true;
+                }
+                o.fused_bx_va = tensor_va(x);
+                o.norm_w = true;
+                ops.push_back(o);
+                produced.push_back(base_of(mul));
+                continue;
+            }
         }
         if (node->op == GGML_OP_IM2COL) {
             const ggml_tensor* w = node->src[0];
