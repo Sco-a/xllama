@@ -38,13 +38,10 @@ RWStructuredBuffer<float> Y : register(u0);
 
 #define TILE 64u
 #define K_TILE 32u
-// 36 floats per row (9 float4) keeps every LDS access 16-byte aligned for
-// ds_read_b128 while staying conflict-free: rows land on banks 4*row.
-#define LDS_STRIDE 36u
-#define LDS_VEC (LDS_STRIDE / 4u)
+#define LDS_STRIDE 33u
 
-groupshared float4 sW[TILE][LDS_VEC];
-groupshared float4 sX[TILE][LDS_VEC];
+groupshared float sW[TILE][LDS_STRIDE];
+groupshared float sX[TILE][LDS_STRIDE];
 
 int sb8(uint v, uint shift) {
     int x = int((v >> shift) & 0xffu);
@@ -106,18 +103,12 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
             const uint qs_off = 16u + chunk * 32u + qi * 8u;
             const uint q0 = W.Load(bb + qs_off);
             const uint q1 = W.Load(bb + qs_off + 4u);
-            const uint hs = high ? 4u : 0u;
-            // Eight consecutive K values per thread, as two aligned float4s.
-            sW[row_l][qi * 2u + 0u] = float4(
-                d1 * (float)((q0 >> (hs +  0u)) & 0xFu) - m1,
-                d1 * (float)((q0 >> (hs +  8u)) & 0xFu) - m1,
-                d1 * (float)((q0 >> (hs + 16u)) & 0xFu) - m1,
-                d1 * (float)((q0 >> (hs + 24u)) & 0xFu) - m1);
-            sW[row_l][qi * 2u + 1u] = float4(
-                d1 * (float)((q1 >> (hs +  0u)) & 0xFu) - m1,
-                d1 * (float)((q1 >> (hs +  8u)) & 0xFu) - m1,
-                d1 * (float)((q1 >> (hs + 16u)) & 0xFu) - m1,
-                d1 * (float)((q1 >> (hs + 24u)) & 0xFu) - m1);
+            [unroll]
+            for (uint i = 0u; i < 8u; ++i) {
+                const uint wd = i < 4u ? q0 : q1;
+                const uint nib = (wd >> ((i & 3u) * 8u + (high ? 4u : 0u))) & 0xFu;
+                sW[row_l][klocal + i] = d1 * (float)nib - m1;
+            }
         }
 
         // --- X tile: 8 raw F32 activations for this column/quarter half -----
@@ -125,37 +116,28 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
             const uint col = min(col0 + row_l, ncols - 1u);
             // k0 already contains sub*32, so do NOT add sub*32 again here.
             const uint xb = col * x_stride + (k0 + klocal) * 4u;
-            sX[row_l][qi * 2u + 0u] = float4(
-                asfloat(X.Load(xb +  0u)), asfloat(X.Load(xb +  4u)),
-                asfloat(X.Load(xb +  8u)), asfloat(X.Load(xb + 12u)));
-            sX[row_l][qi * 2u + 1u] = float4(
-                asfloat(X.Load(xb + 16u)), asfloat(X.Load(xb + 20u)),
-                asfloat(X.Load(xb + 24u)), asfloat(X.Load(xb + 28u)));
+            [unroll]
+            for (uint i = 0u; i < 8u; ++i)
+                sX[row_l][klocal + i] = asfloat(X.Load(xb + i * 4u));
         }
 
         GroupMemoryBarrierWithGroupSync();
 
-        // Four K values per iteration so each operand is one 128-bit LDS
-        // read: 8 LDS + 64 FMA instead of 32 LDS + 64 FMA.
         [unroll]
-        for (uint k4 = 0u; k4 < K_TILE / 4u; ++k4) {
-            float4 wr[4];
-            float4 xc[4];
+        for (uint k = 0u; k < K_TILE; ++k) {
+            float wr[4];
+            float xc[4];
             [unroll]
             for (uint lr = 0; lr < 4u; ++lr)
-                wr[lr] = sW[min(ty * 4u + lr, TILE - 1u)][k4];
+                wr[lr] = sW[min(ty * 4u + lr, TILE - 1u)][k];
             [unroll]
             for (uint lc = 0; lc < 4u; ++lc)
-                xc[lc] = sX[min(tx * 4u + lc, TILE - 1u)][k4];
+                xc[lc] = sX[min(tx * 4u + lc, TILE - 1u)][k];
             [unroll]
             for (uint ar = 0; ar < 4u; ++ar) {
                 [unroll]
-                for (uint ac = 0; ac < 4u; ++ac) {
-                    acc[ar][ac] += wr[ar].x * xc[ac].x;
-                    acc[ar][ac] += wr[ar].y * xc[ac].y;
-                    acc[ar][ac] += wr[ar].z * xc[ac].z;
-                    acc[ar][ac] += wr[ar].w * xc[ac].w;
-                }
+                for (uint ac = 0; ac < 4u; ++ac)
+                    acc[ar][ac] += wr[ar] * xc[ac];
             }
         }
         GroupMemoryBarrierWithGroupSync();
