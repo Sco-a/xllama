@@ -1339,37 +1339,63 @@ int f32x_gemm_cols_for(const Gpu& g, ggml_type wt, std::int64_t ncols) {
 }
 
 #ifdef XLLAMA_D3D12_HAS_F32X
-// 174/176: the q4_k/q6_k MMV ComPtrs were valid at init and null at the
-// selftest dispatch. Recreate one on demand; a null PSO would hang the GPU.
-bool ensure_f32x_mmv_pso(Gpu& g, ggml_type type, int wide) {
-    ComPtr<ID3D12PipelineState>& out =
-        type == GGML_TYPE_Q4_K ? g.pso_mmv_q4k_f32x[wide] : g.pso_mmv_q6k_f32x[wide];
-    if (out)
-        return true;
-    const void* blob = nullptr;
-    std::size_t size = 0;
-    if (type == GGML_TYPE_Q4_K) {
-        blob = wide ? static_cast<const void*>(kGgmlD3d12MmvQ4KF32xT128Dxil)
-                    : static_cast<const void*>(kGgmlD3d12MmvQ4KF32xT64Dxil);
-        size = wide ? kGgmlD3d12MmvQ4KF32xT128DxilSize : kGgmlD3d12MmvQ4KF32xT64DxilSize;
-    } else {
-        #ifdef XLLAMA_D3D12_HAS_Q6K_F32X
-        blob = wide ? static_cast<const void*>(kGgmlD3d12MmvQ6KF32xT128Dxil)
-                    : static_cast<const void*>(kGgmlD3d12MmvQ6KF32xT64Dxil);
-        size = wide ? kGgmlD3d12MmvQ6KF32xT128DxilSize : kGgmlD3d12MmvQ6KF32xT64DxilSize;
-        #else
-        return false;
-        #endif
-    }
+// 177: the q4_k/q6_k ComPtrs are valid right after init and null at every
+// dispatch, with the Gpu address and the pso_guard intact. Release is not an
+// overwrite, so keep the F32X PSOs in process-lifetime raw pointers and use
+// them for the dispatch; the COM object must stay alive regardless of what
+// releases the ComPtr copies.
+ID3D12PipelineState* create_raw_pso(Gpu& g, const void* blob, std::size_t size) {
     D3D12_COMPUTE_PIPELINE_STATE_DESC pd = {};
     pd.pRootSignature = g.root.Get();
     pd.CS.pShaderBytecode = blob;
     pd.CS.BytecodeLength = size;
     ID3D12PipelineState* raw = nullptr;
-    const HRESULT hr = g.device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&raw));
-    if (FAILED(hr))
+    if (FAILED(g.device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&raw))))
+        return nullptr;
+    return raw;
+}
+
+// Index: 0 mmv64, 1 mmv128, 2 n8, 3 n16, 4 gemm64.
+ID3D12PipelineState** raw_f32x_cache(ggml_type type) {
+    static ID3D12PipelineState* q4k[5] = {};
+    static ID3D12PipelineState* q6k[5] = {};
+    return type == GGML_TYPE_Q4_K ? q4k : q6k;
+}
+
+bool raw_f32x_pso(Gpu& g, ggml_type type, int idx, ID3D12PipelineState** out) {
+    ID3D12PipelineState** cache = raw_f32x_cache(type);
+    if (cache[idx]) {
+        *out = cache[idx];
+        return true;
+    }
+    const void* blob = nullptr;
+    std::size_t size = 0;
+    if (type == GGML_TYPE_Q4_K) {
+        switch (idx) {
+        case 0: blob = kGgmlD3d12MmvQ4KF32xT64Dxil; size = kGgmlD3d12MmvQ4KF32xT64DxilSize; break;
+        case 1: blob = kGgmlD3d12MmvQ4KF32xT128Dxil; size = kGgmlD3d12MmvQ4KF32xT128DxilSize; break;
+        case 2: blob = kGgmlD3d12GemmQ4KF32xN8Dxil; size = kGgmlD3d12GemmQ4KF32xN8DxilSize; break;
+        case 3: blob = kGgmlD3d12GemmQ4KF32xN16Dxil; size = kGgmlD3d12GemmQ4KF32xN16DxilSize; break;
+        default: blob = kGgmlD3d12GemmQ4KF32xDxil; size = kGgmlD3d12GemmQ4KF32xDxilSize; break;
+        }
+    } else {
+        #ifdef XLLAMA_D3D12_HAS_Q6K_F32X
+        switch (idx) {
+        case 0: blob = kGgmlD3d12MmvQ6KF32xT64Dxil; size = kGgmlD3d12MmvQ6KF32xT64DxilSize; break;
+        case 1: blob = kGgmlD3d12MmvQ6KF32xT128Dxil; size = kGgmlD3d12MmvQ6KF32xT128DxilSize; break;
+        case 2: blob = kGgmlD3d12GemmQ6KF32xN8Dxil; size = kGgmlD3d12GemmQ6KF32xN8DxilSize; break;
+        case 3: blob = kGgmlD3d12GemmQ6KF32xN16Dxil; size = kGgmlD3d12GemmQ6KF32xN16DxilSize; break;
+        default: blob = kGgmlD3d12GemmQ6KF32xDxil; size = kGgmlD3d12GemmQ6KF32xDxilSize; break;
+        }
+        #else
         return false;
-    out.Attach(raw);
+        #endif
+    }
+    ID3D12PipelineState* raw = create_raw_pso(g, blob, size);
+    if (!raw)
+        return false;
+    cache[idx] = raw; // process lifetime; the dispatch owns the only reference
+    *out = raw;
     return true;
 }
 #endif
@@ -3679,58 +3705,23 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                 }
                 if (fx) {
                     if (fx_q4k) {
-                        ComPtr<ID3D12PipelineState>* pso = &g.pso_mmv_q4k_f32x[wide];
-                        if (fx_cols == 8)
-                            pso = &g.pso_gemm_q4k_n8;
-                        else if (fx_cols == 16)
-                            pso = &g.pso_gemm_q4k_n16;
-                        else if (fx_cols == 64)
-                            pso = &g.pso_gemm_q4k_f32x;
-                        static int q4k_trace = 0;
-                        if (q4k_trace < 6) {
-                            ++q4k_trace;
-                            char tb[320];
-                            std::snprintf(tb, sizeof(tb),
-                                          "[xllama] d3d12: q4k dispatch ncols=%lld fx_gemm=%d "
-                                          "fx_cols=%d wide=%d pso=%p groups=[%lld,%lld] "
-                                          "c2=%u c3=%u c4=%u c6=%u g=%p arr=%p guard=%llx\n",
-                                          static_cast<long long>(node->ne[1]), fx_gemm ? 1 : 0,
-                                          fx_cols, wide, static_cast<void*>(pso->Get()),
-                                          static_cast<long long>(d.groups_x),
-                                          static_cast<long long>(d.groups_y), c[2], c[3], c[4],
-                                          c[6], static_cast<void*>(&g),
-                                          static_cast<void*>(
-                                              std::addressof(g.pso_mmv_q4k_f32x[0])),
-                                          static_cast<unsigned long long>(g.pso_guard));
-                            log_output(tb);
+                        const int idx = fx_cols == 8 ? 2 : fx_cols == 16 ? 3
+                                        : fx_cols == 64 ? 4 : wide;
+                        ID3D12PipelineState* pso = nullptr;
+                        if (!raw_f32x_pso(g, GGML_TYPE_Q4_K, idx, &pso)) {
+                            missing_pso = true;
+                            return;
                         }
-                        if (pso->Get() == nullptr) {
-                            log_output("[xllama] d3d12: q4k dispatch PSO is null; recreating\n");
-                            if (!ensure_f32x_mmv_pso(g, w->type, wide)) {
-                                missing_pso = true;
-                                return;
-                            }
-                            if (q4k_trace < 8) {
-                                ++q4k_trace;
-                                char rb[192];
-                                std::snprintf(rb, sizeof(rb),
-                                              "[xllama] d3d12: q4k dispatch PSO recreated=%p "
-                                              "guard=%llx\n",
-                                              static_cast<void*>(pso->Get()),
-                                              static_cast<unsigned long long>(g.pso_guard));
-                                log_output(rb);
-                            }
-                        }
-                        cl->SetPipelineState(pso->Get());
+                        cl->SetPipelineState(pso);
                     } else if (w->type == GGML_TYPE_Q6_K) {
-                        ComPtr<ID3D12PipelineState>* pso = &g.pso_mmv_q6k_f32x[wide];
-                        if (fx_cols == 8)
-                            pso = &g.pso_gemm_q6k_n8;
-                        else if (fx_cols == 16)
-                            pso = &g.pso_gemm_q6k_n16;
-                        else if (fx_cols == 64)
-                            pso = &g.pso_gemm_q6k_f32x;
-                        cl->SetPipelineState(pso->Get());
+                        const int idx = fx_cols == 8 ? 2 : fx_cols == 16 ? 3
+                                        : fx_cols == 64 ? 4 : wide;
+                        ID3D12PipelineState* pso = nullptr;
+                        if (!raw_f32x_pso(g, GGML_TYPE_Q6_K, idx, &pso)) {
+                            missing_pso = true;
+                            return;
+                        }
+                        cl->SetPipelineState(pso);
                     }
                     else if (w->type == GGML_TYPE_Q8_0) {
                         // The v2 Q8_0 fill (4 rows x 2 k) measured 10% slower
