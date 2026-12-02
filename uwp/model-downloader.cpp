@@ -414,7 +414,13 @@ IAsyncAction ModelDownloader::DownloadAsync(std::wstring hf_repo_url, std::wstri
                 continue;
             }
 
-            auto url_str = hf_repo_url + L"/" + (f.remote.empty() ? f.filename : f.remote);
+            // `remote` is relative to hf_base_url, or an absolute URL when a
+            // file lives in another repository (the Q8 vision projector comes
+            // from ggml-org while the text GGUF comes from unsloth).
+            const std::wstring remote = f.remote.empty() ? f.filename : f.remote;
+            const bool absolute =
+                remote.rfind(L"https://", 0) == 0 || remote.rfind(L"http://", 0) == 0;
+            const std::wstring url_str = absolute ? remote : hf_repo_url + L"/" + remote;
             Uri uri(url_str);
 
             std::wstring last_err;
