@@ -1840,6 +1840,10 @@ bool init_gpu(Gpu& g) {
         g.f32x_gemm_q4k_ready = make_qk(0, g.pso_gemm_q4k_f32x);
         g.f32x_mmv_q4k_ready[0] = make_qk(1, g.pso_mmv_q4k_f32x[0]);
         g.f32x_mmv_q4k_ready[1] = make_qk(2, g.pso_mmv_q4k_f32x[1]);
+        log_output(std::string("[xllama] d3d12: q4k pso after make_qk gemm=") +
+                   (g.pso_gemm_q4k_f32x ? "1" : "0") + " mmv64=" +
+                   (g.pso_mmv_q4k_f32x[0] ? "1" : "0") + " mmv128=" +
+                   (g.pso_mmv_q4k_f32x[1] ? "1" : "0") + "\n");
         const auto make_named = [&](const void* blob, std::size_t size, const char* name,
                                     ComPtr<ID3D12PipelineState>& out) {
             D3D12_COMPUTE_PIPELINE_STATE_DESC pd = {};
@@ -1861,6 +1865,12 @@ bool init_gpu(Gpu& g) {
         g.f32x_gemm_q4k_n16_ready =
             make_named(kGgmlD3d12GemmQ4KF32xN16Dxil, kGgmlD3d12GemmQ4KF32xN16DxilSize,
                        "gemm_q4_k_f32x_n16", g.pso_gemm_q4k_n16);
+        log_output(std::string("[xllama] d3d12: q4k pso after narrow gemm=") +
+                   (g.pso_gemm_q4k_f32x ? "1" : "0") + " mmv64=" +
+                   (g.pso_mmv_q4k_f32x[0] ? "1" : "0") + " mmv128=" +
+                   (g.pso_mmv_q4k_f32x[1] ? "1" : "0") + " n8=" +
+                   (g.pso_gemm_q4k_n8 ? "1" : "0") + " n16=" +
+                   (g.pso_gemm_q4k_n16 ? "1" : "0") + "\n");
             #ifdef XLLAMA_D3D12_HAS_Q6K_F32X
         const auto make_q6k = [&](int i, ComPtr<ID3D12PipelineState>& out) {
             D3D12_COMPUTE_PIPELINE_STATE_DESC pd = {};
@@ -3620,6 +3630,11 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                             pso = &g.pso_gemm_q4k_n16;
                         else if (fx_cols == 64)
                             pso = &g.pso_gemm_q4k_f32x;
+                        if (pso->Get() == nullptr) {
+                            log_output("[xllama] d3d12: q4k dispatch PSO is null\n");
+                            missing_pso = true;
+                            return;
+                        }
                         static int q4k_trace = 0;
                         if (q4k_trace < 4) {
                             ++q4k_trace;
