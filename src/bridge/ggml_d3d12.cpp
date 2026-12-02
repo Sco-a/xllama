@@ -3620,6 +3620,21 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                             pso = &g.pso_gemm_q4k_n16;
                         else if (fx_cols == 64)
                             pso = &g.pso_gemm_q4k_f32x;
+                        static int q4k_trace = 0;
+                        if (q4k_trace < 4) {
+                            ++q4k_trace;
+                            char tb[256];
+                            std::snprintf(tb, sizeof(tb),
+                                          "[xllama] d3d12: q4k dispatch ncols=%lld fx_gemm=%d "
+                                          "fx_cols=%d wide=%d pso=%p groups=[%lld,%lld] "
+                                          "c2=%u c3=%u c4=%u c6=%u\n",
+                                          static_cast<long long>(node->ne[1]), fx_gemm ? 1 : 0,
+                                          fx_cols, wide, static_cast<void*>(pso->Get()),
+                                          static_cast<long long>(d.groups_x),
+                                          static_cast<long long>(d.groups_y), c[2], c[3], c[4],
+                                          c[6]);
+                            log_output(tb);
+                        }
                         cl->SetPipelineState(pso->Get());
                     } else if (w->type == GGML_TYPE_Q6_K) {
                         ComPtr<ID3D12PipelineState>* pso = &g.pso_mmv_q6k_f32x[wide];
@@ -5484,7 +5499,12 @@ D3d12SelftestRow run_case(ggml_backend_t backend, const SelftestCase& sc) {
     // Warm-up, then the median of kSelftestTimedRuns: one sample of a ~9 MB
     // matmul swung from 78 to 109 GB/s across back-to-back selftests (CI
     // 1.6.0.1154, same blob).
+    log_output(std::string("[xllama] d3d12be: case ") + sc.name + " n=" +
+               std::to_string(sc.n) + " k=" + std::to_string(sc.k) +
+               " ncols=" + std::to_string(sc.ncols) + " compute start\n");
     ggml_status st = ggml_backend_graph_compute(backend, gf);
+    log_output(std::string("[xllama] d3d12be: case compute rc=") +
+               std::to_string(static_cast<int>(st)) + "\n");
     std::vector<double> ms;
     for (int i = 0; i < kSelftestTimedRuns && st == GGML_STATUS_SUCCESS; ++i) {
         st = ggml_backend_graph_compute(backend, gf);
@@ -5501,7 +5521,9 @@ D3d12SelftestRow run_case(ggml_backend_t backend, const SelftestCase& sc) {
     row.packed_gbs = row.gpu_ms > 0.0 ? static_cast<double>(q.size()) / 1e6 / row.gpu_ms : 0.0;
     std::vector<float> yf(static_cast<std::size_t>(sc.n) * sc.ncols);
     ggml_backend_tensor_get(y, yf.data(), 0, yf.size() * sizeof(float));
+    log_output("[xllama] d3d12be: case reference start\n");
     const double q8_ref_err = reference_rel_err(sc.type, q, w->nb[1], xf, yf, sc.n, sc.k, sc.ncols);
+    log_output("[xllama] d3d12be: case reference done\n");
     // The f32x kernels read raw F32 activations, so the q8 vec_dot reference
     // measures the activation quantization, not the kernel. Gate Q8_0/F16 and
     // Q4_0-with-f32x against the dequantized-F32 reference instead.
