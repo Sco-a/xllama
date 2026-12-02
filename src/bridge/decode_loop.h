@@ -172,6 +172,11 @@ struct DecodeLoopResult {
     int decode_rc = 0;
     int n_drafted = 0;
     int n_accepted = 0;
+    // Host-side breakdown (ms) for the 3B host gap: sampling, llama_decode
+    // (graph build + backend) and token emission.
+    double sample_ms = 0.0;
+    double decode_ms = 0.0;
+    double emit_ms = 0.0;
 
     void fail_decode(int rc) {
         decode_rc = rc;
@@ -356,16 +361,26 @@ inline bool trim_verify_tail(llama_memory_t mem, llama_pos pos_before, int n_kee
     return llama_memory_seq_rm(mem, 0, keep, -1);
 }
 
+inline double since_ms(const std::chrono::steady_clock::time_point& t) {
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t)
+        .count();
+}
+
 // Classic single-token step. Returns false to stop the outer loop.
 inline bool classic_step(const DecodeLoopParams& p, llama_token token, std::string& output_text,
                          DecodeLoopResult& out) {
     ++out.n_generated; // exposed to the caller before the KV write
+    const auto t_emit = std::chrono::steady_clock::now();
     const bool stopped = emit_token(p, token, output_text);
+    out.emit_ms += since_ms(t_emit);
+    const auto t_dec = std::chrono::steady_clock::now();
     if (const int rc = decode_one(p.ctx, token)) {
+        out.decode_ms += since_ms(t_dec);
         out.fail_decode(rc);
         return false;
     }
     accept_token(p, token);
+    out.decode_ms += since_ms(t_dec);
     if (stopped) {
         out.termination = DecodeTermination::StopSequence;
         log_output("[xllama] stop sequence after " + std::to_string(out.n_generated) + " tokens\n");
@@ -416,9 +431,11 @@ inline DecodeLoopResult decode_loop(const DecodeLoopParams& p, std::string& outp
     while (out.n_generated < p.n_predict && !interrupted()) {
         const bool force_close =
             reasoning_cap && in_reasoning && reasoning_tokens >= p.reasoning_budget;
+        const auto t_samp = std::chrono::steady_clock::now();
         llama_token token = force_close ? p.reasoning_close
                                         : (p.grammar ? detail::sample_with_grammar(p)
                                                      : llama_sampler_sample(p.sampler, p.ctx, -1));
+        out.sample_ms += detail::since_ms(t_samp);
         if (force_close)
             llama_sampler_accept(p.sampler, token); // the chain saw every token
         if (detail::stops_at_eog(p, token)) {
@@ -494,12 +511,15 @@ inline DecodeLoopResult decode_loop(const DecodeLoopParams& p, std::string& outp
         llama_memory_t mem = llama_get_memory(p.ctx);
         const llama_pos pos_before = llama_memory_seq_pos_max(mem, 0);
 
+        const auto t_verify = std::chrono::steady_clock::now();
         if (const int rc = detail::decode_verify_batch(p.ctx, feed)) {
+            out.decode_ms += detail::since_ms(t_verify);
             // Abort and fatal errors can leave processed ubatches resident.
             // Do not sample or retry from this context.
             out.fail_decode(rc);
             break;
         }
+        out.decode_ms += detail::since_ms(t_verify);
 
         auto fail_rewind = [&]() {
             log_output("[xllama] speculative: seq_rm refused — aborting generation "

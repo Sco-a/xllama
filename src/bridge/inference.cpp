@@ -960,6 +960,17 @@ InferenceResult run_inference_llama(const InferenceParams& params) {
                  : 0.0,
              res.peak_ws_mb, res.n_drafted, res.n_spec_accepted);
     log_output(log_buf);
+    {
+        char hb[192];
+        snprintf(hb, sizeof(hb),
+                 "[xllama] host breakdown: sample=%.1fms decode=%.1fms emit=%.1fms "
+                 "n=%d (%.1f ms/tok)\n",
+                 dlr.sample_ms, dlr.decode_ms, dlr.emit_ms, dlr.n_generated,
+                 dlr.n_generated > 0 ? (dlr.sample_ms + dlr.decode_ms + dlr.emit_ms) /
+                                          dlr.n_generated
+                                    : 0.0);
+        log_output(hb);
+    }
 
     return res;
 }
