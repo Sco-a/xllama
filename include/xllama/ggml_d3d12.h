@@ -40,7 +40,7 @@ inline constexpr int kD3d12MmvRows = 4;
 // threads share one 256-element chunk, so threads/16 chunks are in flight.
 inline constexpr int kD3d12MmvThreadsShort = 64;
 inline constexpr int kD3d12MmvThreadsLong = 128;
-inline constexpr int kD3d12LongKChunks = 16; // K >= 4096 → 128 threads
+inline constexpr int kD3d12LongKChunks = 12; // K >= 3072 → 128 threads (A/B build 199)
 // Every kernel walks K in 256-element chunks (one Q4_K/Q6_K super-block, eight
 // Q4_0 blocks).
 inline constexpr int kD3d12Chunk = 256;
