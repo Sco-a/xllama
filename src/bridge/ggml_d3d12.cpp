@@ -2925,7 +2925,8 @@ ggml_backend_buffer_t alloc_buf(ggml_backend_buffer_type_t buft, size_t size, bo
                       static_cast<double>(size) / 1048576.0);
         log_output(msg);
     }
-    return ggml_backend_buffer_init(buft, host ? kHostBufIface : kWeightsBufIface, c, size);
+    return ggml_backend_buffer_init(
+        buft, host ? kHostBufIface : (uav ? kKvBufIface : kWeightsBufIface), c, size);
 }
 
 ggml_backend_buffer_t host_alloc(ggml_backend_buffer_type_t buft, size_t size) {
