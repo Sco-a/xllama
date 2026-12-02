@@ -4443,10 +4443,13 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             const bool set_rows = node->op == GGML_OP_SET_ROWS;
             const bool concat = node->op == GGML_OP_CONCAT;
             const ggml_tensor* second = set_rows ? node->src[1] : (concat ? node->src[1] : nullptr);
-            const auto in_host = [](const ggml_tensor* t) {
-                return !t->buffer || t->buffer->buft == &kHostBuft;
+            // The shader binds both sides by GPU VA, so any of our heaps
+            // works (D3D12_Host or the device-local D3D12_KV). The ids of
+            // SET_ROWS are still CPU-staged, hence the host check on second.
+            const auto gpu_tensor = [](const ggml_tensor* t) {
+                return !t->buffer || is_ours(t->buffer->buft);
             };
-            if (!g.kv_ops_ready || !in_host(a) || !in_host(node) ||
+            if (!g.kv_ops_ready || !gpu_tensor(a) || !gpu_tensor(node) ||
                 (second && (!second->buffer || !ggml_backend_buffer_is_host(second->buffer)))) {
                 log_output("[xllama] d3d12: KV op refused at compute time; graph failed\n");
                 return GGML_STATUS_FAILED;
