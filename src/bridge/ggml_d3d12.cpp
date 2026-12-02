@@ -5392,11 +5392,12 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
     case GGML_OP_MUL_MAT: {
         const ggml_tensor* w = op->src[0];
         const ggml_tensor* x = op->src[1];
-        // Q8_0/F16 weights are the vision F32X path; never route them through
-        // the quantized q8 activation kernels (their PSOs only exist there).
-        if (w->type == GGML_TYPE_Q8_0 || w->type == GGML_TYPE_F16) {
-            return f32x_available(gpu(), op);
-        }
+        // Q8_0/F16 weights are the vision F32X path; the shape contract for
+        // them is checked below with the other matmul requirements. This case
+        // must not return f32x_available() early: that probe only checks the
+        // weight type, K divisibility and PSO readiness, so a non-F32 or
+        // non-contiguous CLIP activation was accepted and read by a kernel
+        // that assumes F32 contiguous 2D (the wrong Pixtral embeddings).
         D3d12MatmulDesc d;
         d.src0_type = w->type;
         d.ne00 = w->ne[0];
