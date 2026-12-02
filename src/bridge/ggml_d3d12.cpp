@@ -1041,6 +1041,12 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
             #define XLLAMA_D3D12_HAS_MUL_BCAST_TOK 1
             #include "ggml_d3d12_mul_broadcast_tok_f32_dxil.h"
         #endif
+        #if __has_include("ggml_d3d12_gemm_q8_0_f32x_n8_dxil.h") && \
+            __has_include("ggml_d3d12_gemm_q8_0_f32x_n16_dxil.h")
+            #define XLLAMA_D3D12_HAS_Q80_NARROW 1
+            #include "ggml_d3d12_gemm_q8_0_f32x_n16_dxil.h"
+            #include "ggml_d3d12_gemm_q8_0_f32x_n8_dxil.h"
+        #endif
         #if __has_include("ggml_d3d12_mmv_q8_0_t64_dxil.h") &&                           \
                           __has_include(                                                 \
                               "ggml_d3d12_mmv_q8_0_t128_dxil.h") &&                      \
@@ -1167,6 +1173,8 @@ struct Gpu {
     ComPtr<ID3D12PipelineState> pso_upscale;
     bool upscale_ready = false;
     ComPtr<ID3D12PipelineState> pso_gemm_q80_f32x, pso_mmv_q80_f32x[2];
+    ComPtr<ID3D12PipelineState> pso_gemm_q80_n8, pso_gemm_q80_n16;
+    bool f32x_gemm_q80_n8_ready = false, f32x_gemm_q80_n16_ready = false;
     ComPtr<ID3D12PipelineState> pso_gemm_f16_f32x, pso_mmv_f16_f32x[2];
     // P1.2: transposed float4-LDS GEMM variants, behind d3d12-gemm-v2.txt.
     bool gemm_v2 = false;
@@ -1297,7 +1305,23 @@ constexpr UINT64 kStagingBytes = 8ull << 20;
 // ~40 GB/s), so 8/16-column tiles keep a 4..63-column verify or short prefill
 // memory-bound; the 64-column tile wastes 6x the FMAs there.
 int f32x_gemm_cols_for(const Gpu& g, ggml_type wt, std::int64_t ncols) {
-    if (!g.f32x || (wt != GGML_TYPE_Q4_K && wt != GGML_TYPE_Q6_K))
+    if (!g.f32x)
+        return 0;
+    if (wt == GGML_TYPE_Q8_0) {
+        // SmolVLM LLM / vision Q8_0 F32X: the 34 B block is one K_TILE, so
+        // the narrow tile applies to any K % 32 == 0.
+        if (!g.vision || ncols < 4)
+            return 0;
+        const bool n8 = g.f32x_gemm_q80_n8_ready;
+        const bool n16 = g.f32x_gemm_q80_n16_ready;
+        const bool n64 = g.f32x_gemm_q80_ready;
+        if (ncols <= 8)
+            return n8 ? 8 : (n16 ? 16 : (n64 ? 64 : 0));
+        if (ncols < kD3d12GemmTile)
+            return n16 ? 16 : (n64 ? 64 : 0);
+        return n64 ? 64 : 0;
+    }
+    if (wt != GGML_TYPE_Q4_K && wt != GGML_TYPE_Q6_K)
         return 0;
     if (wt == GGML_TYPE_Q4_K && !g.q4k_f32x)
         return 0;
@@ -1317,7 +1341,9 @@ int f32x_gemm_cols(const Gpu& g, const ggml_tensor* node) {
     if (!node || node->op != GGML_OP_MUL_MAT || !node->src[0])
         return 0;
     const ggml_tensor* w = node->src[0];
-    if (w->ne[0] % kD3d12Chunk != 0)
+    // Q8_0 blocks are 32 elements, Q4_K/Q6_K chunks are 256.
+    const std::int64_t unit = w->type == GGML_TYPE_Q8_0 ? 32 : kD3d12Chunk;
+    if (w->ne[0] % unit != 0)
         return 0;
     return f32x_gemm_cols_for(g, w->type, node->ne[1]);
 }
@@ -1334,6 +1360,8 @@ bool f32x_available(const Gpu& g, const ggml_tensor* node) {
         const std::uint32_t kv = static_cast<std::uint32_t>(node->src[0]->ne[0]);
         if (wt == GGML_TYPE_Q8_0 ? (kv % 32 != 0) : (kv % 16 != 0))
             return false;
+        if (wt == GGML_TYPE_Q8_0 && node->ne[1] >= 4)
+            return f32x_gemm_cols(g, node) != 0;
         if (node->ne[1] >= kD3d12GemmTile)
             return wt == GGML_TYPE_Q8_0 ? g.f32x_gemm_q80_ready : g.f32x_gemm_f16_ready;
         const int wide_v = d3d12_mm_threads(kv) == kD3d12MmvThreadsLong ? 1 : 0;
@@ -1913,6 +1941,30 @@ bool init_gpu(Gpu& g) {
                 set.mmv_ready[0] = make(1, set.mmv[0]);
                 set.mmv_ready[1] = make(2, set.mmv[1]);
             }
+            #ifdef XLLAMA_D3D12_HAS_Q80_NARROW
+            const auto make_q80_n = [&](const void* blob, std::size_t size, const char* name,
+                                        ComPtr<ID3D12PipelineState>& out) {
+                D3D12_COMPUTE_PIPELINE_STATE_DESC pd = {};
+                pd.pRootSignature = g.root.Get();
+                pd.CS.pShaderBytecode = blob;
+                pd.CS.BytecodeLength = size;
+                const HRESULT nhr = g.device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&out));
+                if (FAILED(nhr)) {
+                    log_output(std::string("[xllama] d3d12: vision PSO ") + name +
+                               " unavailable: " +
+                               d3d12c::hr_message("CreateComputePipelineState", nhr) + "\n");
+                    out.Reset();
+                    return false;
+                }
+                return true;
+            };
+            g.f32x_gemm_q80_n8_ready =
+                make_q80_n(kGgmlD3d12GemmQ8_0F32xN8Dxil, kGgmlD3d12GemmQ8_0F32xN8DxilSize,
+                           "gemm_q8_0_n8", g.pso_gemm_q80_n8);
+            g.f32x_gemm_q80_n16_ready =
+                make_q80_n(kGgmlD3d12GemmQ8_0F32xN16Dxil, kGgmlD3d12GemmQ8_0F32xN16DxilSize,
+                           "gemm_q8_0_n16", g.pso_gemm_q80_n16);
+            #endif
         }
             #endif
     }
@@ -3579,14 +3631,21 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                             pso = &g.pso_gemm_q6k_f32x;
                         cl->SetPipelineState(pso->Get());
                     }
-                    else if (w->type == GGML_TYPE_Q8_0)
+                    else if (w->type == GGML_TYPE_Q8_0) {
                         // The v2 Q8_0 fill (4 rows x 2 k) measured 10% slower
                         // than v1 on the 1080p encoder (9.32 s vs 8.43 s): the
                         // kernel is DRAM/L2-bound, not LDS-bound. Keep v2 for
                         // the F32 attention only; the v2 q8_0 shader stays for
                         // a future batched/streaming variant.
-                        cl->SetPipelineState(fx_gemm ? g.pso_gemm_q80_f32x.Get()
-                                                     : g.pso_mmv_q80_f32x[wide].Get());
+                        ComPtr<ID3D12PipelineState>* pso = &g.pso_mmv_q80_f32x[wide];
+                        if (fx_cols == 8)
+                            pso = &g.pso_gemm_q80_n8;
+                        else if (fx_cols == 16)
+                            pso = &g.pso_gemm_q80_n16;
+                        else if (fx_cols == 64)
+                            pso = &g.pso_gemm_q80_f32x;
+                        cl->SetPipelineState(pso->Get());
+                    }
                     else if (w->type == GGML_TYPE_F16)
                         cl->SetPipelineState(fx_gemm ? g.pso_gemm_f16_f32x.Get()
                                                      : g.pso_mmv_f16_f32x[wide].Get());
@@ -6034,6 +6093,8 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
         // with a 64-element tail, which is where the per-block guard in the
         // q8_0 MMV matters. ncols=64 exercises the GEMM path.
         {GGML_TYPE_Q8_0, "q8_0", 576, 576, 1},
+        {GGML_TYPE_Q8_0, "q8_0", 576, 576, 8},
+        {GGML_TYPE_Q8_0, "q8_0", 576, 576, 16},
         {GGML_TYPE_Q8_0, "q8_0", 576, 576, 64},
         {GGML_TYPE_Q8_0, "q8_0", 192, 576, 1},
         {GGML_TYPE_Q8_0, "q8_0", 1536, 576, 64},

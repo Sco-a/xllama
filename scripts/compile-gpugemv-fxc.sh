@@ -149,6 +149,12 @@ done
 compile_one "$ROOT/shaders/ggml_d3d12_gemm_q8_0.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_gemm_q8_0_dxil.h" \
 	"shaders/ggml_d3d12_gemm_q8_0.hlsl" "kGgmlD3d12GemmQ80Dxil"
+for cols in 8 16; do
+	compile_one "$ROOT/shaders/ggml_d3d12_gemm_q8_0_f32x_n.hlsl" \
+		"$ROOT/shaders/generated/ggml_d3d12_gemm_q8_0_f32x_n${cols}_dxil.h" \
+		"shaders/ggml_d3d12_gemm_q8_0_f32x_n.hlsl -D COLS_TILE=${cols}" \
+		"kGgmlD3d12GemmQ8_0F32xN${cols}Dxil" /D "COLS_TILE=${cols}"
+done
 compile_one "$ROOT/shaders/ggml_d3d12_gemm_f16.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_gemm_f16_dxil.h" \
 	"shaders/ggml_d3d12_gemm_f16.hlsl" "kGgmlD3d12GemmF16Dxil"

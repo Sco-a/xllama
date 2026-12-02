@@ -45,6 +45,26 @@ EXTRA = MINISTRAL | {
     ("bcast", 576, 64, 1),
     ("bcast", 768, 1024, 1),
     ("upscale", 16, 16, 1152),
+    # Narrow 8/16-column tiles for speculative verify and short prefill.
+    ("q4_k", 3072, 3072, 8),
+    ("q4_k", 3072, 3072, 16),
+    ("q4_k", 9216, 3072, 8),
+    ("q4_k", 9216, 3072, 16),
+    ("q6_k", 9216, 3072, 8),
+    ("q6_k", 9216, 3072, 16),
+    ("q6_k", 3072, 9216, 31),
+    # Vision LLM shapes, emitted when d3d12-vision=1: Q8_0 K=576 (64-element
+    # tail) and F16 K=4304 (16-element tail), MMV and GEMM widths.
+    ("q8_0", 576, 576, 1),
+    ("q8_0", 576, 576, 8),
+    ("q8_0", 576, 576, 16),
+    ("q8_0", 576, 576, 64),
+    ("q8_0", 192, 576, 1),
+    ("q8_0", 1536, 576, 64),
+    ("q8_0", 576, 1536, 1),
+    ("q8_0", 49280, 576, 1),
+    ("f16", 1152, 4304, 1),
+    ("f16", 1152, 4304, 64),
 }
 
 
@@ -111,7 +131,15 @@ def verify(stream, log="", bias=False, rope=False, allow_unavailable=False, devi
         else:
             if row["error"] != "-":
                 raise ValueError(f"{key}: {row['error']}")
-            tolerance = 1e-5 if typ in DECODE else 0
+            # Q8_0/F16 are the vision F32X path: the reference is the
+            # dequantized F32 matmul, not a q8 vec_dot, and the vision gate is
+            # 1e-4 (ggml_d3d12.cpp). The rest compare exactly.
+            if typ in DECODE:
+                tolerance = 1e-5
+            elif typ in ("q8_0", "f16"):
+                tolerance = 1e-4
+            else:
+                tolerance = 0
         if err > tolerance:
             raise ValueError(f"{key}: rel_err {err} exceeds {tolerance}")
         if typ in DECODE and key[3] == 1 and key != ("iq3_xxs", 3, 256, 1):
