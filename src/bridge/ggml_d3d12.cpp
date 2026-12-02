@@ -3190,6 +3190,8 @@ struct Op {
     bool has_mask = false;                                // SOFT_MAX: t1 holds a mask
     bool f32x = false; // Q4_0 F32X: u1 is raw F32, xq_row is its byte stride
     bool norm_w = false; // fused RMSNorm+MUL: multiply by the weight in t1
+    bool norm_add = false; // fused ADD+RMSNorm: read b in t2, write the sum to u1
+    D3D12_GPU_VIRTUAL_ADDRESS add_b_va = 0, add_sum_va = 0;
     // Batched F32 attention GEMM (CLIP): W/X strides and the 12-head batch.
     std::uint32_t af_k = 0, af_n = 0, af_m = 0, af_h = 0;
     std::uint32_t af_w1 = 0, af_w2 = 0, af_x1 = 0, af_x2 = 0;
@@ -3645,7 +3647,8 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                                             : (op.elem == 5 ? op.sc_d : op.total);
                         c[1] = op.elem == 1 ? op.rows : (op.elem == 5 ? op.sc_e : 0);
                         c[2] = op.elem == 1 ? op.eps_bits : (op.elem == 5 ? op.sc_t : 0);
-                        c[3] = op.elem == 5 ? op.sc_s : (op.norm_w ? 1u : 0u);
+                        c[3] = op.elem == 5 ? op.sc_s
+                               : ((op.norm_w ? 1u : 0u) | (op.norm_add ? 2u : 0u));
                     }
                     if (op.elem == 1)
                         cl->SetPipelineState(g.pso_rmsnorm.Get());
@@ -3861,6 +3864,17 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         cl->SetComputeRootShaderResourceView(static_cast<UINT>(g.t2_param),
                                                              src0_va);
                     }
+                    if (op.elem == 1) {
+                        // The norm shader declares t2 (B) for the fused ADD; bind
+                        // a valid SRV even when flags=0.
+                        if (g.t2_param < 0) {
+                            missing_pso = true;
+                            return;
+                        }
+                        cl->SetComputeRootShaderResourceView(
+                            static_cast<UINT>(g.t2_param),
+                            op.norm_add ? op.add_b_va : src0_va);
+                    }
                     if (op.elem == 8) {
                         static bool gate0_logged = false; // guarded by g.mu
                         if (!gate0_logged) {
@@ -3896,6 +3910,8 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                     cl->SetComputeRootUnorderedAccessView(2, tensor_va(node));
                     if (op.elem == 12 || op.elem == 13)
                         cl->SetComputeRootUnorderedAccessView(3, op.fused_state_va);
+                    if (op.elem == 1 && op.norm_add)
+                        cl->SetComputeRootUnorderedAccessView(3, op.add_sum_va);
                     if (op.elem == 14)
                         cl->Dispatch(1, op.rows, 1);
                     else if (op.elem == 15)
@@ -4435,6 +4451,64 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
         }
     }
 
+    // ADD + RMSNorm: the norm chain starts at add(residual, x). Read both
+    // summands in the norm shader and also write the sum, which the later
+    // residual add consumes. Every other consumer must come after the norm.
+    std::unordered_map<const ggml_tensor*, const ggml_tensor*> norm_add; // norm -> add
+    std::unordered_set<const ggml_tensor*> norm_add_skip;               // add nodes
+    if (g.elementwise && g.rmsnorm_ready && g.t2_param >= 0 && !norm_mul.empty()) {
+        std::unordered_map<const ggml_tensor*, int> node_pos;
+        for (int i = 0; i < static_cast<int>(mm.size()); ++i)
+            node_pos.emplace(mm[static_cast<std::size_t>(i)], i);
+        for (const ggml_tensor* node : mm) {
+            if (node->op != GGML_OP_RMS_NORM || !node->src[0] ||
+                norm_mul.find(node) == norm_mul.end())
+                continue;
+            const ggml_tensor* add = node->src[0];
+            if (add->op != GGML_OP_ADD || !add->src[0] || !add->src[1])
+                continue;
+            const ggml_tensor* a = add->src[0];
+            const ggml_tensor* b = add->src[1];
+            if (a->type != GGML_TYPE_F32 || b->type != GGML_TYPE_F32 ||
+                !ggml_is_contiguous(a) || !ggml_is_contiguous(b))
+                continue;
+            if (a->ne[0] != node->ne[0] || a->ne[1] != node->ne[1] ||
+                a->ne[2] != node->ne[2] || a->ne[3] != node->ne[3])
+                continue;
+            if (b->ne[0] != a->ne[0] || b->ne[1] != a->ne[1] || b->ne[2] != a->ne[2] ||
+                b->ne[3] != a->ne[3])
+                continue;
+            if (!a->buffer || !ggml_backend_buffer_is_host(a->buffer) || !b->buffer ||
+                b->buffer->buft != &kHostBuft)
+                continue;
+            if (!add->buffer || add->buffer->buft != &kHostBuft)
+                continue;
+            const auto it = node_pos.find(node);
+            if (it == node_pos.end())
+                continue;
+            bool ok = true;
+            for (const ggml_tensor* m : mm) {
+                if (m == node)
+                    continue;
+                for (int s = 0; s < 4; ++s) {
+                    if (m->src[s] != add)
+                        continue;
+                    const auto mt = node_pos.find(m);
+                    if (mt == node_pos.end() || mt->second <= it->second) {
+                        ok = false;
+                        break;
+                    }
+                }
+                if (!ok)
+                    break;
+            }
+            if (!ok)
+                continue;
+            norm_add.emplace(node, add);
+            norm_add_skip.insert(add);
+        }
+    }
+
     std::lock_guard<std::mutex> lock(g.mu);
     const auto t0 = std::chrono::steady_clock::now();
     g.last_gpu_ms = 0.0;
@@ -4515,11 +4589,17 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
         }
         if (norm_mul_skip.count(node))
             continue; // emitted by the fused RMSNorm below
+        if (norm_add_skip.count(node))
+            continue; // emitted by the fused ADD+RMSNorm below
         {
             const auto nm = norm_mul.find(node);
             if (nm != norm_mul.end()) {
                 const ggml_tensor* mul = nm->second;
                 const ggml_tensor* x = node->src[0];
+                const auto na = norm_add.find(node);
+                const ggml_tensor* add = na != norm_add.end() ? na->second : nullptr;
+                if (add)
+                    x = add->src[0];
                 if (!x || !x->buffer)
                     return GGML_STATUS_FAILED;
                 Op o{mul, 0, 0, false};
@@ -4544,10 +4624,17 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                     used += (bytes + 255) & ~std::size_t(255);
                     o.staged = true;
                 }
-                o.fused_bx_va = tensor_va(x);
+                o.fused_bx_va = o.staged ? 0 : tensor_va(x);
                 o.norm_w = true;
+                if (add) {
+                    o.norm_add = true;
+                    o.add_b_va = tensor_va(add->src[1]);
+                    o.add_sum_va = tensor_va(add);
+                }
                 ops.push_back(o);
                 produced.push_back(base_of(mul));
+                if (add)
+                    produced.push_back(base_of(add));
                 continue;
             }
         }

@@ -19,7 +19,9 @@ cbuffer Params : register(b0) {
 
 StructuredBuffer<float> X : register(t0);
 StructuredBuffer<float> W : register(t1);
+StructuredBuffer<float> B : register(t2);
 RWStructuredBuffer<float> Y : register(u0);
+RWStructuredBuffer<float> SUM : register(u1);
 
 groupshared float partial[NUM_THREADS];
 
@@ -29,9 +31,11 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
     const uint base = row * n;
     const float eps = asfloat(eps_bits);
 
+    const bool has_w = (pad0 & 1u) != 0u;   // fused MUL(weight)
+    const bool has_add = (pad0 & 2u) != 0u; // fused ADD(a,b): also write the sum
     float sum = 0.0f;
     for (uint i = tid; i < n; i += NUM_THREADS) {
-        const float x = X[base + i];
+        const float x = X[base + i] + (has_add ? B[base + i] : 0.0f);
         sum += x * x;
     }
     partial[tid] = sum;
@@ -47,9 +51,11 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
     GroupMemoryBarrierWithGroupSync();
 
     const float scale = partial[0];
-    const bool has_w = pad0 != 0u; // c[3]=1: fused MUL(weight) after the norm
     for (uint i = tid; i < n; i += NUM_THREADS) {
+        const float x = X[base + i] + (has_add ? B[base + i] : 0.0f);
+        if (has_add)
+            SUM[base + i] = x;
         const float w = has_w ? W[i] : 1.0f;
-        Y[base + i] = X[base + i] * scale * w;
+        Y[base + i] = x * scale * w;
     }
 }
