@@ -1,5 +1,5 @@
 diff --git a/tools/mtmd/mtmd.cpp b/tools/mtmd/mtmd.cpp
-index 9e7b1cc..5f11f9c 100644
+index 9e7b1cc..f702f52 100644
 --- a/tools/mtmd/mtmd.cpp
 +++ b/tools/mtmd/mtmd.cpp
 @@ -481,6 +481,18 @@ struct mtmd_context {
@@ -21,7 +21,7 @@ index 9e7b1cc..5f11f9c 100644
      // generation context
      struct clip_ctx * ctx_gen_a; // audio
      std::vector<int32_t> gen_out_codes; // this frame's 16 sampled codes (GEN_CODE)
-@@ -1779,6 +1791,32 @@ int32_t mtmd_tokenize_from_parts(const mtmd_context * ctx,
+@@ -1779,6 +1791,47 @@ int32_t mtmd_tokenize_from_parts(const mtmd_context * ctx,
      }
  }
  
@@ -40,32 +40,50 @@ index 9e7b1cc..5f11f9c 100644
 +}
 +
 +static bool mtmd_embed_dedup_allowed(const mtmd_context * ctx, const mtmd_image_tokens * t) {
-+    if (!ctx->ctx_v || ctx->proj_type_v() != PROJECTOR_TYPE_IDEFICS3) {
++    if (!ctx->ctx_v) {
 +        return false;
 +    }
-+    if (t->pos != MTMD_POS_TYPE_NORMAL || t->batch_f32.entries.size() != 1) {
++    const auto proj = ctx->proj_type_v();
++    if (proj != PROJECTOR_TYPE_IDEFICS3 && proj != PROJECTOR_TYPE_LFM2) {
 +        return false;
 +    }
-+    const auto & e = t->batch_f32.entries[0];
-+    return !e.is_placeholder() && !e.add_viewsep && !e.add_newline && e.lead_pad == 0 &&
-+           !e.anyres.is_tiled();
++    if (t->pos != MTMD_POS_TYPE_NORMAL || t->batch_f32.entries.empty()) {
++        return false;
++    }
++    for (const auto & e : t->batch_f32.entries) {
++        if (e.is_placeholder() || e.get_ro_buf().empty()) {
++            return false;
++        }
++    }
++    if (proj == PROJECTOR_TYPE_IDEFICS3) {
++        const auto & e = t->batch_f32.entries[0];
++        return t->batch_f32.entries.size() == 1 && !e.add_viewsep && !e.add_newline &&
++               e.lead_pad == 0 && !e.anyres.is_tiled();
++    }
++    // LFM2 emits a deterministic batch of image tiles. The cache key below
++    // concatenates every tile's pixels, so the separators around the image
++    // (text tokens) do not affect the hit.
++    return true;
 +}
 +
  static int32_t mtmd_encode_impl(mtmd_context * ctx, const mtmd_image_tokens * image_tokens, std::vector<float> & out_embd) {
      clip_ctx * ctx_clip = ctx->ctx_v;
      if (!ctx_clip) {
-@@ -1795,12 +1833,37 @@ static int32_t mtmd_encode_impl(mtmd_context * ctx, const mtmd_image_tokens * im
+@@ -1795,12 +1848,42 @@ static int32_t mtmd_encode_impl(mtmd_context * ctx, const mtmd_image_tokens * im
          return 1;
      }
  
 +    const bool dedup = mtmd_embed_dedup_allowed(ctx, image_tokens);
 +    uint64_t hash = 0;
++    std::vector<float> px;
 +    if (dedup) {
-+        const auto & px = image_tokens->batch_f32.entries[0].get_ro_buf();
++        for (const auto & e : image_tokens->batch_f32.entries) {
++            const auto & b = e.get_ro_buf();
++            px.insert(px.end(), b.begin(), b.end());
++        }
 +        hash = mtmd_embed_hash(px);
 +        for (const auto & e : ctx->embd_cache) {
-+            if (e.hash == hash && e.nx == static_cast<int>(image_tokens->nx) &&
-+                e.ny == static_cast<int>(image_tokens->ny) && e.pixels.size() == px.size() &&
++            if (e.hash == hash && e.pixels.size() == px.size() &&
 +                std::equal(e.pixels.begin(), e.pixels.end(), px.begin())) {
 +                out_embd = e.embd;
 +                LOG_INF("%s: embed cache hit, n=%zu\n", __func__, out_embd.size());
@@ -81,8 +99,10 @@ index 9e7b1cc..5f11f9c 100644
          out_embd);
  
 +    if (ok && dedup) {
-+        const auto & px = image_tokens->batch_f32.entries[0].get_ro_buf();
-+        if (ctx->embd_cache.size() >= 8) {
++        // A 1080p LFM2 batch is nine 512^2 tiles; keep two batches (~100 MiB)
++        // and eight single images, well inside the 5 GiB app budget.
++        const size_t cap = image_tokens->batch_f32.entries.size() > 1 ? 2u : 8u;
++        while (ctx->embd_cache.size() >= cap) {
 +            ctx->embd_cache.erase(ctx->embd_cache.begin());
 +        }
 +        ctx->embd_cache.push_back({hash, static_cast<int>(image_tokens->nx),
