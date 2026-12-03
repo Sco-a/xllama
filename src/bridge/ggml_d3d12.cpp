@@ -2735,23 +2735,44 @@ D3D12_GPU_VIRTUAL_ADDRESS tensor_va(const ggml_tensor* t) {
 }
 
 // D3D12_Host: plain memory.
-void host_memset(ggml_backend_buffer_t, ggml_tensor* t, uint8_t v, size_t off, size_t size) {
+void host_memset(ggml_backend_buffer_t b, ggml_tensor* t, uint8_t v, size_t off, size_t size) {
+    auto* ctx = static_cast<BufCtx*>(b->context);
     std::memset(static_cast<std::uint8_t*>(t->data) + off, v, size);
+    if (ctx->is_host && ctx->res) {
+        D3D12_RANGE range = {off, off + size};
+        ctx->res->FlushMappedMemoryRanges(1, &range);
+    }
 }
-void host_set(ggml_backend_buffer_t, ggml_tensor* t, const void* data, size_t off, size_t size) {
+void host_set(ggml_backend_buffer_t b, ggml_tensor* t, const void* data, size_t off, size_t size) {
+    auto* ctx = static_cast<BufCtx*>(b->context);
     std::memcpy(static_cast<std::uint8_t*>(t->data) + off, data, size);
+    if (ctx->is_host && ctx->res) {
+        D3D12_RANGE range = {off, off + size};
+        ctx->res->FlushMappedMemoryRanges(1, &range);
+    }
 }
 void host_get(ggml_backend_buffer_t, const ggml_tensor* t, void* data, size_t off, size_t size) {
     std::memcpy(data, static_cast<const std::uint8_t*>(t->data) + off, size);
 }
-bool host_cpy(ggml_backend_buffer_t, const ggml_tensor* src, ggml_tensor* dst) {
+bool host_cpy(ggml_backend_buffer_t dst_buf, const ggml_tensor* src, ggml_tensor* dst) {
     if (!ggml_backend_buffer_is_host(src->buffer))
         return false;
     std::memcpy(dst->data, src->data, ggml_nbytes(src));
+    auto* ctx = static_cast<BufCtx*>(dst_buf->context);
+    if (ctx->is_host && ctx->res) {
+        const size_t size = ggml_nbytes(src);
+        D3D12_RANGE range = {0, size};
+        ctx->res->FlushMappedMemoryRanges(1, &range);
+    }
     return true;
 }
 void host_clear(ggml_backend_buffer_t b, uint8_t v) {
-    std::memset(static_cast<BufCtx*>(b->context)->host, v, b->size);
+    auto* ctx = static_cast<BufCtx*>(b->context);
+    std::memset(ctx->host, v, b->size);
+    if (ctx->is_host && ctx->res) {
+        D3D12_RANGE range = {0, b->size};
+        ctx->res->FlushMappedMemoryRanges(1, &range);
+    }
 }
 
 const ggml_backend_buffer_i kHostBufIface = {
