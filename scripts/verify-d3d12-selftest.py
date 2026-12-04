@@ -44,6 +44,13 @@ MINISTRAL = {
 EXTRA = MINISTRAL | {
     ("bcast", 576, 64, 1),
     ("bcast", 768, 1024, 1),
+    # Production broadcast buffer pairs: weights read, staged CPU input, ADD.
+    ("bcast_w", 3072, 1, 1),
+    ("bcast_w", 1152, 1024, 1),
+    ("bcast_cpu", 3072, 1, 1),
+    ("bcast_add", 1152, 1024, 1),
+    ("bcast_add_w", 1152, 1024, 1),
+    ("bcast_add_cpu", 3072, 1, 1),
     ("upscale", 16, 16, 1152),
     # Narrow 8/16-column tiles for speculative verify and short prefill.
     ("q4_k", 3072, 3072, 8),

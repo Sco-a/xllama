@@ -819,7 +819,8 @@ bool d3d12_selftest_cases_match(std::string_view config, std::string_view type, 
         if (tok == type)
             return true;
         if ((tok == "get_rows" && type.rfind("get_rows", 0) == 0) ||
-            (tok == "rope" && type.rfind("rope_", 0) == 0) || (tok == "add" && type == "add_f32"))
+            (tok == "rope" && type.rfind("rope_", 0) == 0) ||
+            (tok == "bcast" && type.rfind("bcast", 0) == 0) || (tok == "add" && type == "add_f32"))
             return true;
         // type:n:k:ncols
         const auto p1 = tok.find(':');
@@ -1224,6 +1225,8 @@ struct Gpu {
     int vision_max_ops = 6;
     // One line per unique q8_0/f16 matmul signature under d3d12-vision-oplog.
     std::vector<std::string> vision_mm_seen;
+    // One line per unique broadcast MUL/ADD signature (buffer kind + shape).
+    std::vector<std::string> bcast_seen;
     bool f32x_gemm_q80_ready = false, f32x_mmv_q80_ready[2] = {false, false};
     bool f32x_gemm_f16_ready = false, f32x_mmv_f16_ready[2] = {false, false};
     bool f32x = false, f32x_gemm_ready = false;
@@ -1268,8 +1271,9 @@ struct Gpu {
     bool elementwise = false; // elementwise knob, plus t1 when ssmconv/softmax is on
     // Debug mask for the elementwise kernels, from d3d12-elementwise-mask.txt:
     // bit0 RMS_NORM, bit1 SILU, bit2 same-shape ADD, bit3 same-shape MUL,
-    // bit4 broadcast MUL/ADD. Default all; a cleared bit keeps that op on CPU.
-    unsigned elem_mask = 0x1Fu;
+    // bit4 broadcast MUL, bit5 broadcast ADD. Default all; a cleared bit keeps
+    // that op on CPU. The vision encoder needs both broadcast paths.
+    unsigned elem_mask = 0x3Fu;
     bool ssmconv = false; // d3d12-ssmconv.txt, independent opt-in
     bool softmax = false; // d3d12-softmax.txt, independent opt-in
     bool swiglu = false;  // d3d12-swiglu.txt, independent opt-in
@@ -1769,7 +1773,7 @@ bool init_gpu(Gpu& g) {
             char* end = nullptr;
             const long v = std::strtol(raw.c_str(), &end, 0);
             if (end && end != raw.c_str() && v >= 0)
-                g.elem_mask = static_cast<unsigned>(v) & 0x1Fu;
+                g.elem_mask = static_cast<unsigned>(v) & 0x3Fu;
         }
     }
     g.ssmconv = d3d12_flag_enabled(read_local_text("d3d12-ssmconv.txt"));
@@ -5018,6 +5022,36 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                               ggml_op_name(node->op), o.elem, o.eps_bits, o.sc_d, o.sc_e, o.total);
                 log_output(msg);
             }
+            if (o.elem == 16 && g.bcast_seen.size() < 16) {
+                const auto buft_name = [](const ggml_tensor* t) -> const char* {
+                    if (!t || !t->buffer)
+                        return "none";
+                    if (t->buffer->buft == &kHostBuft)
+                        return "host";
+                    if (t->buffer->buft == &kWeightsBuft)
+                        return "weights";
+                    if (ggml_backend_buffer_is_host(t->buffer))
+                        return "cpu";
+                    return "device";
+                };
+                const ggml_tensor* ba = node->src[0];
+                const ggml_tensor* bb = node->src[1];
+                char sig[256];
+                std::snprintf(sig, sizeof(sig),
+                              "op=%s a=%s b=%s a=[%lld,%lld] b=[%lld,%lld] total=%u"
+                              " staged=%d xq_off=%zu b_off=%zu params_off=%zu",
+                              ggml_op_name(node->op), buft_name(ba), buft_name(bb),
+                              static_cast<long long>(ba ? ba->ne[0] : -1),
+                              static_cast<long long>(ba ? ba->ne[1] : -1),
+                              static_cast<long long>(bb ? bb->ne[0] : -1),
+                              static_cast<long long>(bb ? bb->ne[1] : -1), o.total,
+                              o.staged ? 1 : 0, o.xq_off, o.b_off, o.params_off);
+                if (std::find(g.bcast_seen.begin(), g.bcast_seen.end(), sig) ==
+                    g.bcast_seen.end()) {
+                    g.bcast_seen.emplace_back(sig);
+                    log_output(std::string("[xllama] d3d12be: bcast ") + sig + "\n");
+                }
+            }
             ops.push_back(o);
             produced.push_back(base_of(node));
             continue;
@@ -5836,7 +5870,7 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
         const ggml_tensor* a = op->src[0];
         const ggml_tensor* b = op->src[1];
         if (is_bcast_bin(op)) {
-            const bool ret = gpu().vision && (gpu().elem_mask & 16u) != 0 && gpu().addbcast_ready &&
+            const bool ret = gpu().vision && (gpu().elem_mask & 32u) != 0 && gpu().addbcast_ready &&
                              f32_host(a) && f32_read(b);
             if (!ret && gpu().vision && ggml_nelements(op) > 1000000) {
                 static bool logged = false;
@@ -6371,35 +6405,43 @@ void log_cold_scratch(const char* what) {
                "\n");
 }
 
-// Broadcast MUL (the norm weight path): y[i] = x[i] * w[i % width]. x and w
-// live in D3D12_Host, the same buffers the vision LLM uses. Bit-exact against
-// the host loop; a failure here isolates the mul_bcast shader from the graph.
-D3d12SelftestRow run_mul_bcast_case(ggml_backend_t backend, int width, int columns) {
+// Broadcast MUL/ADD over the leading dimension: y[i] = x[i] (*|+) w[i % width].
+// Production reads w from D3D12_Weights (norm weight / clip bias) and x from
+// D3D12_Host, or from a CPU buffer that the collector stages into the q8
+// scratch. Each buffer pair is a separate receipt row: the host-host case
+// alone did not cover the weights read.
+D3d12SelftestRow run_bcast_case(ggml_backend_t backend, const char* type, int width, int columns,
+                                bool add, ggml_backend_buffer_type_t w_buft,
+                                ggml_backend_buffer_type_t x_buft) {
     D3d12SelftestRow row;
-    row.type = "bcast";
+    row.type = type;
     row.n = width;
     row.k = columns;
     row.ncols = 1;
     const ggml_init_params params = {8 * ggml_tensor_overhead() + ggml_graph_overhead(), nullptr,
                                      true};
     const std::unique_ptr<ggml_context, decltype(&ggml_free)> weights(ggml_init(params), ggml_free);
+    const std::unique_ptr<ggml_context, decltype(&ggml_free)> inputs(ggml_init(params), ggml_free);
     const std::unique_ptr<ggml_context, decltype(&ggml_free)> activations(ggml_init(params),
                                                                           ggml_free);
-    if (!weights || !activations) {
+    if (!weights || !inputs || !activations) {
         row.error = "context allocation failed";
         return row;
     }
     ggml_tensor* w = ggml_new_tensor_1d(weights.get(), GGML_TYPE_F32, width);
-    ggml_tensor* x = ggml_new_tensor_2d(activations.get(), GGML_TYPE_F32, width, columns);
-    ggml_tensor* y = ggml_mul(activations.get(), x, w);
+    ggml_tensor* x = ggml_new_tensor_2d(inputs.get(), GGML_TYPE_F32, width, columns);
+    ggml_tensor* y = add ? ggml_add(activations.get(), x, w) : ggml_mul(activations.get(), x, w);
     ggml_set_name(y, "bcast_test");
     const std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> wbuf(
-        ggml_backend_alloc_ctx_tensors_from_buft(weights.get(), &kHostBuft),
+        ggml_backend_alloc_ctx_tensors_from_buft(weights.get(), w_buft),
         ggml_backend_buffer_free);
     const std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> xbuf(
+        ggml_backend_alloc_ctx_tensors_from_buft(inputs.get(), x_buft),
+        ggml_backend_buffer_free);
+    const std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> ybuf(
         ggml_backend_alloc_ctx_tensors_from_buft(activations.get(), &kHostBuft),
         ggml_backend_buffer_free);
-    if (!wbuf || !xbuf) {
+    if (!wbuf || !xbuf || !ybuf) {
         row.error = "buffer allocation failed";
         return row;
     }
@@ -6410,7 +6452,9 @@ D3d12SelftestRow run_mul_bcast_case(ggml_backend_t backend, int width, int colum
         wv[static_cast<std::size_t>(i)] = static_cast<float>(i - 64) * 0.25f;
     for (int i = 0; i < width * columns; ++i) {
         xv[static_cast<std::size_t>(i)] = static_cast<float>(i - width) * 0.125f;
-        expected[static_cast<std::size_t>(i)] = xv[static_cast<std::size_t>(i)] * wv[i % width];
+        expected[static_cast<std::size_t>(i)] =
+            add ? xv[static_cast<std::size_t>(i)] + wv[i % width]
+                : xv[static_cast<std::size_t>(i)] * wv[i % width];
     }
     ggml_backend_tensor_set(w, wv.data(), 0, wv.size() * sizeof(float));
     ggml_backend_tensor_set(x, xv.data(), 0, xv.size() * sizeof(float));
@@ -6757,7 +6801,7 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
     ggml_backend_t backend = dev_init_backend(&kDevice, nullptr);
     // The selftest exercises every kernel; the vision bring-up mask only
     // applies to model graphs.
-    gpu().elem_mask = 0x1Fu;
+    gpu().elem_mask = 0x3Fu;
     const std::string selected = read_local_text("d3d12-selftest-cases.txt");
     const bool no_filter = selected.find_first_not_of(" \t\r\n,") == std::string::npos;
     const auto include = [&](const char* type, int n = 0, int k = 0, int ncols = 0) {
@@ -6766,8 +6810,25 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
     if (gpu().bias_add && include("add_f32"))
         out->push_back(run_bias_add_case(backend));
     if (gpu().mulbcast_ready && include("bcast")) {
-        out->push_back(run_mul_bcast_case(backend, 576, 64));
-        out->push_back(run_mul_bcast_case(backend, 768, 1024));
+        out->push_back(run_bcast_case(backend, "bcast", 576, 64, false, &kHostBuft, &kHostBuft));
+        out->push_back(run_bcast_case(backend, "bcast", 768, 1024, false, &kHostBuft, &kHostBuft));
+        // Production: the norm weight lives in D3D12_Weights; the text norm
+        // input is either a host activation or a CPU tensor the collector
+        // stages. 3072 is the Ministral n_embd, 1152 the clip LayerNorm width.
+        out->push_back(
+            run_bcast_case(backend, "bcast_w", 3072, 1, false, &kWeightsBuft, &kHostBuft));
+        out->push_back(
+            run_bcast_case(backend, "bcast_w", 1152, 1024, false, &kWeightsBuft, &kHostBuft));
+        out->push_back(run_bcast_case(backend, "bcast_cpu", 3072, 1, false, &kWeightsBuft,
+                                      ggml_backend_cpu_buffer_type()));
+    }
+    if (gpu().addbcast_ready && include("bcast_add")) {
+        out->push_back(
+            run_bcast_case(backend, "bcast_add", 1152, 1024, true, &kHostBuft, &kHostBuft));
+        out->push_back(
+            run_bcast_case(backend, "bcast_add_w", 1152, 1024, true, &kWeightsBuft, &kHostBuft));
+        out->push_back(run_bcast_case(backend, "bcast_add_cpu", 3072, 1, true, &kWeightsBuft,
+                                      ggml_backend_cpu_buffer_type()));
     }
     if (gpu().upscale_ready && include("upscale"))
         out->push_back(run_upscale_case(backend));
