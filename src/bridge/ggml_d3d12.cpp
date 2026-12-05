@@ -3220,6 +3220,7 @@ struct Op {
     std::uint32_t fa_splits = 0;
     // elem 16: b is a per-token [1,1,N] scale (Ministral inp_attn_scale).
     bool bcast_tok = false;
+    bool bcast_b_staged = false; // b_off can be zero when this is the first scratch allocation
 };
 
 // Room for `count` per-dispatch timestamps. Caller holds g.mu, nothing in flight.
@@ -3858,6 +3859,8 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                             // flatten the uniform branch and issue the load:
                             // bind a valid SRV, never a null descriptor.
                             t1 = src0_va;
+                        } else if (op.elem == 16 && op.bcast_b_staged) {
+                            t1 = xq_va + op.b_off;
                         } else {
                             // UNARY/GELU has no src[1]; bind the input as a
                             // valid SRV instead of dereferencing null.
@@ -4948,10 +4951,15 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                                     produced.end();
             const std::size_t abytes =
                 (a->buffer->buft == &kHostBuft && a_from_gpu) ? 0 : ggml_nbytes(a);
-            const std::size_t bbytes = b && b->buffer && b->buffer->buft != &kHostBuft &&
-                                               ggml_backend_buffer_is_host(b->buffer)
-                                           ? ggml_nbytes(b)
-                                           : 0;
+            // A CPU-written broadcast input can share gallocr storage with the
+            // output. Preserve b before dispatch so the output UAV cannot
+            // overwrite the values that the shader is still reading.
+            const bool is_bcast =
+                is_bcast_bin(node) || is_bcast_tok(node);
+            const bool stage_b =
+                b && b->buffer && ggml_backend_buffer_is_host(b->buffer) &&
+                (is_bcast || b->buffer->buft != &kHostBuft);
+            const std::size_t bbytes = stage_b ? ggml_nbytes(b) : 0;
             const std::size_t need =
                 ((abytes + 255) & ~std::size_t(255)) + ((bbytes + 255) & ~std::size_t(255));
             if (need && used + need > g.xq_bytes && !flush())
@@ -4969,6 +4977,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             if (bbytes) {
                 std::memcpy(g.xq_ptr + used, b->data, bbytes);
                 o.b_off = used;
+                o.bcast_b_staged = is_bcast && stage_b;
                 used += (bbytes + 255) & ~std::size_t(255);
             }
             o.elem = node->op == GGML_OP_RMS_NORM ? 1
@@ -5056,13 +5065,16 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 char sig[256];
                 std::snprintf(sig, sizeof(sig),
                               "op=%s a=%s b=%s a=[%lld,%lld] b=[%lld,%lld] total=%u"
-                              " staged=%d xq_off=%zu b_off=%zu params_off=%zu",
+                              " staged=%d b_staged=%d xq_off=%zu b_off=%zu params_off=%zu"
+                              " y=%p a=%p b=%p",
                               ggml_op_name(node->op), buft_name(ba), buft_name(bb),
                               static_cast<long long>(ba ? ba->ne[0] : -1),
                               static_cast<long long>(ba ? ba->ne[1] : -1),
                               static_cast<long long>(bb ? bb->ne[0] : -1),
                               static_cast<long long>(bb ? bb->ne[1] : -1), o.total,
-                              o.staged ? 1 : 0, o.xq_off, o.b_off, o.params_off);
+                              o.staged ? 1 : 0, o.bcast_b_staged ? 1 : 0, o.xq_off, o.b_off,
+                              o.params_off,
+                              node->data, ba ? ba->data : nullptr, bb ? bb->data : nullptr);
                 if (std::find(g.bcast_seen.begin(), g.bcast_seen.end(), sig) ==
                     g.bcast_seen.end()) {
                     g.bcast_seen.emplace_back(sig);
