@@ -5086,7 +5086,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                         // below: the same lanes the shader writes first.
                         if (g.bcast_reads.size() < 6 && node->data && ggml_is_contiguous(node) &&
                             node->type == GGML_TYPE_F32 && bb && bb->data) {
-                            BcastRead r{};
+                            Gpu::BcastRead r{};
                             r.y = node;
                             const float* pw = static_cast<const float*>(bb->data);
                             const std::int64_t w = bb->ne[0];
@@ -5355,7 +5355,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
     // proves whether the shader read a stale input or wrote a wrong result.
     if (!g.bcast_reads.empty()) {
         char rb[320];
-        for (const BcastRead& r : g.bcast_reads) {
+        for (const Gpu::BcastRead& r : g.bcast_reads) {
             if (!r.y || !r.y->data)
                 continue;
             std::snprintf(rb, sizeof(rb),
