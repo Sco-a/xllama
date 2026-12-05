@@ -1227,6 +1227,14 @@ struct Gpu {
     std::vector<std::string> vision_mm_seen;
     // One line per unique broadcast MUL/ADD signature (buffer kind + shape).
     std::vector<std::string> bcast_seen;
+    // The broadcast output the CPU reads back after the submission, so a
+    // stale-input and a wrong-result failure are told apart.
+    struct BcastRead {
+        const ggml_tensor* y;
+        float e0, e1, e2, e3; // CPU-side reference for the first four lanes
+        float a0, w0;         // the CPU view of the two inputs
+    };
+    std::vector<BcastRead> bcast_reads;
     bool f32x_gemm_q80_ready = false, f32x_mmv_q80_ready[2] = {false, false};
     bool f32x_gemm_f16_ready = false, f32x_mmv_f16_ready[2] = {false, false};
     bool f32x = false, f32x_gemm_ready = false;
@@ -5050,6 +5058,51 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                     g.bcast_seen.end()) {
                     g.bcast_seen.emplace_back(sig);
                     log_output(std::string("[xllama] d3d12be: bcast ") + sig + "\n");
+                    // The CPU backend's compute buffer is D3D12_Host (the host
+                    // buft doubles as the default one), so an RMS_NORM the CPU
+                    // just wrote is read here through a root SRV. Log the CPU's
+                    // own view next to the offset the shader will use, so a
+                    // stale GPU read shows up as a different value at the same
+                    // address.
+                    if (ba && ba->buffer && ba->buffer->buft == &kHostBuft && ba->data &&
+                        o.total >= 4 && !o.staged) {
+                        const float* pa = static_cast<const float*>(ba->data);
+                        const auto* pc = static_cast<BufCtx*>(ba->buffer->context);
+                        char val[192];
+                        std::snprintf(
+                            val, sizeof(val),
+                            "[xllama] d3d12be: bcast a_cpu=%f,%f,%f host_off=%lld "
+                            "va_off=%lld host_ptr=%lld size=%u\n",
+                                      pa[0], pa[1], pa[2],
+                                      static_cast<long long>(reinterpret_cast<const std::uint8_t*>(
+                                                                ba->data) -
+                                                            pc->host),
+                                      static_cast<long long>(tensor_offset(ba)),
+                                      static_cast<long long>(reinterpret_cast<std::intptr_t>(
+                                          ba->data)),
+                                      static_cast<unsigned>(ggml_nbytes(ba)));
+                        log_output(val);
+                        // Capture the CPU-side reference for the readback
+                        // below: the same lanes the shader writes first.
+                        if (g.bcast_reads.size() < 6 && node->data && ggml_is_contiguous(node) &&
+                            node->type == GGML_TYPE_F32 && bb && bb->data) {
+                            BcastRead r{};
+                            r.y = node;
+                            const float* pw = static_cast<const float*>(bb->data);
+                            const std::int64_t w = bb->ne[0];
+                            r.e0 = node->op == GGML_OP_ADD ? pa[0] + pw[0 % w]
+                                                           : pa[0] * pw[0 % w];
+                            r.e1 = node->op == GGML_OP_ADD ? pa[1] + pw[1 % w]
+                                                           : pa[1] * pw[1 % w];
+                            r.e2 = node->op == GGML_OP_ADD ? pa[2] + pw[2 % w]
+                                                           : pa[2] * pw[2 % w];
+                            r.e3 = node->op == GGML_OP_ADD ? pa[3] + pw[3 % w]
+                                                           : pa[3] * pw[3 % w];
+                            r.a0 = pa[0];
+                            r.w0 = pw[0];
+                            g.bcast_reads.push_back(r);
+                        }
+                    }
                 }
             }
             ops.push_back(o);
@@ -5297,6 +5350,26 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
     }
     if (!flush())
         return GGML_STATUS_FAILED;
+    // The D3D12_Host buffers are mapped, so the CPU can read what the GPU
+    // wrote once the last submission is awaited. One line per broadcast op
+    // proves whether the shader read a stale input or wrote a wrong result.
+    if (!g.bcast_reads.empty()) {
+        char rb[320];
+        for (const BcastRead& r : g.bcast_reads) {
+            if (!r.y || !r.y->data)
+                continue;
+            std::snprintf(rb, sizeof(rb),
+                          "[xllama] d3d12be: bcast result y=%f,%f,%f,%f expect=%f,%f,%f,%f"
+                          " a0=%f w0=%f sz=%u\n",
+                          static_cast<const float*>(r.y->data)[0],
+                          static_cast<const float*>(r.y->data)[1],
+                          static_cast<const float*>(r.y->data)[2],
+                          static_cast<const float*>(r.y->data)[3], r.e0, r.e1, r.e2, r.e3, r.a0,
+                          r.w0, static_cast<unsigned>(ggml_nbytes(r.y)));
+            log_output(rb);
+        }
+        g.bcast_reads.clear();
+    }
     const double call_ms =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     ++g.n_calls;
