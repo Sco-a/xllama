@@ -4938,7 +4938,16 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             // the UAV barrier submit_ops inserts) or CPU host tensors copied
             // below. Neither needs a fence; flushing here split each op into
             // its own submission (208 decode submissions/token instead of 72).
-            const std::size_t abytes = a->buffer->buft == &kHostBuft ? 0 : ggml_nbytes(a);
+            // A broadcast operand that another backend (CPU) wrote is not
+            // ordered by the command list's barriers, and gallocr may alias its
+            // buffer with the broadcast output. Stage it into xq like a
+            // CPU-buffer input so the shader reads a stable copy. The fused
+            // RMS_NORM (elem == 1, norm_w) is unaffected, because it is only
+            // emitted when the RMS_NORM itself runs on D3D12.
+            const bool a_from_gpu = std::find(produced.begin(), produced.end(), base_of(a)) !=
+                                    produced.end();
+            const std::size_t abytes =
+                (a->buffer->buft == &kHostBuft && a_from_gpu) ? 0 : ggml_nbytes(a);
             const std::size_t bbytes = b && b->buffer && b->buffer->buft != &kHostBuft &&
                                                ggml_backend_buffer_is_host(b->buffer)
                                            ? ggml_nbytes(b)
