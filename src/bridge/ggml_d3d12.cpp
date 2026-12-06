@@ -4527,6 +4527,12 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             }
             if (uses != 1 || other)
                 continue;
+            // The fused dispatch is emitted when the collector reaches the
+            // norm, so the pairing is only valid when the norm itself runs on
+            // this backend. With the norm on the CPU the MUL would be skipped
+            // here and the fused dispatch never emitted.
+            if (std::find(mm.begin(), mm.end(), norm) == mm.end())
+                continue;
             if (is_norm_debug_name(node->name))
                 log_output(std::string("[xllama] d3d12be: norm_dbg fuse norm=") + norm->name +
                            " mul=" + node->name + "\n");
@@ -4566,6 +4572,11 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 b->buffer->buft != &kHostBuft)
                 continue;
             if (!add->buffer || add->buffer->buft != &kHostBuft)
+                continue;
+            // Same rule for the ADD: if it still runs (e.g. the CPU backend
+            // owns it), it writes the sum in place over src[0] before this
+            // dispatch, and the fused norm would add the residual twice.
+            if (std::find(mm.begin(), mm.end(), add) == mm.end())
                 continue;
             const auto it = node_pos.find(node);
             if (it == node_pos.end())
