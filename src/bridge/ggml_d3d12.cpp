@@ -4239,6 +4239,38 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                        vision_batch() + "\n");
         return false;
     }
+    // Same op, after the fence: compare the product the shader wrote with the
+    // staged inputs it was supposed to read. A zero bad count is the kernel;
+    // a full bad count with y == a means the dispatch never wrote y.
+    if (g.xq_ptr) {
+        for (const Op& op : ops) {
+            if (op.elem != 16 || op.bcast_tok || !op.staged || op.total > 4096 || !op.node->data)
+                continue;
+            if (std::strcmp(op.node->name, "result_norm") != 0 &&
+                std::strcmp(op.node->name, "bcast_test") != 0)
+                continue;
+            const ggml_tensor* nb = op.node->src[1];
+            if (!op.bcast_b_staged || !nb || !nb->data)
+                continue;
+            const auto* a = reinterpret_cast<const float*>(g.xq_ptr + op.xq_off);
+            const auto* b = reinterpret_cast<const float*>(g.xq_ptr + op.b_off);
+            const auto* y = static_cast<const float*>(op.node->data);
+            const std::size_t width = static_cast<std::size_t>(op.node->ne[0]);
+            std::size_t bad = 0;
+            for (std::size_t i = 0; i < op.total; ++i) {
+                const float exp = a[i] * b[i % width];
+                if (std::memcmp(&y[i], &exp, sizeof(float)) != 0)
+                    ++bad;
+            }
+            char dbg[320];
+            std::snprintf(dbg, sizeof(dbg),
+                          "[xllama] d3d12be: bcast_dbg post name=%s total=%u bad=%zu/%u"
+                          " y0=%.6g y1=%.6g a0=%.6g a1=%.6g b0=%.6g b1=%.6g y_eq_a=%d\n",
+                          op.node->name, op.total, bad, op.total, y[0], y[1], a[0], a[1], b[0],
+                          b[1], y == static_cast<const float*>(op.node->src[0]->data) ? 1 : 0);
+            log_output(dbg);
+        }
+    }
     bool ts_ok = false;
     double submission_gpu_ms = 0.0;
     if (ts && g.ts_freq > 0) {
@@ -5035,6 +5067,39 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 std::memcpy(g.xq_ptr + used, &packed, sizeof(packed));
                 o.params_off = used;
                 used += 256;
+            }
+            // The text tail multiplies the CPU's last RMS_NORM by the output
+            // norm weight (y aliases a in gallocr) and is the only broadcast op
+            // whose staged inputs differ by mask bit 16. Prove what was copied
+            // into the scratch before the dispatch runs.
+            if (o.elem == 16 && !o.bcast_tok && o.staged && o.total <= 4096 &&
+                (std::strcmp(node->name, "result_norm") == 0 ||
+                 std::strcmp(node->name, "bcast_test") == 0)) {
+                const auto* src_a = static_cast<const std::uint8_t*>(a->data);
+                const auto* stg_a = g.xq_ptr + o.xq_off;
+                std::size_t diff_a = 0;
+                for (std::size_t i = 0; i < abytes; ++i)
+                    diff_a += src_a[i] != stg_a[i];
+                std::size_t diff_b = 0;
+                if (o.bcast_b_staged) {
+                    const auto* src_b = static_cast<const std::uint8_t*>(b->data);
+                    const auto* stg_b = g.xq_ptr + o.b_off;
+                    for (std::size_t i = 0; i < bbytes; ++i)
+                        diff_b += src_b[i] != stg_b[i];
+                }
+                const float* fa = reinterpret_cast<const float*>(stg_a);
+                const float* fb = o.bcast_b_staged
+                                      ? reinterpret_cast<const float*>(g.xq_ptr + o.b_off)
+                                      : nullptr;
+                std::uint32_t pv = 0;
+                std::memcpy(&pv, g.xq_ptr + o.params_off, sizeof(pv));
+                char dbg[320];
+                std::snprintf(dbg, sizeof(dbg),
+                              "[xllama] d3d12be: bcast_dbg pre name=%s total=%u diff_a=%zu/%zu"
+                              " diff_b=%zu/%zu a0=%.6g a1=%.6g b0=%.6g b1=%.6g params=%08x\n",
+                              node->name, o.total, diff_a, abytes, diff_b, bbytes, fa[0], fa[1],
+                              fb ? fb[0] : 0.0f, fb ? fb[1] : 0.0f, pv);
+                log_output(dbg);
             }
             if (o.elem == 6) {
                 o.sc_d = static_cast<std::uint32_t>(node->ne[0]); // n_kv
@@ -6590,6 +6655,81 @@ D3d12SelftestRow run_bcast_case(ggml_backend_t backend, const char* type, int wi
     return row;
 }
 
+// The text tail: result_norm = RMS_NORM * output_norm.weight. gallocr reuses
+// the norm buffer for the product (y == a), both operands live in
+// D3D12_Host, and the collector stages both. The generic cases above keep y
+// separate, and the width*nrows == 1 pair reads the weight from
+// D3D12_Weights, so this exact combination needs its own row.
+D3d12SelftestRow run_bcast_inplace_case(ggml_backend_t backend) {
+    D3d12SelftestRow row;
+    row.type = "bcast_inplace";
+    const int width = 3072;
+    row.n = width;
+    row.k = 1;
+    row.ncols = 1;
+    const ggml_init_params params = {8 * ggml_tensor_overhead() + ggml_graph_overhead(), nullptr,
+                                     true};
+    const std::unique_ptr<ggml_context, decltype(&ggml_free)> ctx(ggml_init(params), ggml_free);
+    if (!ctx) {
+        row.error = "context allocation failed";
+        return row;
+    }
+    ggml_tensor* x = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_F32, width, 1);
+    ggml_tensor* w = ggml_new_tensor_1d(ctx.get(), GGML_TYPE_F32, width);
+    ggml_tensor* y = ggml_mul_inplace(ctx.get(), x, w);
+    ggml_set_name(y, "bcast_test");
+    const std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> buf(
+        ggml_backend_alloc_ctx_tensors_from_buft(ctx.get(), &kHostBuft),
+        ggml_backend_buffer_free);
+    if (!buf) {
+        row.error = "buffer allocation failed";
+        return row;
+    }
+    if (y->data != x->data) {
+        row.error = "in-place view did not alias the input";
+        return row;
+    }
+    std::vector<float> xv(static_cast<std::size_t>(width));
+    std::vector<float> wv(static_cast<std::size_t>(width));
+    std::vector<float> expected(xv.size());
+    for (int i = 0; i < width; ++i) {
+        wv[static_cast<std::size_t>(i)] = static_cast<float>(i - 64) * 0.25f;
+        xv[static_cast<std::size_t>(i)] = static_cast<float>(i - width) * 0.125f;
+        expected[static_cast<std::size_t>(i)] =
+            xv[static_cast<std::size_t>(i)] * wv[static_cast<std::size_t>(i)];
+    }
+    ggml_backend_tensor_set(w, wv.data(), 0, wv.size() * sizeof(float));
+    ggml_backend_tensor_set(x, xv.data(), 0, xv.size() * sizeof(float));
+    ggml_cgraph* graph = ggml_new_graph(ctx.get());
+    ggml_build_forward_expand(graph, y);
+    row.d3d12_ran = ggml_backend_graph_compute(backend, graph) == GGML_STATUS_SUCCESS;
+    if (!row.d3d12_ran) {
+        row.error = gpu().last_error.empty() ? "graph_compute failed" : gpu().last_error;
+        return row;
+    }
+    row.gpu_ms = gpu().last_gpu_ms;
+    std::vector<float> actual(expected.size());
+    ggml_backend_tensor_get(y, actual.data(), 0, actual.size() * sizeof(float));
+    row.ok = std::memcmp(actual.data(), expected.data(), actual.size() * sizeof(float)) == 0;
+    if (!row.ok) {
+        double max_diff = 0.0, max_ref = 0.0;
+        for (std::size_t i = 0; i < actual.size(); ++i) {
+            if (!std::isfinite(actual[i])) {
+                max_diff = std::numeric_limits<double>::infinity();
+                break;
+            }
+            max_diff = std::max(max_diff, std::fabs(static_cast<double>(actual[i]) - expected[i]));
+            max_ref = std::max(max_ref, std::fabs(static_cast<double>(expected[i])));
+        }
+        row.rel_err = max_ref > 0.0 ? max_diff / max_ref : max_diff;
+        char note[160];
+        std::snprintf(note, sizeof(note), "mismatch vs F32 reference (exp=%.3f,%.3f got=%.3f,%.3f)",
+                      expected[0], expected[1], actual[0], actual[1]);
+        row.error = note;
+    }
+    return row;
+}
+
 // Bilinear UPSCALE of the LFM-VL pos_embd: the source is a [C, IH, IW] table
 // permuted to [IW, IH, C], exactly the view clip.cpp interpolates. The shader
 // takes explicit strides, so a mismatch here isolates the constant mapping and
@@ -6924,6 +7064,8 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
         out->push_back(run_bcast_case(backend, "bcast_cpu", 3072, 1, false, &kWeightsBuft,
                                       ggml_backend_cpu_buffer_type()));
     }
+    if (gpu().mulbcast_ready && include("bcast_inplace"))
+        out->push_back(run_bcast_inplace_case(backend));
     if (gpu().addbcast_ready && include("bcast_add")) {
         out->push_back(
             run_bcast_case(backend, "bcast_add", 1152, 1024, true, &kHostBuft, &kHostBuft));

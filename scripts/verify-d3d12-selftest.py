@@ -48,6 +48,9 @@ EXTRA = MINISTRAL | {
     ("bcast_w", 3072, 1, 1),
     ("bcast_w", 1152, 1024, 1),
     ("bcast_cpu", 3072, 1, 1),
+    # The text tail: both operands staged from D3D12_Host, output aliasing the
+    # first input (gallocr reuses the norm buffer).
+    ("bcast_inplace", 3072, 1, 1),
     ("bcast_add", 1152, 1024, 1),
     ("bcast_add_w", 1152, 1024, 1),
     ("bcast_add_cpu", 3072, 1, 1),
