@@ -3295,6 +3295,13 @@ bool is_bcast_bin(const ggml_tensor* node) {
            (total + kD3d12AddThreads - 1) / kD3d12AddThreads <= kD3d12MaxGroups;
 }
 
+// Debug-only: the norm weight-MUL tensors whose dispatch path is being traced
+// (layer 0 pair plus the output norm). Keeps the log lines bounded.
+bool is_norm_debug_name(const char* name) {
+    return name && (std::strcmp(name, "attn_norm-0") == 0 || std::strcmp(name, "ffn_norm-0") == 0 ||
+                    std::strcmp(name, "result_norm") == 0);
+}
+
 // A [C0,C1,N] * B [1,1,N]: one scalar per token (Ministral inp_attn_scale).
 bool is_bcast_tok(const ggml_tensor* node) {
     if (!node || node->op != GGML_OP_MUL || !node->src[0] || !node->src[1])
@@ -4271,6 +4278,33 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
             log_output(dbg);
         }
     }
+    // Debug: the fused norm writes its weight-MUL output, so after the fence
+    // the output, the input and the weight are all readable. y == norm(x)
+    // with the true weight in w means the shader skipped the weight.
+    if (g.xq_ptr) {
+        for (const Op& op : ops) {
+            if (op.elem != 1 || !op.norm_w || !op.node->data || op.total < 2)
+                continue;
+            if (!is_norm_debug_name(op.node->name))
+                continue;
+            const ggml_tensor* nw = op.node->src[1];
+            const bool w_ok =
+                nw && nw->data && nw->buffer && ggml_backend_buffer_is_host(nw->buffer);
+            const float* w = w_ok ? static_cast<const float*>(nw->data) : nullptr;
+            const float* y = static_cast<const float*>(op.node->data);
+            const ggml_tensor* nx = op.node->src[0];
+            const float* x = op.staged
+                                 ? reinterpret_cast<const float*>(g.xq_ptr + op.xq_off)
+                                 : (nx && nx->data ? static_cast<const float*>(nx->data) : nullptr);
+            char dbg[320];
+            std::snprintf(dbg, sizeof(dbg),
+                          "[xllama] d3d12be: norm_dbg name=%s norm_w=%d norm_add=%d staged=%d"
+                          " x0=%.6g y0=%.6g y1=%.6g w0=%.6g w1=%.6g\n",
+                          op.node->name, op.norm_w ? 1 : 0, op.norm_add ? 1 : 0, op.staged ? 1 : 0,
+                          x ? x[0] : 0.0f, y[0], y[1], w ? w[0] : 0.0f, w ? w[1] : 0.0f);
+            log_output(dbg);
+        }
+    }
     bool ts_ok = false;
     double submission_gpu_ms = 0.0;
     if (ts && g.ts_freq > 0) {
@@ -4493,6 +4527,9 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             }
             if (uses != 1 || other)
                 continue;
+            if (is_norm_debug_name(node->name))
+                log_output(std::string("[xllama] d3d12be: norm_dbg fuse norm=") + norm->name +
+                           " mul=" + node->name + "\n");
             norm_mul.emplace(norm, node);
             norm_mul_skip.insert(node);
         }
@@ -4595,6 +4632,21 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
     for (const ggml_tensor* node : mm) {
         if (sc_skip.count(node))
             continue;
+        if (is_norm_debug_name(node->name)) {
+            const char* bt = "none";
+            if (node->buffer) {
+                if (node->buffer->buft == &kHostBuft)
+                    bt = "host";
+                else if (node->buffer->buft == &kWeightsBuft)
+                    bt = "weights";
+                else if (ggml_backend_buffer_is_host(node->buffer))
+                    bt = "cpu";
+                else
+                    bt = "device";
+            }
+            log_output(std::string("[xllama] d3d12be: norm_dbg visit op=") +
+                       ggml_op_name(node->op) + " name=" + node->name + " buft=" + bt + "\n");
+        }
         const auto fused = sc_fuse.find(node);
         if (fused != sc_fuse.end()) {
             const FusedShortconv& f = fused->second;
@@ -4634,8 +4686,12 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             done.clear();
             continue;
         }
-        if (norm_mul_skip.count(node))
+        if (norm_mul_skip.count(node)) {
+            if (is_norm_debug_name(node->name))
+                log_output(std::string("[xllama] d3d12be: norm_dbg skip-fusion name=") +
+                           node->name + "\n");
             continue; // emitted by the fused RMSNorm below
+        }
         if (norm_add_skip.count(node))
             continue; // emitted by the fused ADD+RMSNorm below
         {
@@ -5034,6 +5090,32 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             o.total = static_cast<std::uint32_t>(ggml_nelements(node));
             o.rows = static_cast<std::uint32_t>((o.elem == 1 || o.elem == 6) ? ggml_nrows(node)
                                                                              : node->ne[1]);
+            if (is_norm_debug_name(node->name)) {
+                const auto buft_name = [](const ggml_tensor* t) -> const char* {
+                    if (!t || !t->buffer)
+                        return "none";
+                    if (t->buffer->buft == &kHostBuft)
+                        return "host";
+                    if (t->buffer->buft == &kWeightsBuft)
+                        return "weights";
+                    if (ggml_backend_buffer_is_host(t->buffer))
+                        return "cpu";
+                    return "device";
+                };
+                const bool b_host_readable =
+                    b && b->data && b->buffer && ggml_backend_buffer_is_host(b->buffer);
+                const float b0 = b_host_readable ? static_cast<const float*>(b->data)[0] : 0.0f;
+                const float b1 = b_host_readable && ggml_nelements(b) >= 2
+                                     ? static_cast<const float*>(b->data)[1]
+                                     : 0.0f;
+                char dbg[320];
+                std::snprintf(dbg, sizeof(dbg),
+                              "[xllama] d3d12be: norm_dbg op elem=%d name=%s a=%s b=%s"
+                              " staged=%d b_staged=%d xq_off=%zu b_off=%zu b0=%.6g b1=%.6g\n",
+                              o.elem, node->name, buft_name(a), buft_name(b), o.staged ? 1 : 0,
+                              o.bcast_b_staged ? 1 : 0, o.xq_off, o.b_off, b0, b1);
+                log_output(dbg);
+            }
             if (o.elem == 5) {
                 // dst is [d_inner, n_tokens, n_seqs]; K is [d_conv, d_inner].
                 o.sc_d = static_cast<std::uint32_t>(b->ne[0]);
