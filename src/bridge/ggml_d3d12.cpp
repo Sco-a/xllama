@@ -4968,7 +4968,8 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 (is_bcast || b->buffer->buft != &kHostBuft);
             const std::size_t bbytes = stage_b ? ggml_nbytes(b) : 0;
             const std::size_t need =
-                ((abytes + 255) & ~std::size_t(255)) + ((bbytes + 255) & ~std::size_t(255));
+                ((abytes + 255) & ~std::size_t(255)) +
+                ((bbytes + 255) & ~std::size_t(255)) + (is_bcast ? 256 : 0);
             if (need && used + need > g.xq_bytes && !flush())
                 return GGML_STATUS_FAILED;
             if (need && !ensure_xq(g, used + need))
