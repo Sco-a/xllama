@@ -4936,6 +4936,15 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                                           b->buffer->buft == &kWeightsBuft));
             if (ggml_nelements(node) == 0)
                 continue;
+            const bool is_bcast =
+                is_bcast_bin(node) || is_bcast_tok(node);
+            const bool b_from_gpu =
+                b && std::find(produced.begin(), produced.end(), base_of(b)) != produced.end();
+            // A CPU copy of a GPU-produced broadcast operand would be stale
+            // until its submission completes. Flush only this uncommon chain
+            // before taking the stable host snapshot.
+            if (is_bcast && b_from_gpu && !flush())
+                return GGML_STATUS_FAILED;
             // Elementwise and softmax inputs are either D3D12_Host tensors the
             // GPU already produced in this command list (read in place after
             // the UAV barrier submit_ops inserts) or CPU host tensors copied
@@ -4954,8 +4963,6 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             // A CPU-written broadcast input can share gallocr storage with the
             // output. Preserve b before dispatch so the output UAV cannot
             // overwrite the values that the shader is still reading.
-            const bool is_bcast =
-                is_bcast_bin(node) || is_bcast_tok(node);
             const bool stage_b =
                 b && b->buffer && ggml_backend_buffer_is_host(b->buffer) &&
                 (is_bcast || b->buffer->buft != &kHostBuft);
