@@ -11,6 +11,7 @@
 
     #include "xllama/catalog_trust.h"
     #include "xllama/manifest_merge.h"
+    #include "xllama/model_catalog.h"
     #include "xllama/model_file_plan.h"
     #include "xllama/model_provision.h"
     #include "xllama/model_sampling.h"
@@ -872,6 +873,71 @@ std::vector<ManifestEntry> read_manifest_file(std::wstring const& path,
     return parse_manifest(text);
 }
 
+std::string read_text_file(const std::wstring& path) {
+    FILE* fp = _wfopen(path.c_str(), L"rb");
+    if (!fp)
+        return {};
+    std::string bytes;
+    char buf[4096];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof(buf), fp)) > 0)
+        bytes.append(buf, n);
+    fclose(fp);
+    return bytes;
+}
+
+std::wstring url_base(const std::string& url) {
+    const auto slash = url.rfind('/');
+    return utf8_to_wstring(slash == std::string::npos ? url : url.substr(0, slash));
+}
+
+std::wstring url_file_name(const std::string& url) {
+    const auto slash = url.rfind('/');
+    return utf8_to_wstring(slash == std::string::npos ? url : url.substr(slash + 1));
+}
+
+// models.tsv rows as manifest entries: one GGUF per row, ID.mmproj rows
+// attached to their base model as a vision projector under mmproj/. The
+// catalogue carries download data only, so the session defaults (D3D12 layers,
+// context, sampling) for the Ministral models this fork targets live here.
+std::vector<ManifestEntry> entries_from_catalog(const ModelCatalog& cat) {
+    constexpr const char* kMmprojSuffix = ".mmproj";
+    constexpr std::size_t kMmprojLen = 7;
+    std::vector<ManifestEntry> out;
+    for (const ModelCatalogEntry& row : cat.entries) {
+        const bool is_mmproj =
+            row.id.size() > kMmprojLen &&
+            row.id.compare(row.id.size() - kMmprojLen, kMmprojLen, kMmprojSuffix) == 0;
+        if (!is_mmproj) {
+            ManifestEntry e;
+            e.name = utf8_to_wstring(row.id);
+            e.display = utf8_to_wstring(row.description.empty() ? row.id : row.description);
+            e.kind = L"gguf";
+            e.hf_base_url = url_base(row.url);
+            if (row.id.rfind("ministral-", 0) == 0) {
+                e.gpu_layers = 99;
+                e.n_ctx = 2048;
+                e.sampling.temperature = 0.15f;
+                e.sampling.top_p = 0.95f;
+            }
+            e.files.push_back({utf8_to_wstring(row.file), url_file_name(row.url), row.bytes,
+                               utf8_to_wstring(row.sha256), L""});
+            out.push_back(std::move(e));
+            continue;
+        }
+        const std::string base = row.id.substr(0, row.id.size() - kMmprojLen);
+        for (ManifestEntry& e : out) {
+            if (wstring_to_utf8(e.name) != base)
+                continue;
+            e.mmproj = L"mmproj\\" + utf8_to_wstring(row.file);
+            e.files.push_back({e.mmproj, url_file_name(row.url), row.bytes,
+                               utf8_to_wstring(row.sha256), L"mmproj"});
+            break;
+        }
+    }
+    return out;
+}
+
 bool dir_has_ort_or_gguf(const std::filesystem::path& dir) {
     std::error_code ec;
     if (std::filesystem::exists(dir / L"genai_config.json", ec))
@@ -1008,11 +1074,26 @@ SessionParams CatalogueSessionParams(const std::string& model) {
 }
 
 std::vector<ManifestEntry> LoadModelManifest(ManifestTrust* trust, bool include_local_override) {
-    // 1. Bundled catalogue (base).
+    // 1. Bundled catalogue (base). models.tsv is the catalogue of this fork
+    // (Pithos frontend, Ministral on Xbox One); manifest.json stays as the
+    // legacy fallback for builds that do not ship the TSV.
     auto pkg = winrt::Windows::ApplicationModel::Package::Current();
+    const std::wstring installed_path(pkg.InstalledPath().c_str());
     ManifestTrust bundled_trust;
-    auto entries = read_manifest_file(
-        std::wstring(pkg.InstalledPath().c_str()) + L"\\models\\manifest.json", &bundled_trust);
+    std::vector<ManifestEntry> entries;
+    const std::string catalog_text = read_text_file(installed_path + L"\\models.tsv");
+    if (!catalog_text.empty()) {
+        const ModelCatalog catalog = parse_models_tsv(catalog_text);
+        if (catalog.ok()) {
+            entries = entries_from_catalog(catalog);
+            log_output("[manifest] catalogue: models.tsv (" + std::to_string(entries.size()) +
+                       " entries)\n");
+        } else {
+            log_output("[manifest] WARNING: models.tsv ignored: " + catalog.error + "\n");
+        }
+    }
+    if (entries.empty())
+        entries = read_manifest_file(installed_path + L"\\models\\manifest.json", &bundled_trust);
     #ifdef XLLAMA_STORE_SKU
     if (!bundled_trust.trusted) {
         if (trust)
