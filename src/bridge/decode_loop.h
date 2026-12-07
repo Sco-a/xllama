@@ -499,8 +499,8 @@ inline DecodeLoopResult decode_loop(const DecodeLoopParams& p, std::string& outp
         // tokens, so subsequent accepts may safely reallocate the history.
         const int room =
             std::min(p.n_predict - out.n_generated, static_cast<int>(llama_n_batch(p.ctx)));
-        const auto feed = prompt_lookup_draft_multigram(*p.token_history, p.spec_n_gram,
-                                                        kSpecNgramMin, std::min(p.spec_k, room));
+        const auto feed =
+            prompt_lookup_draft(*p.token_history, p.spec_n_gram, std::min(p.spec_k, room));
         if (feed.empty())
             continue;
 

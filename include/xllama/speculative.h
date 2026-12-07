@@ -76,26 +76,4 @@ inline std::vector<int32_t> prompt_lookup_draft(const std::vector<int32_t>& hist
     return draft;
 }
 
-// The shortest suffix n-gram the fallback stops at.
-inline constexpr int kSpecNgramMin = 2;
-
-// Draft from the longest matching suffix n-gram: try |n_max|, then n_max-1 …
-// down to |n_min|, and return the first non-empty draft. A longer match is
-// more predictive (its continuation is a near-exact repeat), but it can be
-// absent entirely, so the shorter, higher-recall n-grams stay as fallbacks.
-// With n_max == n_min this is exactly prompt_lookup_draft.
-inline std::vector<int32_t> prompt_lookup_draft_multigram(const std::vector<int32_t>& history,
-                                                          int n_max = 4,
-                                                          int n_min = kSpecNgramMin,
-                                                          int k_max = kSpecDraftKDefault) {
-    if (n_max < n_min)
-        n_max = n_min;
-    for (int n = n_max; n >= n_min; --n) {
-        std::vector<int32_t> draft = prompt_lookup_draft(history, n, k_max);
-        if (!draft.empty())
-            return draft;
-    }
-    return {};
-}
-
 } // namespace xllama
