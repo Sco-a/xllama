@@ -326,13 +326,12 @@
        A LocalState\manifest.json uploaded via Device Portal overrides it (see
        LoadModelManifest in model-downloader.cpp). -->
   <ItemGroup>
-    <None Include="models\manifest.json">
-      <DeploymentContent>true</DeploymentContent>
-      <TargetPath>models\manifest.json</TargetPath>
-    </None>
     <!-- Runtime model catalogue of the fork (one row per downloadable file,
-         see models.tsv at the repo root). LoadModelManifest prefers it and
-         falls back to models\manifest.json only when it is absent. -->
+         see models.tsv at the repo root). This is the only catalogue the
+         package ships: the legacy general-purpose manifest.json (ORT/DML and
+         diffusion entries) is no longer deployed. LoadModelManifest still
+         accepts a LocalState\manifest.json override and keeps the JSON
+         fallback in code for builds without the TSV. -->
     <None Include="..\models.tsv">
       <DeploymentContent>true</DeploymentContent>
       <TargetPath>models.tsv</TargetPath>
