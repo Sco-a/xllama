@@ -72,8 +72,8 @@ int gguf_n_threads_knob();
 
 // Operator opt-in for prompt-lookup speculative decoding in interactive GGUF
 // sessions: LocalState\prompt_lookup.txt = 1. The draft depth is
-// kGgufSpecDraftK (4), the smallest batch the tiled GEMM verifies for the
-// price of one weight read. Absent or 0 keeps it off.
+// kGgufSpecDraftK (8), which fits the n8 F32X verify tile, so a verify costs
+// one weight read. Absent or 0 keeps it off.
 int prompt_lookup_knob();
 
 // Operator opt-in for the q8_0 KV cache (LocalState\kv_q8.txt = 1). The

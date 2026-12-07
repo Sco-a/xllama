@@ -6,11 +6,15 @@
 > back here instead of maintaining comparison tables.
 
 Consolidated performance data for every model xllama has run. Unless noted, all
-figures are **measured on Xbox Series S in Developer Mode** (the target device) and
-come from the CSVs in `bench/results/`. Host-dev figures (Intel i7-1165G7,
+figures are **measured on Xbox hardware in Developer Mode** and come from the
+CSVs in `bench/results/`. The `host` column carries a fixed platform-family label
+(`xbox-series-s`), **not the console model**: the D3D12 selftest selects its
+per-device bandwidth floors with `--device` (`one-s` for DDR3 consoles, whose
+memory peak is far below a Series S). Host-dev figures (Intel i7-1165G7,
 Linux) are called out separately and are **not** comparable to console numbers —
 they exist only to sanity-check a model loads and generates.
-Supported on Series S and Series X. The project measures on Series S; the Series X runs come from an independent tester.
+Supported on Series S and Series X. The developer-mode console used by the owner
+reports `Platform: Xbox One S` on the Device Portal.
 
 **On the SmolLM2-360M CPU int4 decode number** (it appears elsewhere as 66.3,
 68.0, 70.9 or 74.8 — same model, different runs/configs): **74.8** is the
