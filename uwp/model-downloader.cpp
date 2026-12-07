@@ -900,7 +900,11 @@ std::wstring url_file_name(const std::string& url) {
 // attached to their base model as a vision projector under mmproj/. The
 // catalogue carries download data only, so the session defaults (D3D12 layers,
 // context, sampling) for the Ministral models this fork targets live here.
-std::vector<ManifestEntry> entries_from_catalog(const ModelCatalog& cat) {
+// A projector already shipped inside the MSIX is referenced, not scheduled for
+// download: resolve_mmproj_path falls back to InstalledPath and the LocalState
+// budget must not pay twice for the same file.
+std::vector<ManifestEntry> entries_from_catalog(const ModelCatalog& cat,
+                                                const std::wstring& installed_path) {
     constexpr const char* kMmprojSuffix = ".mmproj";
     constexpr std::size_t kMmprojLen = 7;
     std::vector<ManifestEntry> out;
@@ -930,8 +934,12 @@ std::vector<ManifestEntry> entries_from_catalog(const ModelCatalog& cat) {
             if (wstring_to_utf8(e.name) != base)
                 continue;
             e.mmproj = L"mmproj\\" + utf8_to_wstring(row.file);
-            e.files.push_back({e.mmproj, url_file_name(row.url), row.bytes,
-                               utf8_to_wstring(row.sha256), L"mmproj"});
+            std::error_code ec;
+            const bool bundled = std::filesystem::exists(
+                std::filesystem::path(installed_path) / L"models" / e.name / e.mmproj, ec);
+            if (!bundled)
+                e.files.push_back({e.mmproj, url_file_name(row.url), row.bytes,
+                                   utf8_to_wstring(row.sha256), L"mmproj"});
             break;
         }
     }
@@ -1085,7 +1093,7 @@ std::vector<ManifestEntry> LoadModelManifest(ManifestTrust* trust, bool include_
     if (!catalog_text.empty()) {
         const ModelCatalog catalog = parse_models_tsv(catalog_text);
         if (catalog.ok()) {
-            entries = entries_from_catalog(catalog);
+            entries = entries_from_catalog(catalog, installed_path);
             log_output("[manifest] catalogue: models.tsv (" + std::to_string(entries.size()) +
                        " entries)\n");
         } else {
