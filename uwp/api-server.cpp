@@ -2476,6 +2476,7 @@ std::string props_json() {
     JsonObject root;
     const std::string model = current_model_id();
     root.Insert(L"model", JsonValue::CreateStringValue(winrt::to_hstring(model)));
+    root.Insert(L"model_alias", JsonValue::CreateStringValue(winrt::to_hstring(model)));
     root.Insert(L"total_slots", JsonValue::CreateNumberValue(1));
     const auto snapshot = activity().snapshot();
     root.Insert(L"is_busy", JsonValue::CreateBooleanValue(snapshot.in_flight.has_value()));
