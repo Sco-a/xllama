@@ -39,29 +39,66 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
     const uint bstride = w_row_bytes / nchunk;
     for (uint blk = ix; blk < nchunk; blk += IN_FLIGHT) {
         const uint xb = col * x_stride + (blk * 256u + e) * 4u;
-        float x1[4], x2[4], x3[4], x4[4];
-        [unroll]
-        for (uint i = 0u; i < 4u; ++i) {
-            x1[i] = asfloat(X.Load(xb + i * 4u));
-            x2[i] = asfloat(X.Load(xb + 128u + i * 4u));
-            x3[i] = asfloat(X.Load(xb + 256u + i * 4u));
-            x4[i] = asfloat(X.Load(xb + 384u + i * 4u));
-        }
+        // Four 16 B activation loads instead of sixteen scalar ones; xb is
+        // 16 B aligned because K is a multiple of 256 and e is a multiple of 4.
+        const uint4 xa = X.Load4(xb);
+        const uint4 xb4 = X.Load4(xb + 128u);
+        const uint4 xc = X.Load4(xb + 256u);
+        const uint4 xd = X.Load4(xb + 384u);
+        const float x1[4] = {asfloat(xa.x), asfloat(xa.y), asfloat(xa.z), asfloat(xa.w)};
+        const float x2[4] = {asfloat(xb4.x), asfloat(xb4.y), asfloat(xb4.z), asfloat(xb4.w)};
+        const float x3[4] = {asfloat(xc.x), asfloat(xc.y), asfloat(xc.z), asfloat(xc.w)};
+        const float x4[4] = {asfloat(xd.x), asfloat(xd.y), asfloat(xd.z), asfloat(xd.w)};
         const float sx1 = x1[0] + x1[1] + x1[2] + x1[3];
         const float sx2 = x2[0] + x2[1] + x2[2] + x2[3];
         const float sx3 = x3[0] + x3[1] + x3[2] + x3[3];
         const float sx4 = x4[0] + x4[1] + x4[2] + x4[3];
 
+        // Issue every row's raw weight loads before any dependent blend: at
+        // /Od each ld32 blend consumes its load immediately, which pinned the
+        // weight MLP to one request per wavefront. The blends below reproduce
+        // ld32/ld16 exactly.
+        uint2 wqla[NUM_ROWS], wqlb[NUM_ROWS], wqh[NUM_ROWS], wsc0[NUM_ROWS],
+            wsc1[NUM_ROWS];
+        uint wd[NUM_ROWS];
+        uint oa[NUM_ROWS], ob[NUM_ROWS], oh[NUM_ROWS], os0[NUM_ROWS], os1[NUM_ROWS];
+        uint od[NUM_ROWS];
         [unroll]
         for (uint r = 0; r < NUM_ROWS; ++r) {
             const uint row = min(row0 + r, n - 1u);
             const uint bb = row * w_row_bytes + blk * bstride;
-            const uint ql_a = ld32(bb + 64u * v + l0);
-            const uint ql_b = ld32(bb + 64u * v + 32u + l0);
-            const uint qh = ld32(bb + 128u + 32u * v + l0);
-            const uint sc0 = ld32(bb + 192u + 8u * v);      // sc[8v+0..3]
-            const uint sc1 = ld32(bb + 192u + 8u * v + 4u); // sc[8v+4..7]
-            const float d = f16tof32(ld16(bb + 208u));
+            oa[r] = bb + 64u * v + l0;
+            ob[r] = bb + 64u * v + 32u + l0;
+            oh[r] = bb + 128u + 32u * v + l0;
+            os0[r] = bb + 192u + 8u * v;
+            os1[r] = bb + 192u + 8u * v + 4u;
+            od[r] = bb + 208u;
+            wqla[r] = W.Load2(oa[r] & ~3u);
+            wqlb[r] = W.Load2(ob[r] & ~3u);
+            wqh[r] = W.Load2(oh[r] & ~3u);
+            wsc0[r] = W.Load2(os0[r] & ~3u);
+            wsc1[r] = W.Load2(os1[r] & ~3u);
+            wd[r] = W.Load(od[r] & ~3u);
+        }
+
+        [unroll]
+        for (uint r = 0; r < NUM_ROWS; ++r) {
+            const uint sha = (oa[r] & 3u) * 8u;
+            const uint shb = (ob[r] & 3u) * 8u;
+            const uint shh = (oh[r] & 3u) * 8u;
+            const uint shs0 = (os0[r] & 3u) * 8u;
+            const uint shs1 = (os1[r] & 3u) * 8u;
+            const uint ql_a = (wqla[r].x >> sha) | ((wqla[r].y << ((32u - sha) & 31u)) &
+                                                     (0u - (uint)(sha != 0u)));
+            const uint ql_b = (wqlb[r].x >> shb) | ((wqlb[r].y << ((32u - shb) & 31u)) &
+                                                     (0u - (uint)(shb != 0u)));
+            const uint qh = (wqh[r].x >> shh) | ((wqh[r].y << ((32u - shh) & 31u)) &
+                                                 (0u - (uint)(shh != 0u)));
+            const uint sc0 = (wsc0[r].x >> shs0) | ((wsc0[r].y << ((32u - shs0) & 31u)) &
+                                                    (0u - (uint)(shs0 != 0u)));
+            const uint sc1 = (wsc1[r].x >> shs1) | ((wsc1[r].y << ((32u - shs1) & 31u)) &
+                                                    (0u - (uint)(shs1 != 0u)));
+            const float d = f16tof32((wd[r] >> ((od[r] & 2u) * 8u)) & 0xffffu);
             const float t1 = dot4f(q6pack(ql_a, qh, 0u, 0u), x1[0], x1[1], x1[2], x1[3]) -
                              32.0f * sx1;
             const float t2 = dot4f(q6pack(ql_b, qh, 0u, 2u), x2[0], x2[1], x2[2], x2[3]) -
