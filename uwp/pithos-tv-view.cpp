@@ -201,21 +201,16 @@ void PithosTvView::Build(bool show_stop_server) {
     name.FontWeight(FontWeights::SemiBold());
     name.TextWrapping(TextWrapping::NoWrap);
     Docs::Run product;
-    product.Text(L"xllama");
+    product.Text(L"Pithos");
     product.Foreground(BrushOf(kWhite));
     Docs::Run suffix;
     suffix.Text(L".TV");
     suffix.Foreground(BrushOf(kIce));
-    Docs::Run server;
-    server.Text(L" Server");
-    server.Foreground(BrushOf(kText));
-    server.FontWeight(FontWeights::SemiLight());
     name.Inlines().Append(product);
     name.Inlines().Append(suffix);
-    name.Inlines().Append(server);
     title.Children().Append(name);
     title.Children().Append(
-        MakeText(L"Local LLM inference on Xbox \u00b7 OpenAI-compatible API", 13, kMuted));
+        MakeText(L"Ministral 3 on Xbox One \u00b7 chat and local API", 13, kMuted));
     m_loadingBar = ProgressBar();
     m_loadingBar.IsIndeterminate(true);
     m_loadingBar.Visibility(Visibility::Collapsed);

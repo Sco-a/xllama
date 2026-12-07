@@ -68,7 +68,7 @@ void MainPageController::BuildUI() {
     m_modelText = TextBlock();
     m_modelText.FontSize(28);
     m_modelText.FontWeight(FontWeights::SemiBold());
-    m_modelText.Text(L"xllama");
+    m_modelText.Text(L"Pithos");
 
     // 10-foot: 18pt at full or near-full opacity reads from the couch; the old
     // 14pt / 0.7 status line did not.
