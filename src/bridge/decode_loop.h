@@ -375,8 +375,7 @@ inline bool trim_verify_tail(llama_memory_t mem, llama_pos pos_before, int n_kee
 }
 
 inline double since_ms(const std::chrono::steady_clock::time_point& t) {
-    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t)
-        .count();
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
 }
 
 // Classic single-token step. Returns false to stop the outer loop.
@@ -445,13 +444,12 @@ inline DecodeLoopResult decode_loop(const DecodeLoopParams& p, std::string& outp
         const bool force_close =
             reasoning_cap && in_reasoning && reasoning_tokens >= p.reasoning_budget;
         const auto t_samp = std::chrono::steady_clock::now();
-        llama_token token = force_close ? p.reasoning_close
-                                        : (p.grammar
-                                               ? detail::sample_with_grammar(p)
-                                               : (p.greedy && p.argmax_gpu
-                                                      ? detail::sample_greedy_gpu(p)
-                                                      : llama_sampler_sample(p.sampler, p.ctx,
-                                                                             -1)));
+        llama_token token = force_close
+                                ? p.reasoning_close
+                                : (p.grammar ? detail::sample_with_grammar(p)
+                                             : (p.greedy && p.argmax_gpu
+                                                    ? detail::sample_greedy_gpu(p)
+                                                    : llama_sampler_sample(p.sampler, p.ctx, -1)));
         out.sample_ms += detail::since_ms(t_samp);
         if (force_close)
             llama_sampler_accept(p.sampler, token); // the chain saw every token

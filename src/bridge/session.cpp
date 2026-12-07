@@ -1450,9 +1450,9 @@ class LlamaSession final : public Session {
                      "[xllama] host breakdown: sample=%.1fms decode=%.1fms emit=%.1fms "
                      "n=%d (%.1f ms/tok)\n",
                      dlr.sample_ms, dlr.decode_ms, dlr.emit_ms, dlr.n_generated,
-                     dlr.n_generated > 0 ? (dlr.sample_ms + dlr.decode_ms + dlr.emit_ms) /
-                                              dlr.n_generated
-                                        : 0.0);
+                     dlr.n_generated > 0
+                         ? (dlr.sample_ms + dlr.decode_ms + dlr.emit_ms) / dlr.n_generated
+                         : 0.0);
             log_output(hb);
         }
 

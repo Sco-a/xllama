@@ -96,11 +96,10 @@ bool d3d12_rope_supported(const D3d12RopeDesc& d) {
            d.src0_contiguous && d.dst_contiguous && !d.src0_in_weight_buffer &&
            !d.src0_in_non_host_buffer && !d.pos_in_non_host_buffer && d.pos_type == GGML_TYPE_I32 &&
            !d.has_freq_factors &&
-           (d.mode == kD3d12RopeModeNormal || d.mode == kD3d12RopeModeNeox) &&
-           d.n_offs == 0 && d.n_dims > 0 && d.n_dims % 2 == 0 &&
-           d.n_dims <= d.ne0 && d.ne0 > 0 && d.ne1 > 0 && d.ne2 > 0 && d.ne3 == 1 &&
-           d.ne_pos == d.ne2 && d.ne1 <= kD3d12MaxGroups && d.ne2 <= kD3d12MaxGroups &&
-           groups <= kD3d12MaxGroups;
+           (d.mode == kD3d12RopeModeNormal || d.mode == kD3d12RopeModeNeox) && d.n_offs == 0 &&
+           d.n_dims > 0 && d.n_dims % 2 == 0 && d.n_dims <= d.ne0 && d.ne0 > 0 && d.ne1 > 0 &&
+           d.ne2 > 0 && d.ne3 == 1 && d.ne_pos == d.ne2 && d.ne1 <= kD3d12MaxGroups &&
+           d.ne2 <= kD3d12MaxGroups && groups <= kD3d12MaxGroups;
 }
 
 void d3d12_rope_cache(const D3d12RopeParams& p, std::int32_t pos, float* table) {
@@ -903,9 +902,9 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
         #include "ggml-backend-impl.h"
         #include "ggml-backend.h"
         #include "ggml_d3d12_add_bias_f32_dxil.h"
+        #include "ggml_d3d12_get_rows_f32_dxil.h"
         #include "ggml_d3d12_get_rows_q6_k_dxil.h"
         #include "ggml_d3d12_get_rows_q8_0_dxil.h"
-        #include "ggml_d3d12_get_rows_f32_dxil.h"
         #define XLLAMA_D3D12_HAS_GET_ROWS_F32 1
         #include "ggml_d3d12_mmv_iq3_xxs_t128_dxil.h"
         #include "ggml_d3d12_mmv_iq3_xxs_t64_dxil.h"
@@ -980,21 +979,21 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
             #include "ggml_d3d12_flash_attn_f32_dxil.h"
         #endif
         #if __has_include("ggml_d3d12_flash_attn_f16_gqa_dxil.h") && \
-            __has_include("ggml_d3d12_flash_attn_f16_d128_gqa_dxil.h")
+                          __has_include("ggml_d3d12_flash_attn_f16_d128_gqa_dxil.h")
             #define XLLAMA_D3D12_HAS_FA_GQA 1
-            #include "ggml_d3d12_flash_attn_f16_gqa_dxil.h"
             #include "ggml_d3d12_flash_attn_f16_d128_gqa_dxil.h"
+            #include "ggml_d3d12_flash_attn_f16_gqa_dxil.h"
         #endif
-        #if __has_include("ggml_d3d12_flash_attn_f16_splitk_dxil.h") && \
-            __has_include("ggml_d3d12_flash_attn_f16_d128_splitk_dxil.h") && \
-            __has_include("ggml_d3d12_flash_attn_reduce_dxil.h")
+        #if __has_include("ggml_d3d12_flash_attn_f16_splitk_dxil.h") &&                    \
+                          __has_include("ggml_d3d12_flash_attn_f16_d128_splitk_dxil.h") && \
+                                        __has_include("ggml_d3d12_flash_attn_reduce_dxil.h")
             #define XLLAMA_D3D12_HAS_FA_SPLIT 1
-            #include "ggml_d3d12_flash_attn_f16_splitk_dxil.h"
             #include "ggml_d3d12_flash_attn_f16_d128_splitk_dxil.h"
+            #include "ggml_d3d12_flash_attn_f16_splitk_dxil.h"
             #include "ggml_d3d12_flash_attn_reduce_dxil.h"
         #endif
         #if __has_include("ggml_d3d12_flash_attn_f16_q8_dxil.h") && \
-            __has_include("ggml_d3d12_flash_attn_f16_d128_q8_dxil.h")
+                          __has_include("ggml_d3d12_flash_attn_f16_d128_q8_dxil.h")
             #define XLLAMA_D3D12_HAS_FA_Q8 1
             #include "ggml_d3d12_flash_attn_f16_d128_q8_dxil.h"
             #include "ggml_d3d12_flash_attn_f16_q8_dxil.h"
@@ -1056,9 +1055,9 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
             #define XLLAMA_D3D12_HAS_MUL_BCAST_TOK 1
             #include "ggml_d3d12_mul_broadcast_tok_f32_dxil.h"
         #endif
-        #if __has_include("ggml_d3d12_gemm_q8_0_f32x_n8_dxil.h") && \
-            __has_include("ggml_d3d12_gemm_q8_0_f32x_n16_dxil.h") && \
-            __has_include("ggml_d3d12_gemm_q8_0_f32x_n32_dxil.h")
+        #if __has_include("ggml_d3d12_gemm_q8_0_f32x_n8_dxil.h") &&                \
+                          __has_include("ggml_d3d12_gemm_q8_0_f32x_n16_dxil.h") && \
+                                        __has_include("ggml_d3d12_gemm_q8_0_f32x_n32_dxil.h")
             #define XLLAMA_D3D12_HAS_Q80_NARROW 1
             #include "ggml_d3d12_gemm_q8_0_f32x_n16_dxil.h"
             #include "ggml_d3d12_gemm_q8_0_f32x_n32_dxil.h"
@@ -1085,22 +1084,23 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
             #define XLLAMA_D3D12_HAS_ARGMAX 1
             #include "ggml_d3d12_argmax_f32_dxil.h"
         #endif
-        #if __has_include("ggml_d3d12_gemm_q4_0_f32x_dxil.h") &&                    \
-                          __has_include(                                            \
-                              "ggml_d3d12_mmv_q4_0_f32x_t64_dxil.h") &&             \
-                              __has_include(                                        \
-                                  "ggml_d3d12_mmv_q4_0_f32x_t128_dxil.h") &&        \
-                                  __has_include(                                    \
-                                      "ggml_d3d12_gemm_q4_k_f32x_dxil.h") &&        \
-                                      __has_include(                                \
-                                          "ggml_d3d12_gemm_q4_k_f32x_n8_dxil.h") && \
-                                      __has_include(                                \
-                                          "ggml_d3d12_gemm_q4_k_f32x_n16_dxil.h") && \
-                                      __has_include(                                \
-                                          "ggml_d3d12_gemm_q4_k_f32x_n32_dxil.h") && \
-                                      __has_include(                                \
-                                          "ggml_d3d12_mmv_q4_k_f32x_t64_dxil.h") && \
-                                          __has_include("ggml_d3d12_mmv_q4_k_f32x_t128_dxil.h")
+        #if __has_include("ggml_d3d12_gemm_q4_0_f32x_dxil.h") &&                                \
+                          __has_include(                                                        \
+                              "ggml_d3d12_mmv_q4_0_f32x_t64_dxil.h") &&                         \
+                              __has_include(                                                    \
+                                  "ggml_d3d12_mmv_q4_0_f32x_t128_dxil.h") &&                    \
+                                  __has_include(                                                \
+                                      "ggml_d3d12_gemm_q4_k_f32x_dxil.h") &&                    \
+                                      __has_include(                                            \
+                                          "ggml_d3d12_gemm_q4_k_f32x_n8_dxil.h") &&             \
+                                          __has_include(                                        \
+                                              "ggml_d3d12_gemm_q4_k_f32x_n16_dxil.h") &&        \
+                                              __has_include(                                    \
+                                                  "ggml_d3d12_gemm_q4_k_f32x_n32_dxil.h") &&    \
+                                                  __has_include(                                \
+                                                      "ggml_d3d12_mmv_q4_k_f32x_t64_dxil.h") && \
+                                                      __has_include(                            \
+                                                          "ggml_d3d12_mmv_q4_k_f32x_t128_dxil.h")
             #define XLLAMA_D3D12_HAS_F32X 1
             #include "ggml_d3d12_gemm_q4_0_f32x_dxil.h"
             #include "ggml_d3d12_gemm_q4_k_f32x_dxil.h"
@@ -1112,12 +1112,16 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
             #include "ggml_d3d12_mmv_q4_k_f32x_t128_dxil.h"
             #include "ggml_d3d12_mmv_q4_k_f32x_t64_dxil.h"
         #endif
-        #if __has_include("ggml_d3d12_mmv_q6_k_f32x_t64_dxil.h") && \
-            __has_include("ggml_d3d12_mmv_q6_k_f32x_t128_dxil.h") && \
-            __has_include("ggml_d3d12_gemm_q6_k_f32x_dxil.h") && \
-            __has_include("ggml_d3d12_gemm_q6_k_f32x_n8_dxil.h") && \
-            __has_include("ggml_d3d12_gemm_q6_k_f32x_n16_dxil.h") && \
-            __has_include("ggml_d3d12_gemm_q6_k_f32x_n32_dxil.h")
+        #if __has_include("ggml_d3d12_mmv_q6_k_f32x_t64_dxil.h") &&                  \
+                          __has_include(                                             \
+                              "ggml_d3d12_mmv_q6_k_f32x_t128_dxil.h") &&             \
+                              __has_include(                                         \
+                                  "ggml_d3d12_gemm_q6_k_f32x_dxil.h") &&             \
+                                  __has_include(                                     \
+                                      "ggml_d3d12_gemm_q6_k_f32x_n8_dxil.h") &&      \
+                                      __has_include(                                 \
+                                          "ggml_d3d12_gemm_q6_k_f32x_n16_dxil.h") && \
+                                          __has_include("ggml_d3d12_gemm_q6_k_f32x_n32_dxil.h")
             #define XLLAMA_D3D12_HAS_Q6K_F32X 1
             #include "ggml_d3d12_gemm_q6_k_f32x_dxil.h"
             #include "ggml_d3d12_gemm_q6_k_f32x_n16_dxil.h"
@@ -1258,8 +1262,8 @@ struct Gpu {
     ComPtr<ID3D12PipelineState> pso_rmsnorm, pso_silu, pso_elem_add, pso_mul, pso_ssm_conv;
     ComPtr<ID3D12PipelineState> pso_softmax, pso_swiglu, pso_fa;
     // C8: KV/state writes in the graph's submission, opt-in until text is gated.
-    ComPtr<ID3D12PipelineState> pso_set_rows, pso_set_rows_q8, pso_copy_strided,
-        pso_copy_strided3d, pso_concat;
+    ComPtr<ID3D12PipelineState> pso_set_rows, pso_set_rows_q8, pso_copy_strided, pso_copy_strided3d,
+        pso_concat;
     bool kv_ops = false, kv_ops_ready = false, copy3d_ready = false, set_rows_q8_ready = false;
     ComPtr<ID3D12PipelineState> pso_shortconv_fused, pso_shortconv_state;
     bool shortconv_fused = false, shortconv_fused_ready = false;
@@ -1303,8 +1307,8 @@ struct Gpu {
     ComPtr<ID3D12QueryHeap> dts;
     ComPtr<ID3D12Resource> dts_rb;
     UINT dts_cap = 0;
-    ComPtr<ID3D12Resource> staging;  // weight upload ring (kStagingBytes)
-    ComPtr<ID3D12Resource> readback; // get_tensor on weights (kStagingBytes)
+    ComPtr<ID3D12Resource> staging;    // weight upload ring (kStagingBytes)
+    ComPtr<ID3D12Resource> readback;   // get_tensor on weights (kStagingBytes)
     ComPtr<ID3D12Resource> argmax_out; // GPU greedy argmax result (16 B, UAV)
     D3D12_GPU_VIRTUAL_ADDRESS argmax_out_va = 0;
     std::uint8_t* staging_ptr = nullptr;
@@ -1408,7 +1412,7 @@ ID3D12PipelineState* create_raw_pso(Gpu& g, const void* blob, std::size_t size) 
     return raw;
 }
 
-#ifdef XLLAMA_D3D12_HAS_F32X
+        #ifdef XLLAMA_D3D12_HAS_F32X
 // Index: 0 mmv64, 1 mmv128, 2 n8, 3 n16, 4 gemm64.
 ID3D12PipelineState** raw_f32x_cache(ggml_type type) {
     static ID3D12PipelineState* q4k[6] = {};
@@ -1416,10 +1420,14 @@ ID3D12PipelineState** raw_f32x_cache(ggml_type type) {
     static ID3D12PipelineState* q80[6] = {};
     static ID3D12PipelineState* f16[6] = {};
     switch (type) {
-    case GGML_TYPE_Q4_K: return q4k;
-    case GGML_TYPE_Q6_K: return q6k;
-    case GGML_TYPE_Q8_0: return q80;
-    default: return f16;
+    case GGML_TYPE_Q4_K:
+        return q4k;
+    case GGML_TYPE_Q6_K:
+        return q6k;
+    case GGML_TYPE_Q8_0:
+        return q80;
+    default:
+        return f16;
     }
 }
 
@@ -1433,64 +1441,124 @@ bool raw_f32x_pso(Gpu& g, ggml_type type, int idx, ID3D12PipelineState** out) {
     std::size_t size = 0;
     if (type == GGML_TYPE_Q4_K) {
         switch (idx) {
-        case 0: blob = kGgmlD3d12MmvQ4KF32xT64Dxil; size = kGgmlD3d12MmvQ4KF32xT64DxilSize; break;
-        case 1: blob = kGgmlD3d12MmvQ4KF32xT128Dxil; size = kGgmlD3d12MmvQ4KF32xT128DxilSize; break;
-        case 2: blob = kGgmlD3d12GemmQ4KF32xN8Dxil; size = kGgmlD3d12GemmQ4KF32xN8DxilSize; break;
-        case 3: blob = kGgmlD3d12GemmQ4KF32xN16Dxil; size = kGgmlD3d12GemmQ4KF32xN16DxilSize; break;
-        case 5: blob = kGgmlD3d12GemmQ4KF32xN32Dxil; size = kGgmlD3d12GemmQ4KF32xN32DxilSize; break;
-        default: blob = kGgmlD3d12GemmQ4KF32xDxil; size = kGgmlD3d12GemmQ4KF32xDxilSize; break;
+        case 0:
+            blob = kGgmlD3d12MmvQ4KF32xT64Dxil;
+            size = kGgmlD3d12MmvQ4KF32xT64DxilSize;
+            break;
+        case 1:
+            blob = kGgmlD3d12MmvQ4KF32xT128Dxil;
+            size = kGgmlD3d12MmvQ4KF32xT128DxilSize;
+            break;
+        case 2:
+            blob = kGgmlD3d12GemmQ4KF32xN8Dxil;
+            size = kGgmlD3d12GemmQ4KF32xN8DxilSize;
+            break;
+        case 3:
+            blob = kGgmlD3d12GemmQ4KF32xN16Dxil;
+            size = kGgmlD3d12GemmQ4KF32xN16DxilSize;
+            break;
+        case 5:
+            blob = kGgmlD3d12GemmQ4KF32xN32Dxil;
+            size = kGgmlD3d12GemmQ4KF32xN32DxilSize;
+            break;
+        default:
+            blob = kGgmlD3d12GemmQ4KF32xDxil;
+            size = kGgmlD3d12GemmQ4KF32xDxilSize;
+            break;
         }
     } else if (type == GGML_TYPE_Q6_K) {
-        #ifdef XLLAMA_D3D12_HAS_Q6K_F32X
+            #ifdef XLLAMA_D3D12_HAS_Q6K_F32X
         switch (idx) {
-        case 0: blob = kGgmlD3d12MmvQ6KF32xT64Dxil; size = kGgmlD3d12MmvQ6KF32xT64DxilSize; break;
-        case 1: blob = kGgmlD3d12MmvQ6KF32xT128Dxil; size = kGgmlD3d12MmvQ6KF32xT128DxilSize; break;
-        case 2: blob = kGgmlD3d12GemmQ6KF32xN8Dxil; size = kGgmlD3d12GemmQ6KF32xN8DxilSize; break;
-        case 3: blob = kGgmlD3d12GemmQ6KF32xN16Dxil; size = kGgmlD3d12GemmQ6KF32xN16DxilSize; break;
-        case 5: blob = kGgmlD3d12GemmQ6KF32xN32Dxil; size = kGgmlD3d12GemmQ6KF32xN32DxilSize; break;
-        default: blob = kGgmlD3d12GemmQ6KF32xDxil; size = kGgmlD3d12GemmQ6KF32xDxilSize; break;
-        }
-        #else
-        return false;
-        #endif
-    } else if (type == GGML_TYPE_Q8_0) {
-        #ifdef XLLAMA_D3D12_HAS_VISION_MM
-        switch (idx) {
-        case 0: blob = kGgmlD3d12MmvQ80T64Dxil; size = kGgmlD3d12MmvQ80T64DxilSize; break;
-        case 1: blob = kGgmlD3d12MmvQ80T128Dxil; size = kGgmlD3d12MmvQ80T128DxilSize; break;
+        case 0:
+            blob = kGgmlD3d12MmvQ6KF32xT64Dxil;
+            size = kGgmlD3d12MmvQ6KF32xT64DxilSize;
+            break;
+        case 1:
+            blob = kGgmlD3d12MmvQ6KF32xT128Dxil;
+            size = kGgmlD3d12MmvQ6KF32xT128DxilSize;
+            break;
         case 2:
-            #ifdef XLLAMA_D3D12_HAS_Q80_NARROW
-            blob = kGgmlD3d12GemmQ8_0F32xN8Dxil; size = kGgmlD3d12GemmQ8_0F32xN8DxilSize; break;
-            #else
-            return false;
-            #endif
+            blob = kGgmlD3d12GemmQ6KF32xN8Dxil;
+            size = kGgmlD3d12GemmQ6KF32xN8DxilSize;
+            break;
         case 3:
-            #ifdef XLLAMA_D3D12_HAS_Q80_NARROW
-            blob = kGgmlD3d12GemmQ8_0F32xN16Dxil; size = kGgmlD3d12GemmQ8_0F32xN16DxilSize; break;
-            #else
-            return false;
-            #endif
+            blob = kGgmlD3d12GemmQ6KF32xN16Dxil;
+            size = kGgmlD3d12GemmQ6KF32xN16DxilSize;
+            break;
         case 5:
-            #ifdef XLLAMA_D3D12_HAS_Q80_NARROW
-            blob = kGgmlD3d12GemmQ8_0F32xN32Dxil; size = kGgmlD3d12GemmQ8_0F32xN32DxilSize; break;
+            blob = kGgmlD3d12GemmQ6KF32xN32Dxil;
+            size = kGgmlD3d12GemmQ6KF32xN32DxilSize;
+            break;
+        default:
+            blob = kGgmlD3d12GemmQ6KF32xDxil;
+            size = kGgmlD3d12GemmQ6KF32xDxilSize;
+            break;
+        }
             #else
-            return false;
+        return false;
             #endif
-        default: blob = kGgmlD3d12GemmQ80Dxil; size = kGgmlD3d12GemmQ80DxilSize; break;
-        }
-        #else
-        return false;
-        #endif
-    } else {
-        #ifdef XLLAMA_D3D12_HAS_VISION_MM
+    } else if (type == GGML_TYPE_Q8_0) {
+            #ifdef XLLAMA_D3D12_HAS_VISION_MM
         switch (idx) {
-        case 0: blob = kGgmlD3d12MmvF16T64Dxil; size = kGgmlD3d12MmvF16T64DxilSize; break;
-        case 1: blob = kGgmlD3d12MmvF16T128Dxil; size = kGgmlD3d12MmvF16T128DxilSize; break;
-        default: blob = kGgmlD3d12GemmF16Dxil; size = kGgmlD3d12GemmF16DxilSize; break;
+        case 0:
+            blob = kGgmlD3d12MmvQ80T64Dxil;
+            size = kGgmlD3d12MmvQ80T64DxilSize;
+            break;
+        case 1:
+            blob = kGgmlD3d12MmvQ80T128Dxil;
+            size = kGgmlD3d12MmvQ80T128DxilSize;
+            break;
+        case 2:
+                #ifdef XLLAMA_D3D12_HAS_Q80_NARROW
+            blob = kGgmlD3d12GemmQ8_0F32xN8Dxil;
+            size = kGgmlD3d12GemmQ8_0F32xN8DxilSize;
+            break;
+                #else
+            return false;
+                #endif
+        case 3:
+                #ifdef XLLAMA_D3D12_HAS_Q80_NARROW
+            blob = kGgmlD3d12GemmQ8_0F32xN16Dxil;
+            size = kGgmlD3d12GemmQ8_0F32xN16DxilSize;
+            break;
+                #else
+            return false;
+                #endif
+        case 5:
+                #ifdef XLLAMA_D3D12_HAS_Q80_NARROW
+            blob = kGgmlD3d12GemmQ8_0F32xN32Dxil;
+            size = kGgmlD3d12GemmQ8_0F32xN32DxilSize;
+            break;
+                #else
+            return false;
+                #endif
+        default:
+            blob = kGgmlD3d12GemmQ80Dxil;
+            size = kGgmlD3d12GemmQ80DxilSize;
+            break;
         }
-        #else
+            #else
         return false;
-        #endif
+            #endif
+    } else {
+            #ifdef XLLAMA_D3D12_HAS_VISION_MM
+        switch (idx) {
+        case 0:
+            blob = kGgmlD3d12MmvF16T64Dxil;
+            size = kGgmlD3d12MmvF16T64DxilSize;
+            break;
+        case 1:
+            blob = kGgmlD3d12MmvF16T128Dxil;
+            size = kGgmlD3d12MmvF16T128DxilSize;
+            break;
+        default:
+            blob = kGgmlD3d12GemmF16Dxil;
+            size = kGgmlD3d12GemmF16DxilSize;
+            break;
+        }
+            #else
+        return false;
+            #endif
     }
     ID3D12PipelineState* raw = create_raw_pso(g, blob, size);
     if (!raw)
@@ -1499,7 +1567,7 @@ bool raw_f32x_pso(Gpu& g, ggml_type type, int idx, ID3D12PipelineState** out) {
     *out = raw;
     return true;
 }
-#endif
+        #endif
 
 int f32x_gemm_cols(const Gpu& g, const ggml_tensor* node) {
     if (!node || node->op != GGML_OP_MUL_MAT || !node->src[0])
@@ -2014,9 +2082,9 @@ bool init_gpu(Gpu& g) {
         g.f32x_mmv_q4k_ready[0] = make_qk(1, g.pso_mmv_q4k_f32x[0]);
         g.f32x_mmv_q4k_ready[1] = make_qk(2, g.pso_mmv_q4k_f32x[1]);
         log_output(std::string("[xllama] d3d12: q4k pso after make_qk gemm=") +
-                   (g.pso_gemm_q4k_f32x ? "1" : "0") + " mmv64=" +
-                   (g.pso_mmv_q4k_f32x[0] ? "1" : "0") + " mmv128=" +
-                   (g.pso_mmv_q4k_f32x[1] ? "1" : "0") + "\n");
+                   (g.pso_gemm_q4k_f32x ? "1" : "0") +
+                   " mmv64=" + (g.pso_mmv_q4k_f32x[0] ? "1" : "0") +
+                   " mmv128=" + (g.pso_mmv_q4k_f32x[1] ? "1" : "0") + "\n");
         const auto make_named = [&](const void* blob, std::size_t size, const char* name,
                                     ComPtr<ID3D12PipelineState>& out) {
             D3D12_COMPUTE_PIPELINE_STATE_DESC pd = {};
@@ -2043,15 +2111,13 @@ bool init_gpu(Gpu& g) {
             make_named(kGgmlD3d12GemmQ4KF32xN32Dxil, kGgmlD3d12GemmQ4KF32xN32DxilSize,
                        "gemm_q4_k_f32x_n32", g.pso_gemm_q4k_n32);
         log_output(std::string("[xllama] d3d12: q4k pso after narrow gemm=") +
-                   (g.pso_gemm_q4k_f32x ? "1" : "0") + " mmv64=" +
-                   (g.pso_mmv_q4k_f32x[0] ? "1" : "0") + " mmv128=" +
-                   (g.pso_mmv_q4k_f32x[1] ? "1" : "0") + " n8=" +
-                   (g.pso_gemm_q4k_n8 ? "1" : "0") + " n16=" +
-                   (g.pso_gemm_q4k_n16 ? "1" : "0") + "\n");
+                   (g.pso_gemm_q4k_f32x ? "1" : "0") +
+                   " mmv64=" + (g.pso_mmv_q4k_f32x[0] ? "1" : "0") + " mmv128=" +
+                   (g.pso_mmv_q4k_f32x[1] ? "1" : "0") + " n8=" + (g.pso_gemm_q4k_n8 ? "1" : "0") +
+                   " n16=" + (g.pso_gemm_q4k_n16 ? "1" : "0") + "\n");
         {
             char ab[256];
-            std::snprintf(ab, sizeof(ab),
-                          "[xllama] d3d12: q4k pso addr g=%p arr=%p v0=%p v1=%p\n",
+            std::snprintf(ab, sizeof(ab), "[xllama] d3d12: q4k pso addr g=%p arr=%p v0=%p v1=%p\n",
                           static_cast<void*>(&g),
                           static_cast<void*>(std::addressof(g.pso_mmv_q4k_f32x[0])),
                           static_cast<void*>(g.pso_mmv_q4k_f32x[0].Get()),
@@ -2062,9 +2128,8 @@ bool init_gpu(Gpu& g) {
         const auto make_q6k = [&](int i, ComPtr<ID3D12PipelineState>& out) {
             D3D12_COMPUTE_PIPELINE_STATE_DESC pd = {};
             pd.pRootSignature = g.root.Get();
-            pd.CS.pShaderBytecode =
-                i == 0 ? static_cast<const void*>(kGgmlD3d12MmvQ6KF32xT64Dxil)
-                       : static_cast<const void*>(kGgmlD3d12MmvQ6KF32xT128Dxil);
+            pd.CS.pShaderBytecode = i == 0 ? static_cast<const void*>(kGgmlD3d12MmvQ6KF32xT64Dxil)
+                                           : static_cast<const void*>(kGgmlD3d12MmvQ6KF32xT128Dxil);
             pd.CS.BytecodeLength =
                 i == 0 ? kGgmlD3d12MmvQ6KF32xT64DxilSize : kGgmlD3d12MmvQ6KF32xT128DxilSize;
             ID3D12PipelineState* raw = nullptr;
@@ -2080,9 +2145,8 @@ bool init_gpu(Gpu& g) {
         };
         g.f32x_mmv_q6k_ready[0] = make_q6k(0, g.pso_mmv_q6k_f32x[0]);
         g.f32x_mmv_q6k_ready[1] = make_q6k(1, g.pso_mmv_q6k_f32x[1]);
-        g.f32x_gemm_q6k_ready =
-            make_named(kGgmlD3d12GemmQ6KF32xDxil, kGgmlD3d12GemmQ6KF32xDxilSize,
-                       "gemm_q6_k_f32x", g.pso_gemm_q6k_f32x);
+        g.f32x_gemm_q6k_ready = make_named(kGgmlD3d12GemmQ6KF32xDxil, kGgmlD3d12GemmQ6KF32xDxilSize,
+                                           "gemm_q6_k_f32x", g.pso_gemm_q6k_f32x);
         g.f32x_gemm_q6k_n8_ready =
             make_named(kGgmlD3d12GemmQ6KF32xN8Dxil, kGgmlD3d12GemmQ6KF32xN8DxilSize,
                        "gemm_q6_k_f32x_n8", g.pso_gemm_q6k_n8);
@@ -2142,7 +2206,7 @@ bool init_gpu(Gpu& g) {
                 set.mmv_ready[0] = make(1, set.mmv[0]);
                 set.mmv_ready[1] = make(2, set.mmv[1]);
             }
-            #ifdef XLLAMA_D3D12_HAS_Q80_NARROW
+                #ifdef XLLAMA_D3D12_HAS_Q80_NARROW
             const auto make_q80_n = [&](const void* blob, std::size_t size, const char* name,
                                         ComPtr<ID3D12PipelineState>& out) {
                 D3D12_COMPUTE_PIPELINE_STATE_DESC pd = {};
@@ -2168,7 +2232,7 @@ bool init_gpu(Gpu& g) {
             g.f32x_gemm_q80_n32_ready =
                 make_q80_n(kGgmlD3d12GemmQ8_0F32xN32Dxil, kGgmlD3d12GemmQ8_0F32xN32DxilSize,
                            "gemm_q8_0_n32", g.pso_gemm_q80_n32);
-            #endif
+                #endif
         }
             #endif
         // The dispatch binds the raw caches; creating them on first use put
@@ -2191,23 +2255,20 @@ bool init_gpu(Gpu& g) {
     g.f32x = false;
         #endif
     g.pso_guard = 0x51A7C0DE12345678ull;
-    log_output(std::string("[xllama] d3d12: vision=") + (g.vision ? "1" : "0") +
-               " f32x=" + (g.f32x ? "1" : "0") + " q4k32=" + (g.q4k_f32x ? "1" : "0") +
-               " gemm=" + (g.f32x_gemm_ready ? "1" : "0") +
-               " mmv64=" + (g.f32x_mmv_ready[0] ? "1" : "0") +
-               " mmv128=" + (g.f32x_mmv_ready[1] ? "1" : "0") +
-               " q4k_gemm=" + (g.f32x_gemm_q4k_ready ? "1" : "0") +
-               " q4k_mmv64=" + (g.f32x_mmv_q4k_ready[0] ? "1" : "0") +
-               " q4k_mmv128=" + (g.f32x_mmv_q4k_ready[1] ? "1" : "0") +
-               " q6k_mmv64=" + (g.f32x_mmv_q6k_ready[0] ? "1" : "0") +
-               " q6k_mmv128=" + (g.f32x_mmv_q6k_ready[1] ? "1" : "0") +
-               " q80_gemm=" + (g.f32x_gemm_q80_ready ? "1" : "0") +
-               " q80_mmv64=" + (g.f32x_mmv_q80_ready[0] ? "1" : "0") +
-               " q80_mmv128=" + (g.f32x_mmv_q80_ready[1] ? "1" : "0") +
-               " f16_gemm=" + (g.f32x_gemm_f16_ready ? "1" : "0") +
-               " f16_mmv64=" + (g.f32x_mmv_f16_ready[0] ? "1" : "0") +
-               " f16_mmv128=" + (g.f32x_mmv_f16_ready[1] ? "1" : "0") +
-               " elem_mask=" + std::to_string(g.elem_mask) + "\n");
+    log_output(
+        std::string("[xllama] d3d12: vision=") + (g.vision ? "1" : "0") +
+        " f32x=" + (g.f32x ? "1" : "0") + " q4k32=" + (g.q4k_f32x ? "1" : "0") +
+        " gemm=" + (g.f32x_gemm_ready ? "1" : "0") + " mmv64=" + (g.f32x_mmv_ready[0] ? "1" : "0") +
+        " mmv128=" + (g.f32x_mmv_ready[1] ? "1" : "0") +
+        " q4k_gemm=" + (g.f32x_gemm_q4k_ready ? "1" : "0") +
+        " q4k_mmv64=" + (g.f32x_mmv_q4k_ready[0] ? "1" : "0") +
+        " q4k_mmv128=" + (g.f32x_mmv_q4k_ready[1] ? "1" : "0") +
+        " q6k_mmv64=" + (g.f32x_mmv_q6k_ready[0] ? "1" : "0") + " q6k_mmv128=" +
+        (g.f32x_mmv_q6k_ready[1] ? "1" : "0") + " q80_gemm=" + (g.f32x_gemm_q80_ready ? "1" : "0") +
+        " q80_mmv64=" + (g.f32x_mmv_q80_ready[0] ? "1" : "0") + " q80_mmv128=" +
+        (g.f32x_mmv_q80_ready[1] ? "1" : "0") + " f16_gemm=" + (g.f32x_gemm_f16_ready ? "1" : "0") +
+        " f16_mmv64=" + (g.f32x_mmv_f16_ready[0] ? "1" : "0") + " f16_mmv128=" +
+        (g.f32x_mmv_f16_ready[1] ? "1" : "0") + " elem_mask=" + std::to_string(g.elem_mask) + "\n");
         #ifdef XLLAMA_D3D12_HAS_VISION_OPS
     if (g.vision) {
         const auto make_v = [&](const void* code, std::size_t size, const char* name,
@@ -2352,8 +2413,8 @@ bool init_gpu(Gpu& g) {
             g.fa_q8_ready = make_fa_q8(kGgmlD3d12FlashAttnF16Q8Dxil,
                                        kGgmlD3d12FlashAttnF16Q8DxilSize, "q8 d64", g.pso_fa_q8);
             g.fa_d128_q8_ready =
-                make_fa_q8(kGgmlD3d12FlashAttnF16D128Q8Dxil,
-                           kGgmlD3d12FlashAttnF16D128Q8DxilSize, "q8 d128", g.pso_fa_d128_q8);
+                make_fa_q8(kGgmlD3d12FlashAttnF16D128Q8Dxil, kGgmlD3d12FlashAttnF16D128Q8DxilSize,
+                           "q8 d128", g.pso_fa_d128_q8);
         }
             #endif
             #ifdef XLLAMA_D3D12_HAS_FA_SPLIT
@@ -2361,8 +2422,8 @@ bool init_gpu(Gpu& g) {
             std::string perr;
             g.fa_partial = d3d12c::create_buffer(
                 g.device.Get(), 16ull * 32ull * 130ull * 4ull, D3D12_HEAP_TYPE_DEFAULT,
-                D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-                D3D12_RESOURCE_STATE_UNORDERED_ACCESS, "fa_partial", &perr);
+                D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                "fa_partial", &perr);
             g.fa_split_ready = static_cast<bool>(g.fa_partial);
             if (g.fa_split_ready)
                 g.fa_partial_va = g.fa_partial->GetGPUVirtualAddress();
@@ -2377,8 +2438,7 @@ bool init_gpu(Gpu& g) {
     g.flash_attn = false;
         #endif
     log_output(std::string("[xllama] d3d12: flash_attn=") + (g.flash_attn ? "1" : "0") +
-               " fa_ready=" + (g.fa_ready ? "1" : "0") +
-               " fa128=" + (g.fa_d128_ready ? "1" : "0") +
+               " fa_ready=" + (g.fa_ready ? "1" : "0") + " fa128=" + (g.fa_d128_ready ? "1" : "0") +
                " fa32=" + (g.fa_f32_ready ? "1" : "0") + "\n");
         #ifdef XLLAMA_D3D12_HAS_KV_OPS
     if (g.kv_ops) {
@@ -2817,8 +2877,7 @@ void weights_set(ggml_backend_buffer_t b, ggml_tensor* t, const void* data, size
             const std::size_t n = std::min(per_chunk, blocks - at);
             for (std::size_t i = 0; i < n; ++i) {
                 std::memcpy(tmp.data() + i * kQ6kDst,
-                            static_cast<const std::uint8_t*>(data) + (at + i) * kQ6kSrc,
-                            kQ6kSrc);
+                            static_cast<const std::uint8_t*>(data) + (at + i) * kQ6kSrc, kQ6kSrc);
                 tmp[i * kQ6kDst + 210] = 0;
                 tmp[i * kQ6kDst + 211] = 0;
             }
@@ -2992,7 +3051,7 @@ size_t weights_alloc_size(ggml_backend_buffer_type_t, const ggml_tensor* t) {
 }
 
 ggml_backend_buffer_t alloc_buf(ggml_backend_buffer_type_t buft, size_t size, bool host,
-                               bool uav = false) {
+                                bool uav = false) {
     Gpu& g = gpu();
     if (!g.ok)
         return nullptr;
@@ -3200,8 +3259,8 @@ struct Op {
     std::uint32_t eps_bits = 0;
     std::uint32_t sc_d = 0, sc_e = 0, sc_t = 0, sc_s = 0; // SSM_CONV / SOFT_MAX constants
     bool has_mask = false;                                // SOFT_MAX: t1 holds a mask
-    bool f32x = false; // Q4_0 F32X: u1 is raw F32, xq_row is its byte stride
-    bool norm_w = false; // fused RMSNorm+MUL: multiply by the weight in t1
+    bool f32x = false;     // Q4_0 F32X: u1 is raw F32, xq_row is its byte stride
+    bool norm_w = false;   // fused RMSNorm+MUL: multiply by the weight in t1
     bool norm_add = false; // fused ADD+RMSNorm: read b in t2, write the sum to u1
     D3D12_GPU_VIRTUAL_ADDRESS add_b_va = 0, add_sum_va = 0;
     // Batched F32 attention GEMM (CLIP): W/X strides and the 12-head batch.
@@ -3384,7 +3443,7 @@ D3d12DispatchKind dispatch_kind(const ggml_tensor* node, bool cols2 = false, boo
         k.op = "gemm_f32_attn";
         k.threads = kD3d12GemmThreads;
     } else if (fx_gemm) {
-        k.op = w->type == GGML_TYPE_Q4_K ? "gemm_q4k_f32x"
+        k.op = w->type == GGML_TYPE_Q4_K   ? "gemm_q4k_f32x"
                : w->type == GGML_TYPE_Q6_K ? "gemm_q6k_f32x"
                                            : "gemm_q40_f32x";
         k.threads = kD3d12GemmThreads;
@@ -3661,7 +3720,7 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         c[1] = op.elem == 1 ? op.rows : (op.elem == 5 ? op.sc_e : 0);
                         c[2] = op.elem == 1 ? op.eps_bits : (op.elem == 5 ? op.sc_t : 0);
                         c[3] = op.elem == 5 ? op.sc_s
-                               : ((op.norm_w ? 1u : 0u) | (op.norm_add ? 2u : 0u));
+                                            : ((op.norm_w ? 1u : 0u) | (op.norm_add ? 2u : 0u));
                     }
                     if (op.elem == 1)
                         cl->SetPipelineState(g.pso_rmsnorm.Get());
@@ -3676,22 +3735,19 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                     else if (op.elem == 7)
                         cl->SetPipelineState(g.pso_swiglu.Get());
                     else if (op.elem == 8) {
-                        const ggml_type kvt =
-                            node->src[1] ? node->src[1]->type : GGML_TYPE_F16;
+                        const ggml_type kvt = node->src[1] ? node->src[1]->type : GGML_TYPE_F16;
                         const bool f32kv = kvt == GGML_TYPE_F32;
                         const bool q8kv = kvt == GGML_TYPE_Q8_0;
                         if (q8kv) {
-                            #ifdef XLLAMA_D3D12_HAS_FA_Q8
+        #ifdef XLLAMA_D3D12_HAS_FA_Q8
                             static ID3D12PipelineState* fa_q8_raw[2] = {};
                             const int idx = op.fa_c[4] == 128u ? 1 : 0;
                             if (!fa_q8_raw[idx]) {
                                 const void* blob =
-                                    idx ? static_cast<const void*>(
-                                              kGgmlD3d12FlashAttnF16D128Q8Dxil)
+                                    idx ? static_cast<const void*>(kGgmlD3d12FlashAttnF16D128Q8Dxil)
                                         : static_cast<const void*>(kGgmlD3d12FlashAttnF16Q8Dxil);
-                                const std::size_t size =
-                                    idx ? kGgmlD3d12FlashAttnF16D128Q8DxilSize
-                                        : kGgmlD3d12FlashAttnF16Q8DxilSize;
+                                const std::size_t size = idx ? kGgmlD3d12FlashAttnF16D128Q8DxilSize
+                                                             : kGgmlD3d12FlashAttnF16Q8DxilSize;
                                 fa_q8_raw[idx] = create_raw_pso(g, blob, size);
                             }
                             if (!fa_q8_raw[idx]) {
@@ -3699,23 +3755,22 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                                 return;
                             }
                             cl->SetPipelineState(fa_q8_raw[idx]);
-                            #else
+        #else
                             missing_pso = true;
                             return;
-                            #endif
+        #endif
                         } else if (op.fa_gqa) {
-                            #ifdef XLLAMA_D3D12_HAS_FA_GQA
+        #ifdef XLLAMA_D3D12_HAS_FA_GQA
                             static ID3D12PipelineState* fa_gqa_raw[2] = {};
                             const int gidx = op.fa_c[4] == 128u ? 1 : 0;
                             if (!fa_gqa_raw[gidx]) {
                                 const void* blob =
                                     gidx ? static_cast<const void*>(
                                                kGgmlD3d12FlashAttnF16D128GqaDxil)
-                                         : static_cast<const void*>(
-                                               kGgmlD3d12FlashAttnF16GqaDxil);
-                                const std::size_t size =
-                                    gidx ? kGgmlD3d12FlashAttnF16D128GqaDxilSize
-                                         : kGgmlD3d12FlashAttnF16GqaDxilSize;
+                                         : static_cast<const void*>(kGgmlD3d12FlashAttnF16GqaDxil);
+                                const std::size_t size = gidx
+                                                             ? kGgmlD3d12FlashAttnF16D128GqaDxilSize
+                                                             : kGgmlD3d12FlashAttnF16GqaDxilSize;
                                 fa_gqa_raw[gidx] = create_raw_pso(g, blob, size);
                             }
                             if (!fa_gqa_raw[gidx]) {
@@ -3723,19 +3778,18 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                                 return;
                             }
                             cl->SetPipelineState(fa_gqa_raw[gidx]);
-                            #else
+        #else
                             missing_pso = true;
                             return;
-                            #endif
+        #endif
                         } else if (op.fa_split) {
-                            #ifdef XLLAMA_D3D12_HAS_FA_SPLIT
+        #ifdef XLLAMA_D3D12_HAS_FA_SPLIT
                             const int sidx = op.fa_c[4] == 128u ? 1 : 0;
                             if (!fa_split_raw[sidx]) {
-                                const void* blob =
-                                    sidx ? static_cast<const void*>(
-                                               kGgmlD3d12FlashAttnF16D128SplitkDxil)
-                                         : static_cast<const void*>(
-                                               kGgmlD3d12FlashAttnF16SplitkDxil);
+                                const void* blob = sidx ? static_cast<const void*>(
+                                                              kGgmlD3d12FlashAttnF16D128SplitkDxil)
+                                                        : static_cast<const void*>(
+                                                              kGgmlD3d12FlashAttnF16SplitkDxil);
                                 const std::size_t size =
                                     sidx ? kGgmlD3d12FlashAttnF16D128SplitkDxilSize
                                          : kGgmlD3d12FlashAttnF16SplitkDxilSize;
@@ -3746,20 +3800,19 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                                 return;
                             }
                             cl->SetPipelineState(fa_split_raw[sidx]);
-                            #else
+        #else
                             missing_pso = true;
                             return;
-                            #endif
+        #endif
                         } else {
                             cl->SetPipelineState(
                                 op.fa_c[4] == 128u
                                     ? (f32kv ? g.pso_fa_f32.Get() : g.pso_fa_d128.Get())
                                     : (f32kv ? g.pso_fa_f32.Get() : g.pso_fa.Get()));
                         }
-                    }
-                    else if (op.elem == 9) {
+                    } else if (op.elem == 9) {
                         if (node->type == GGML_TYPE_Q8_0) {
-                            #ifdef XLLAMA_D3D12_HAS_SET_ROWS_Q8
+        #ifdef XLLAMA_D3D12_HAS_SET_ROWS_Q8
                             static ID3D12PipelineState* sr_q8_raw = nullptr;
                             if (!sr_q8_raw)
                                 sr_q8_raw = create_raw_pso(g, kGgmlD3d12SetRowsF32Q80Dxil,
@@ -3769,15 +3822,14 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                                 return;
                             }
                             cl->SetPipelineState(sr_q8_raw);
-                            #else
+        #else
                             missing_pso = true;
                             return;
-                            #endif
+        #endif
                         } else {
                             cl->SetPipelineState(g.pso_set_rows.Get());
                         }
-                    }
-                    else if (op.elem == 10)
+                    } else if (op.elem == 10)
                         cl->SetPipelineState(g.pso_copy_strided.Get());
                     else if (op.elem == 11)
                         cl->SetPipelineState(g.pso_concat.Get());
@@ -3797,9 +3849,9 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         cl->SetPipelineState(g.pso_gelu.Get());
                     else if (op.elem == 16) {
                         cl->SetPipelineState(
-                            (op.bcast_tok ? g.pso_mulbcast_tok
-                                          : (node->op == GGML_OP_ADD ? g.pso_addbcast
-                                                                     : g.pso_mulbcast))
+                            (op.bcast_tok
+                                 ? g.pso_mulbcast_tok
+                                 : (node->op == GGML_OP_ADD ? g.pso_addbcast : g.pso_mulbcast))
                                 .Get());
                         cl->SetComputeRootUnorderedAccessView(3, xq_va + op.params_off);
                     } else
@@ -3836,8 +3888,7 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                                    : (op.staged ? xq_va + op.xq_off : tensor_va(node->src[0])));
                     cl->SetComputeRootShaderResourceView(1, src0_va);
                     if (op.elem == 1 || op.elem == 3 || op.elem == 4 || op.elem == 5 ||
-                        op.elem == 6 ||
-                        op.elem == 7 || op.elem == 14 || op.elem == 16 ||
+                        op.elem == 6 || op.elem == 7 || op.elem == 14 || op.elem == 16 ||
                         (op.elem >= 9 && op.elem != 17)) {
                         if (g.t1_param < 0) {
                             missing_pso = true;
@@ -3886,9 +3937,8 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                             missing_pso = true;
                             return;
                         }
-                        cl->SetComputeRootShaderResourceView(
-                            static_cast<UINT>(g.t2_param),
-                            op.norm_add ? op.add_b_va : src0_va);
+                        cl->SetComputeRootShaderResourceView(static_cast<UINT>(g.t2_param),
+                                                             op.norm_add ? op.add_b_va : src0_va);
                     }
                     if (op.elem == 8) {
                         static bool gate0_logged = false; // guarded by g.mu
@@ -3946,12 +3996,10 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         cl->Dispatch(static_cast<UINT>((op.total + 255) / 256), 1, 1);
                     else if (op.elem == 8) {
                         if (op.fa_split || op.fa_gqa) {
-                            #if defined(XLLAMA_D3D12_HAS_FA_SPLIT) && \
-                                defined(XLLAMA_D3D12_HAS_FA_GQA)
+        #if defined(XLLAMA_D3D12_HAS_FA_SPLIT) && defined(XLLAMA_D3D12_HAS_FA_GQA)
                             if (!fa_split_raw[2])
-                                fa_split_raw[2] = create_raw_pso(
-                                    g, kGgmlD3d12FlashAttnReduceDxil,
-                                    kGgmlD3d12FlashAttnReduceDxilSize);
+                                fa_split_raw[2] = create_raw_pso(g, kGgmlD3d12FlashAttnReduceDxil,
+                                                                 kGgmlD3d12FlashAttnReduceDxilSize);
                             if (!fa_split_raw[2]) {
                                 missing_pso = true;
                                 return;
@@ -3964,9 +4012,8 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                             cl->Dispatch(op.fa_gqa ? op.sc_s : op.sc_t, op.fa_splits, 1);
                             cl->ResourceBarrier(1, &uav);
                             after_dispatch();
-                            const std::uint32_t rc[8] = {op.sc_t, op.fa_dk, op.fa_splits,
-                                                         0,        0,        0,
-                                                         0,        0};
+                            const std::uint32_t rc[8] = {op.sc_t, op.fa_dk, op.fa_splits, 0, 0, 0,
+                                                         0,       0};
                             cl->SetComputeRoot32BitConstants(0, 8, rc, 0);
                             cl->SetComputeRootShaderResourceView(1, g.fa_partial_va);
                             cl->SetComputeRootUnorderedAccessView(2, tensor_va(node));
@@ -3974,16 +4021,15 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                             cl->Dispatch(op.sc_t, 1, 1);
                             cl->ResourceBarrier(1, &uav);
                             after_dispatch();
-                            #else
+        #else
                             missing_pso = true;
                             return;
-                            #endif
-                            (void) fa_split_raw;
+        #endif
+                            (void)fa_split_raw;
                         } else {
                             cl->Dispatch(op.sc_t, static_cast<UINT>((op.sc_e + 15) / 16), 1);
                         }
-                    }
-                    else if (op.elem == 12)
+                    } else if (op.elem == 12)
                         cl->Dispatch(static_cast<UINT>((op.sc_d + 255) / 256),
                                      static_cast<UINT>(op.sc_e), 1);
                     else if (op.elem == 13)
@@ -4058,9 +4104,8 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                     const bool repack_q6k = gpu().repack_q6k && w->type == GGML_TYPE_Q6_K &&
                                             !(w->name[0] && std::strstr(w->name, "token_embd"));
                     const std::uint32_t wrow =
-                        repack_q6k
-                            ? static_cast<std::uint32_t>((w->ne[0] / kD3d12Chunk) * 212)
-                            : static_cast<std::uint32_t>(w->nb[1]);
+                        repack_q6k ? static_cast<std::uint32_t>((w->ne[0] / kD3d12Chunk) * 212)
+                                   : static_cast<std::uint32_t>(w->nb[1]);
                     const std::uint32_t c[8] = {
                         static_cast<std::uint32_t>(node->ne[1]),
                         static_cast<std::uint32_t>(w->ne[0]),
@@ -4070,9 +4115,9 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         static_cast<std::uint32_t>(node->nb[1] / sizeof(float)),
                         0,
                         0};
-                    cl->SetPipelineState(f32rows ? g.pso_get_rows_f32.Get()
-                                                  : (q8 ? g.pso_get_rows_q8_0.Get()
-                                                        : g.pso_get_rows.Get()));
+                    cl->SetPipelineState(
+                        f32rows ? g.pso_get_rows_f32.Get()
+                                : (q8 ? g.pso_get_rows_q8_0.Get() : g.pso_get_rows.Get()));
                     cl->SetComputeRoot32BitConstants(0, 8, c, 0);
                     cl->SetComputeRootShaderResourceView(1, tensor_va(w));
                     cl->SetComputeRootUnorderedAccessView(2, tensor_va(node));
@@ -4119,9 +4164,8 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                 const bool repack_q6k = gpu().repack_q6k && w->type == GGML_TYPE_Q6_K &&
                                         !(w->name[0] && std::strstr(w->name, "token_embd"));
                 const std::uint32_t w_row_bytes =
-                    repack_q6k
-                        ? static_cast<std::uint32_t>((w->ne[0] / kD3d12Chunk) * 212)
-                        : static_cast<std::uint32_t>(w->nb[1]);
+                    repack_q6k ? static_cast<std::uint32_t>((w->ne[0] / kD3d12Chunk) * 212)
+                               : static_cast<std::uint32_t>(w->nb[1]);
                 const D3d12Dispatch d =
                     gemm ? D3d12Dispatch{} : d3d12_mm_dispatch(node->ne[0], node->ne[1], cols2);
                 std::uint32_t c[8] = {static_cast<std::uint32_t>(w->ne[1]),
@@ -4160,8 +4204,11 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                 }
                 if (fx) {
                     if (fx_q4k) {
-                        const int idx = fx_cols == 8 ? 2 : fx_cols == 16 ? 3
-                                        : fx_cols == 32 ? 5 : fx_cols == 64 ? 4 : wide;
+                        const int idx = fx_cols == 8    ? 2
+                                        : fx_cols == 16 ? 3
+                                        : fx_cols == 32 ? 5
+                                        : fx_cols == 64 ? 4
+                                                        : wide;
                         ID3D12PipelineState* pso = nullptr;
                         if (!raw_f32x_pso(g, GGML_TYPE_Q4_K, idx, &pso)) {
                             missing_pso = true;
@@ -4169,26 +4216,30 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         }
                         cl->SetPipelineState(pso);
                     } else if (w->type == GGML_TYPE_Q6_K) {
-                        const int idx = fx_cols == 8 ? 2 : fx_cols == 16 ? 3
-                                        : fx_cols == 32 ? 5 : fx_cols == 64 ? 4 : wide;
+                        const int idx = fx_cols == 8    ? 2
+                                        : fx_cols == 16 ? 3
+                                        : fx_cols == 32 ? 5
+                                        : fx_cols == 64 ? 4
+                                                        : wide;
                         ID3D12PipelineState* pso = nullptr;
                         if (!raw_f32x_pso(g, GGML_TYPE_Q6_K, idx, &pso)) {
                             missing_pso = true;
                             return;
                         }
                         cl->SetPipelineState(pso);
-                    }
-                    else if (w->type == GGML_TYPE_Q8_0) {
-                        const int idx = fx_cols == 8 ? 2 : fx_cols == 16 ? 3
-                                        : fx_cols == 32 ? 5 : fx_cols == 64 ? 4 : wide;
+                    } else if (w->type == GGML_TYPE_Q8_0) {
+                        const int idx = fx_cols == 8    ? 2
+                                        : fx_cols == 16 ? 3
+                                        : fx_cols == 32 ? 5
+                                        : fx_cols == 64 ? 4
+                                                        : wide;
                         ID3D12PipelineState* pso = nullptr;
                         if (!raw_f32x_pso(g, GGML_TYPE_Q8_0, idx, &pso)) {
                             missing_pso = true;
                             return;
                         }
                         cl->SetPipelineState(pso);
-                    }
-                    else if (w->type == GGML_TYPE_F16) {
+                    } else if (w->type == GGML_TYPE_F16) {
                         const int idx = fx_gemm ? 4 : wide;
                         ID3D12PipelineState* pso = nullptr;
                         if (!raw_f32x_pso(g, GGML_TYPE_F16, idx, &pso)) {
@@ -4196,8 +4247,7 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                             return;
                         }
                         cl->SetPipelineState(pso);
-                    }
-                    else
+                    } else
                         cl->SetPipelineState(fx_gemm ? g.pso_gemm_q40_f32x.Get()
                                                      : g.pso_mmv_q40_f32x[wide].Get());
                 } else if (gemm)
@@ -4218,8 +4268,7 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                     cl->Dispatch(
                         static_cast<UINT>((w->ne[1] + kD3d12GemmTile - 1) / kD3d12GemmTile),
                         static_cast<UINT>((node->ne[1] + col_tile - 1) / col_tile), 1);
-                }
-                else
+                } else
                     cl->Dispatch(d.groups_x, d.groups_y, 1);
                 after_dispatch();
             }
@@ -4508,7 +4557,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
     // summands in the norm shader and also write the sum, which the later
     // residual add consumes. Every other consumer must come after the norm.
     std::unordered_map<const ggml_tensor*, const ggml_tensor*> norm_add; // norm -> add
-    std::unordered_set<const ggml_tensor*> norm_add_skip;               // add nodes
+    std::unordered_set<const ggml_tensor*> norm_add_skip;                // add nodes
     if (g.elementwise && g.rmsnorm_ready && g.t2_param >= 0 && !norm_mul.empty()) {
         std::unordered_map<const ggml_tensor*, int> node_pos;
         for (int i = 0; i < static_cast<int>(mm.size()); ++i)
@@ -4522,11 +4571,11 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 continue;
             const ggml_tensor* a = add->src[0];
             const ggml_tensor* b = add->src[1];
-            if (a->type != GGML_TYPE_F32 || b->type != GGML_TYPE_F32 ||
-                !ggml_is_contiguous(a) || !ggml_is_contiguous(b))
+            if (a->type != GGML_TYPE_F32 || b->type != GGML_TYPE_F32 || !ggml_is_contiguous(a) ||
+                !ggml_is_contiguous(b))
                 continue;
-            if (a->ne[0] != node->ne[0] || a->ne[1] != node->ne[1] ||
-                a->ne[2] != node->ne[2] || a->ne[3] != node->ne[3])
+            if (a->ne[0] != node->ne[0] || a->ne[1] != node->ne[1] || a->ne[2] != node->ne[2] ||
+                a->ne[3] != node->ne[3])
                 continue;
             if (b->ne[0] != a->ne[0] || b->ne[1] != a->ne[1] || b->ne[2] != a->ne[2] ||
                 b->ne[3] != a->ne[3])
@@ -4915,25 +4964,22 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             o.fa_c[13] = mask ? 1u : 0u;
             {
                 const bool f16kv = k->type == GGML_TYPE_F16 && v->type == GGML_TYPE_F16;
-                const bool split_ok = g.fa_split && g.fa_split_ready && f16kv &&
-                                      node->ne[2] == 1 && q->ne[2] <= 32 &&
-                                      (q->ne[0] == 64 || q->ne[0] == 128) && k->ne[1] >= 512 &&
-                                      mask != nullptr;
+                const bool split_ok = g.fa_split && g.fa_split_ready && f16kv && node->ne[2] == 1 &&
+                                      q->ne[2] <= 32 && (q->ne[0] == 64 || q->ne[0] == 128) &&
+                                      k->ne[1] >= 512 && mask != nullptr;
                 bool gqa_ok = false;
-                #ifdef XLLAMA_D3D12_HAS_FA_GQA
-                gqa_ok = split_ok && k->ne[2] > 0 && q->ne[2] == k->ne[2] * 4 &&
-                         k->ne[1] >= 1024;
-                #endif
+        #ifdef XLLAMA_D3D12_HAS_FA_GQA
+                gqa_ok = split_ok && k->ne[2] > 0 && q->ne[2] == k->ne[2] * 4 && k->ne[1] >= 1024;
+        #endif
                 o.fa_gqa = gqa_ok;
                 o.fa_split = split_ok && !gqa_ok;
                 o.fa_splits =
                     gqa_ok
                         ? static_cast<std::uint32_t>(std::min<std::int64_t>(
                               16, std::max<std::int64_t>(2, (k->ne[1] + 255) / 256)))
-                        : (o.fa_split
-                               ? static_cast<std::uint32_t>(std::min<std::int64_t>(
-                                     8, std::max<std::int64_t>(2, (k->ne[1] + 255) / 256)))
-                               : 0);
+                        : (o.fa_split ? static_cast<std::uint32_t>(std::min<std::int64_t>(
+                                            8, std::max<std::int64_t>(2, (k->ne[1] + 255) / 256)))
+                                      : 0);
             }
             // No CPU pack: submit_ops binds Q/K/V/mask as their tensor VAs.
             // The ROPE/SET_ROWS writes in this command list are ordered by the
@@ -4979,12 +5025,11 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             node->op == GGML_OP_MUL || node->op == GGML_OP_SSM_CONV ||
             node->op == GGML_OP_SOFT_MAX || node->op == GGML_OP_GLU) {
             const ggml_tensor* a = node->src[0];
-            const ggml_tensor* b =
-                (is_elem_add(node) || is_bcast_bin(node) || is_bcast_tok(node) ||
-                 node->op == GGML_OP_MUL || node->op == GGML_OP_SSM_CONV ||
-                 node->op == GGML_OP_SOFT_MAX)
-                    ? node->src[1]
-                    : nullptr;
+            const ggml_tensor* b = (is_elem_add(node) || is_bcast_bin(node) || is_bcast_tok(node) ||
+                                    node->op == GGML_OP_MUL || node->op == GGML_OP_SSM_CONV ||
+                                    node->op == GGML_OP_SOFT_MAX)
+                                       ? node->src[1]
+                                       : nullptr;
             GGML_ASSERT(a->buffer && node->buffer && is_ours(node->buffer->buft));
             GGML_ASSERT(ggml_backend_buffer_is_host(a->buffer));
             // SSM_CONV's K may live in D3D12_Weights: bind it as an SRV, no staging.
@@ -4993,8 +5038,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                                           b->buffer->buft == &kWeightsBuft));
             if (ggml_nelements(node) == 0)
                 continue;
-            const bool is_bcast =
-                is_bcast_bin(node) || is_bcast_tok(node);
+            const bool is_bcast = is_bcast_bin(node) || is_bcast_tok(node);
             const bool b_from_gpu =
                 b && std::find(produced.begin(), produced.end(), base_of(b)) != produced.end();
             // A CPU copy of a GPU-produced broadcast operand would be stale
@@ -5002,8 +5046,8 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             // read b in place instead: the UAV barrier before this dispatch
             // orders the producing write, and no CPU snapshot is taken.
             bool b_in_place = false;
-            if (is_bcast && b_from_gpu && b->buffer && b->buffer->buft == &kHostBuft &&
-                b->data && node->data) {
+            if (is_bcast && b_from_gpu && b->buffer && b->buffer->buft == &kHostBuft && b->data &&
+                node->data) {
                 const auto* b0 = static_cast<const std::uint8_t*>(b->data);
                 const auto* b1 = b0 + ggml_nbytes(b);
                 const auto* y0 = static_cast<const std::uint8_t*>(node->data);
@@ -5023,21 +5067,20 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             // CPU-buffer input so the shader reads a stable copy. The fused
             // RMS_NORM (elem == 1, norm_w) is unaffected, because it is only
             // emitted when the RMS_NORM itself runs on D3D12.
-            const bool a_from_gpu = std::find(produced.begin(), produced.end(), base_of(a)) !=
-                                    produced.end();
+            const bool a_from_gpu =
+                std::find(produced.begin(), produced.end(), base_of(a)) != produced.end();
             const std::size_t abytes =
                 (a->buffer->buft == &kHostBuft && a_from_gpu) ? 0 : ggml_nbytes(a);
             // A CPU-written broadcast input can share gallocr storage with the
             // output. Preserve b before dispatch so the output UAV cannot
             // overwrite the values that the shader is still reading. A b that
             // this submission produced is read in place when disjoint.
-            const bool stage_b =
-                !b_in_place && b && b->buffer && ggml_backend_buffer_is_host(b->buffer) &&
-                (is_bcast || b->buffer->buft != &kHostBuft);
+            const bool stage_b = !b_in_place && b && b->buffer &&
+                                 ggml_backend_buffer_is_host(b->buffer) &&
+                                 (is_bcast || b->buffer->buft != &kHostBuft);
             const std::size_t bbytes = stage_b ? ggml_nbytes(b) : 0;
-            const std::size_t need =
-                ((abytes + 255) & ~std::size_t(255)) +
-                ((bbytes + 255) & ~std::size_t(255)) + (is_bcast ? 256 : 0);
+            const std::size_t need = ((abytes + 255) & ~std::size_t(255)) +
+                                     ((bbytes + 255) & ~std::size_t(255)) + (is_bcast ? 256 : 0);
             if (need && used + need > g.xq_bytes && !flush_r("xq-full-need"))
                 return GGML_STATUS_FAILED;
             if (need && !ensure_xq(g, used + need))
@@ -5059,13 +5102,13 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             o.elem = node->op == GGML_OP_RMS_NORM ? 1
                      : node->op == GGML_OP_UNARY
                          ? (ggml_get_unary_op(node) == GGML_UNARY_OP_GELU ? 15 : 2)
-                     : is_elem_add(node)                              ? 3
+                     : is_elem_add(node)                                                     ? 3
                      : node->op == GGML_OP_MUL && !is_bcast_bin(node) && !is_bcast_tok(node) ? 4
-                     : node->op == GGML_OP_SSM_CONV                   ? 5
-                     : node->op == GGML_OP_NORM                       ? 14
-                     : (is_bcast_bin(node) || is_bcast_tok(node))      ? 16
-                     : node->op == GGML_OP_GLU                        ? 7
-                                                                      : 6; // SOFT_MAX
+                     : node->op == GGML_OP_SSM_CONV                                          ? 5
+                     : node->op == GGML_OP_NORM                                              ? 14
+                     : (is_bcast_bin(node) || is_bcast_tok(node))                            ? 16
+                     : node->op == GGML_OP_GLU ? 7
+                                               : 6; // SOFT_MAX
             o.bcast_tok = is_bcast_tok(node);
             o.total = static_cast<std::uint32_t>(ggml_nelements(node));
             o.rows = static_cast<std::uint32_t>((o.elem == 1 || o.elem == 6) ? ggml_nrows(node)
@@ -5124,9 +5167,8 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                         diff_b += src_b[i] != stg_b[i];
                 }
                 const float* fa = reinterpret_cast<const float*>(stg_a);
-                const float* fb = o.bcast_b_staged
-                                      ? reinterpret_cast<const float*>(g.xq_ptr + o.b_off)
-                                      : nullptr;
+                const float* fb =
+                    o.bcast_b_staged ? reinterpret_cast<const float*>(g.xq_ptr + o.b_off) : nullptr;
                 std::uint32_t pv = 0;
                 std::memcpy(&pv, g.xq_ptr + o.params_off, sizeof(pv));
                 char dbg[320];
@@ -5182,8 +5224,8 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                               static_cast<long long>(bb ? bb->ne[0] : -1),
                               static_cast<long long>(bb ? bb->ne[1] : -1), o.total,
                               o.staged ? 1 : 0, o.bcast_b_staged ? 1 : 0, o.xq_off, o.b_off,
-                              o.params_off,
-                              node->data, ba ? ba->data : nullptr, bb ? bb->data : nullptr);
+                              o.params_off, node->data, ba ? ba->data : nullptr,
+                              bb ? bb->data : nullptr);
                 if (std::find(g.bcast_seen.begin(), g.bcast_seen.end(), sig) ==
                     g.bcast_seen.end()) {
                     g.bcast_seen.emplace_back(sig);
@@ -5203,14 +5245,12 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                             val, sizeof(val),
                             "[xllama] d3d12be: bcast a_cpu=%f,%f,%f host_off=%lld "
                             "va_off=%lld host_ptr=%lld size=%u\n",
-                                      pa[0], pa[1], pa[2],
-                                      static_cast<long long>(reinterpret_cast<const std::uint8_t*>(
-                                                                ba->data) -
-                                                            pc->host),
-                                      static_cast<long long>(tensor_offset(ba)),
-                                      static_cast<long long>(reinterpret_cast<std::intptr_t>(
-                                          ba->data)),
-                                      static_cast<unsigned>(ggml_nbytes(ba)));
+                            pa[0], pa[1], pa[2],
+                            static_cast<long long>(reinterpret_cast<const std::uint8_t*>(ba->data) -
+                                                   pc->host),
+                            static_cast<long long>(tensor_offset(ba)),
+                            static_cast<long long>(reinterpret_cast<std::intptr_t>(ba->data)),
+                            static_cast<unsigned>(ggml_nbytes(ba)));
                         log_output(val);
                         // Capture the CPU-side reference for the readback
                         // below: the same lanes the shader writes first.
@@ -5220,14 +5260,10 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                             r.y = node;
                             const float* pw = static_cast<const float*>(bb->data);
                             const std::int64_t w = bb->ne[0];
-                            r.e0 = node->op == GGML_OP_ADD ? pa[0] + pw[0 % w]
-                                                           : pa[0] * pw[0 % w];
-                            r.e1 = node->op == GGML_OP_ADD ? pa[1] + pw[1 % w]
-                                                           : pa[1] * pw[1 % w];
-                            r.e2 = node->op == GGML_OP_ADD ? pa[2] + pw[2 % w]
-                                                           : pa[2] * pw[2 % w];
-                            r.e3 = node->op == GGML_OP_ADD ? pa[3] + pw[3 % w]
-                                                           : pa[3] * pw[3 % w];
+                            r.e0 = node->op == GGML_OP_ADD ? pa[0] + pw[0 % w] : pa[0] * pw[0 % w];
+                            r.e1 = node->op == GGML_OP_ADD ? pa[1] + pw[1 % w] : pa[1] * pw[1 % w];
+                            r.e2 = node->op == GGML_OP_ADD ? pa[2] + pw[2 % w] : pa[2] * pw[2 % w];
+                            r.e3 = node->op == GGML_OP_ADD ? pa[3] + pw[3 % w] : pa[3] * pw[3 % w];
                             r.a0 = pa[0];
                             r.w0 = pw[0];
                             g.bcast_reads.push_back(r);
@@ -5488,14 +5524,13 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
         for (const Gpu::BcastRead& r : g.bcast_reads) {
             if (!r.y || !r.y->data)
                 continue;
-            std::snprintf(rb, sizeof(rb),
-                          "[xllama] d3d12be: bcast result y=%f,%f,%f,%f expect=%f,%f,%f,%f"
-                          " a0=%f w0=%f sz=%u\n",
-                          static_cast<const float*>(r.y->data)[0],
-                          static_cast<const float*>(r.y->data)[1],
-                          static_cast<const float*>(r.y->data)[2],
-                          static_cast<const float*>(r.y->data)[3], r.e0, r.e1, r.e2, r.e3, r.a0,
-                          r.w0, static_cast<unsigned>(ggml_nbytes(r.y)));
+            std::snprintf(
+                rb, sizeof(rb),
+                "[xllama] d3d12be: bcast result y=%f,%f,%f,%f expect=%f,%f,%f,%f"
+                " a0=%f w0=%f sz=%u\n",
+                static_cast<const float*>(r.y->data)[0], static_cast<const float*>(r.y->data)[1],
+                static_cast<const float*>(r.y->data)[2], static_cast<const float*>(r.y->data)[3],
+                r.e0, r.e1, r.e2, r.e3, r.a0, r.w0, static_cast<unsigned>(ggml_nbytes(r.y)));
             log_output(rb);
         }
         g.bcast_reads.clear();
@@ -5717,8 +5752,8 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
                    ggml_backend_buffer_is_host(ids->buffer) && ids->type == GGML_TYPE_I32 &&
                    ids->ne[0] >= 0 && ids->ne[0] <= kD3d12MaxGroups && ids->ne[1] == 1 &&
                    ids->ne[2] == 1 && ids->ne[3] == 1 && op->type == GGML_TYPE_F32 &&
-                   w->ne[0] > 0 && w->ne[0] % kD3d12Chunk == 0 && w->ne[2] == 1 &&
-                   w->ne[3] == 1 && w->nb[0] == sizeof(float) &&
+                   w->ne[0] > 0 && w->ne[0] % kD3d12Chunk == 0 && w->ne[2] == 1 && w->ne[3] == 1 &&
+                   w->nb[0] == sizeof(float) &&
                    w->nb[1] == w->ne[0] * static_cast<std::int64_t>(sizeof(float)) &&
                    op->ne[0] == w->ne[0] && op->ne[1] == ids->ne[0] &&
                    op->nb[1] == w->ne[0] * static_cast<std::int64_t>(sizeof(float));
@@ -5881,8 +5916,8 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
         return true;
     }
     case GGML_OP_FLASH_ATTN_EXT: {
-        if (!gpu().fa_ready && !gpu().fa_d128_ready && !gpu().fa_f32_ready &&
-            !gpu().fa_q8_ready && !gpu().fa_d128_q8_ready)
+        if (!gpu().fa_ready && !gpu().fa_d128_ready && !gpu().fa_f32_ready && !gpu().fa_q8_ready &&
+            !gpu().fa_d128_q8_ready)
             return false;
         const ggml_tensor* q = op->src[0];
         const ggml_tensor* k = op->src[1];
@@ -5912,20 +5947,19 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
         const bool dk_ok = dk == 64 || dk == 128;
         const bool f32kv = k->type == GGML_TYPE_F32 && v->type == GGML_TYPE_F32;
         const bool q8kv = k->type == GGML_TYPE_Q8_0 && v->type == GGML_TYPE_Q8_0;
-        const bool pso_ok =
-            dk == 64 ? (f32kv ? gpu().fa_f32_ready
-                              : q8kv ? gpu().fa_q8_ready : gpu().fa_ready)
-                     : (q8kv ? gpu().fa_d128_q8_ready : gpu().fa_d128_ready);
+        const bool pso_ok = dk == 64 ? (f32kv  ? gpu().fa_f32_ready
+                                        : q8kv ? gpu().fa_q8_ready
+                                               : gpu().fa_ready)
+                                     : (q8kv ? gpu().fa_d128_q8_ready : gpu().fa_d128_ready);
         const auto host_buf = [](const ggml_tensor* t) {
             return t->buffer == nullptr || t->buffer->buft == &kHostBuft ||
                    ggml_backend_buffer_is_host(t->buffer);
         };
-        const bool kv_ok =
-            f32kv ? (view_host(k, GGML_TYPE_F32, sizeof(float)) &&
-                     view_host(v, GGML_TYPE_F32, sizeof(float)))
-                  : q8kv ? (host_buf(k) && host_buf(v))
-                         : (view_host(k, GGML_TYPE_F16, sizeof(std::uint16_t)) &&
-                            view_host(v, GGML_TYPE_F16, sizeof(std::uint16_t)));
+        const bool kv_ok = f32kv  ? (view_host(k, GGML_TYPE_F32, sizeof(float)) &&
+                                     view_host(v, GGML_TYPE_F32, sizeof(float)))
+                           : q8kv ? (host_buf(k) && host_buf(v))
+                                  : (view_host(k, GGML_TYPE_F16, sizeof(std::uint16_t)) &&
+                                     view_host(v, GGML_TYPE_F16, sizeof(std::uint16_t)));
         if (!dk_ok || !pso_ok || !kv_ok)
             return false;
         const std::int64_t n_tokens = q->ne[1], n_kv = k->ne[1];
@@ -5941,12 +5975,10 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
             view_host(q, GGML_TYPE_F32, sizeof(float)) && q->ne[0] == dk && n_head > 0 &&
             q->ne[3] == 1 && n_tokens >= 1 && n_kv > 0 && n_kv <= 8192 && k->ne[1] == n_kv &&
             n_head_kv > 0 && n_head % n_head_kv == 0 && q->nb[1] % 4 == 0 && q->nb[2] % 4 == 0 &&
-            k->ne[0] == dk &&
-            k->ne[2] == n_head_kv && k->ne[3] == 1 && k->nb[1] % 4 == 0 && k->nb[2] % 4 == 0 &&
-            v->ne[0] == dk &&
-            v->ne[2] == n_head_kv && v->ne[3] == 1 && v->ne[1] == n_kv && v->nb[1] % 4 == 0 &&
-            v->nb[2] % 4 == 0 && mask_ok && op->ne[0] == dk &&
-            op->ne[1] == n_head && op->ne[2] == n_tokens && op->ne[3] == 1;
+            k->ne[0] == dk && k->ne[2] == n_head_kv && k->ne[3] == 1 && k->nb[1] % 4 == 0 &&
+            k->nb[2] % 4 == 0 && v->ne[0] == dk && v->ne[2] == n_head_kv && v->ne[3] == 1 &&
+            v->ne[1] == n_kv && v->nb[1] % 4 == 0 && v->nb[2] % 4 == 0 && mask_ok &&
+            op->ne[0] == dk && op->ne[1] == n_head && op->ne[2] == n_tokens && op->ne[3] == 1;
         if (ok) {
             // Gate 0 (r47): prove the production strides reached the GPU path,
             // not a contiguous fallback. One line per process, under the knob.
@@ -5991,8 +6023,7 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
             return false;
         const ggml_tensor* src = op->src[0];
         const ggml_tensor* ids = op->src[1];
-        if (!src || !ids || src->type != GGML_TYPE_F32 ||
-            (op->type != GGML_TYPE_F16 && !q8dst) ||
+        if (!src || !ids || src->type != GGML_TYPE_F32 || (op->type != GGML_TYPE_F16 && !q8dst) ||
             (ids->type != GGML_TYPE_I32 && ids->type != GGML_TYPE_I64))
             return false;
         const auto ours = [](const ggml_tensor* t) {
@@ -6446,9 +6477,9 @@ D3d12SelftestRow run_case(ggml_backend_t backend, const SelftestCase& sc) {
     // Warm-up, then the median of kSelftestTimedRuns: one sample of a ~9 MB
     // matmul swung from 78 to 109 GB/s across back-to-back selftests (CI
     // 1.6.0.1154, same blob).
-    log_output(std::string("[xllama] d3d12be: case ") + sc.name + " n=" +
-               std::to_string(sc.n) + " k=" + std::to_string(sc.k) +
-               " ncols=" + std::to_string(sc.ncols) + " compute start\n");
+    log_output(std::string("[xllama] d3d12be: case ") + sc.name + " n=" + std::to_string(sc.n) +
+               " k=" + std::to_string(sc.k) + " ncols=" + std::to_string(sc.ncols) +
+               " compute start\n");
     ggml_status st = ggml_backend_graph_compute(backend, gf);
     log_output(std::string("[xllama] d3d12be: case compute rc=") +
                std::to_string(static_cast<int>(st)) + "\n");
@@ -6483,9 +6514,9 @@ D3d12SelftestRow run_case(ggml_backend_t backend, const SelftestCase& sc) {
         sc.type == GGML_TYPE_Q6_K && gpu().f32x &&
         (sc.ncols >= 4 ? f32x_gemm_cols_for(gpu(), GGML_TYPE_Q6_K, sc.ncols) != 0
                        : gpu().f32x_mmv_q6k_ready[sel_wide]);
-    const bool f32x_case = gpu().f32x && (sc.type == GGML_TYPE_Q4_0 || sc.type == GGML_TYPE_Q8_0 ||
-                                          sc.type == GGML_TYPE_F16 || q4k_f32x_case ||
-                                          q6k_f32x_case);
+    const bool f32x_case =
+        gpu().f32x && (sc.type == GGML_TYPE_Q4_0 || sc.type == GGML_TYPE_Q8_0 ||
+                       sc.type == GGML_TYPE_F16 || q4k_f32x_case || q6k_f32x_case);
     row.rel_err = f32x_case
                       ? reference_rel_err_f32(sc.type, q, w->nb[1], xf, yf, sc.n, sc.k, sc.ncols)
                       : q8_ref_err;
@@ -6636,11 +6667,9 @@ D3d12SelftestRow run_bcast_case(ggml_backend_t backend, const char* type, int wi
     ggml_tensor* y = add ? ggml_add(activations.get(), x, w) : ggml_mul(activations.get(), x, w);
     ggml_set_name(y, "bcast_test");
     const std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> wbuf(
-        ggml_backend_alloc_ctx_tensors_from_buft(weights.get(), w_buft),
-        ggml_backend_buffer_free);
+        ggml_backend_alloc_ctx_tensors_from_buft(weights.get(), w_buft), ggml_backend_buffer_free);
     const std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> xbuf(
-        ggml_backend_alloc_ctx_tensors_from_buft(inputs.get(), x_buft),
-        ggml_backend_buffer_free);
+        ggml_backend_alloc_ctx_tensors_from_buft(inputs.get(), x_buft), ggml_backend_buffer_free);
     const std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> ybuf(
         ggml_backend_alloc_ctx_tensors_from_buft(activations.get(), &kHostBuft),
         ggml_backend_buffer_free);
@@ -6715,8 +6744,7 @@ D3d12SelftestRow run_bcast_inplace_case(ggml_backend_t backend) {
     ggml_tensor* y = ggml_mul_inplace(ctx.get(), x, w);
     ggml_set_name(y, "bcast_test");
     const std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> buf(
-        ggml_backend_alloc_ctx_tensors_from_buft(ctx.get(), &kHostBuft),
-        ggml_backend_buffer_free);
+        ggml_backend_alloc_ctx_tensors_from_buft(ctx.get(), &kHostBuft), ggml_backend_buffer_free);
     if (!buf) {
         row.error = "buffer allocation failed";
         return row;

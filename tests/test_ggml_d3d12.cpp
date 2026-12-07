@@ -217,10 +217,10 @@ TEST_CASE("ggml_d3d12: kernel width follows K (D2a runs 1 and 2)") {
 }
 
 TEST_CASE("ggml_d3d12: Q4_K F32X default follows the shader model") {
-    CHECK(d3d12_default_q4k_f32x(true, 0x51));  // Xbox One S
-    CHECK_FALSE(d3d12_default_q4k_f32x(true, 0x60)); // Series S/X or newer
+    CHECK(d3d12_default_q4k_f32x(true, 0x51));        // Xbox One S
+    CHECK_FALSE(d3d12_default_q4k_f32x(true, 0x60));  // Series S/X or newer
     CHECK_FALSE(d3d12_default_q4k_f32x(false, 0x51)); // F32X off
-    CHECK_FALSE(d3d12_default_q4k_f32x(true, 0));      // query failed
+    CHECK_FALSE(d3d12_default_q4k_f32x(true, 0));     // query failed
 }
 
 TEST_CASE("ggml_d3d12: kernel emulation matches the CPU backend (q8 activations)") {
@@ -900,8 +900,8 @@ namespace {
 
 // ggml_rope_ext on ggml-cpu as the reference for the cache + mul/sub emulation.
 void rope_parity(int mode, int ne0, int heads, int tokens, int n_dims, float freq_base,
-                 float freq_scale, float attn_factor, float ext_factor = 0.0f,
-                 int n_ctx_orig = 0, float beta_fast = 32.0f, float beta_slow = 1.0f) {
+                 float freq_scale, float attn_factor, float ext_factor = 0.0f, int n_ctx_orig = 0,
+                 float beta_fast = 32.0f, float beta_slow = 1.0f) {
     ggml_init_params ip = {};
     ip.mem_size = 8u << 20;
     ggml_context* ctx = ggml_init(ip);
