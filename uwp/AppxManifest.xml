@@ -13,7 +13,7 @@
        -BuildRevision) so every build is uniquely, monotonically versioned and
        the console always accepts an in-place update. Local builds keep .0. -->
   <Identity
-    Name="GianlucaMazza.xllama"
+    Name="Pithos.Xbox"
     Publisher="CN=xllama-dev"
     Version="1.11.2.0"
     ProcessorArchitecture="x64" />

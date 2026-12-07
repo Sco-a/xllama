@@ -33,10 +33,10 @@ source "${DEPLOY_SCRIPT_DIR}/wdp-curl-auth.sh"
 # shellcheck disable=SC1090,SC1091
 source "${DEPLOY_SCRIPT_DIR}/wdp-file-upload.sh"
 wdp_setup_curl_auth
-APP_ID="GianlucaMazza.xllama"
+APP_ID="Pithos.Xbox"
 # Pre-rebrand package identity (≤ v1.4.x installs). Kept so pfn/uninstall/log
 # sub-commands still find an old package during the migration window.
-APP_ID_LEGACY="VenereLabs.xllama"
+APP_ID_LEGACY="GianlucaMazza.xllama"
 
 # Xbox WDP requires X-CSRF-Token on all POST/DELETE requests; extract it from
 # the Set-Cookie header of a plain GET.
