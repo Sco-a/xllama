@@ -42,7 +42,22 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
     for (uint r = 0; r < NUM_ROWS; ++r)
         acc[r] = 0.0;
 
-    for (uint blk = ix; blk < nchunk; blk += IN_FLIGHT) {
+    // Double-buffered weight loads: /Od does not software-pipeline, so the
+    // next block's header and quants are issued before the current block's
+    // dequant/FMA chain, keeping a block of memory latency in flight.
+    uint blk = ix;
+    uint4 hdr[NUM_ROWS];
+    uint2 qs[NUM_ROWS];
+    if (blk < nchunk) {
+        [unroll]
+        for (uint r = 0; r < NUM_ROWS; ++r) {
+            const uint row = min(row0 + r, n - 1u);
+            const uint bb = row * w_row_bytes + blk * 144u;
+            hdr[r] = W.Load4(bb);
+            qs[r] = W.Load2(bb + qs_byte);
+        }
+    }
+    for (; blk < nchunk; blk += IN_FLIGHT) {
         const uint xb = col * x_stride + (blk * 256u + e_lo) * 4u;
         float xl[8], xh[8];
         [unroll]
@@ -51,16 +66,29 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
             xh[i] = asfloat(X.Load(xb + 128u + i * 4u));
         }
 
+        const uint nblk = blk + IN_FLIGHT;
+        uint4 nhdr[NUM_ROWS];
+        uint2 nqs[NUM_ROWS];
+        if (nblk < nchunk) {
+            [unroll]
+            for (uint r = 0; r < NUM_ROWS; ++r) {
+                const uint row = min(row0 + r, n - 1u);
+                const uint bb = row * w_row_bytes + nblk * 144u;
+                nhdr[r] = W.Load4(bb);
+                nqs[r] = W.Load2(bb + qs_byte);
+            }
+        }
+
         [unroll]
         for (uint r = 0; r < NUM_ROWS; ++r) {
-            const uint row = min(row0 + r, n - 1u);
-            const uint bb = row * w_row_bytes + blk * 144u;
-            const uint4 hdr = W.Load4(bb);
-            const uint2 q = W.Load2(bb + qs_byte);
-            const float d = f16tof32(hdr.x & 0xffffu);
-            const float dmin = f16tof32(hdr.x >> 16);
+            const uint4 h = hdr[r];
+            const uint2 q = qs[r];
+            hdr[r] = nhdr[r];
+            qs[r] = nqs[r];
+            const float d = f16tof32(h.x & 0xffffu);
+            const float dmin = f16tof32(h.x >> 16);
             uint sc1, m1, sc2, m2;
-            get_scale_min_k4_il(il, hdr, sc1, m1, sc2, m2);
+            get_scale_min_k4_il(il, h, sc1, m1, sc2, m2);
             const float d1 = d * (float)sc1;
             const float m1f = dmin * (float)m1;
             const float d2 = d * (float)sc2;
