@@ -35,7 +35,7 @@ namespace xllama {
 
 // Rows per thread group and threads per group of every mmv kernel
 // (shaders/ggml_d3d12_mmv_*.hlsl).
-inline constexpr int kD3d12MmvRows = 4;
+inline constexpr int kD3d12MmvRows = 8;
 // Threads per group: 64 or 128, chosen per matmul by d3d12_mm_threads(). 16
 // threads share one 256-element chunk, so threads/16 chunks are in flight.
 inline constexpr int kD3d12MmvThreadsShort = 64;
