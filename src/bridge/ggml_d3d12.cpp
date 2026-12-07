@@ -4998,9 +4998,19 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             const bool b_from_gpu =
                 b && std::find(produced.begin(), produced.end(), base_of(b)) != produced.end();
             // A CPU copy of a GPU-produced broadcast operand would be stale
-            // until its submission completes. Flush only this uncommon chain
-            // before taking the stable host snapshot.
-            if (is_bcast && b_from_gpu && !flush_r("bcast-b-gpu"))
+            // until its submission completes. When the output cannot overlap b,
+            // read b in place instead: the UAV barrier before this dispatch
+            // orders the producing write, and no CPU snapshot is taken.
+            bool b_in_place = false;
+            if (is_bcast && b_from_gpu && b->buffer && b->buffer->buft == &kHostBuft &&
+                b->data && node->data) {
+                const auto* b0 = static_cast<const std::uint8_t*>(b->data);
+                const auto* b1 = b0 + ggml_nbytes(b);
+                const auto* y0 = static_cast<const std::uint8_t*>(node->data);
+                const auto* y1 = y0 + ggml_nbytes(node);
+                b_in_place = y1 <= b0 || b1 <= y0;
+            }
+            if (is_bcast && b_from_gpu && !b_in_place && !flush_r("bcast-b-gpu"))
                 return GGML_STATUS_FAILED;
             // Elementwise and softmax inputs are either D3D12_Host tensors the
             // GPU already produced in this command list (read in place after
@@ -5019,9 +5029,10 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 (a->buffer->buft == &kHostBuft && a_from_gpu) ? 0 : ggml_nbytes(a);
             // A CPU-written broadcast input can share gallocr storage with the
             // output. Preserve b before dispatch so the output UAV cannot
-            // overwrite the values that the shader is still reading.
+            // overwrite the values that the shader is still reading. A b that
+            // this submission produced is read in place when disjoint.
             const bool stage_b =
-                b && b->buffer && ggml_backend_buffer_is_host(b->buffer) &&
+                !b_in_place && b && b->buffer && ggml_backend_buffer_is_host(b->buffer) &&
                 (is_bcast || b->buffer->buft != &kHostBuft);
             const std::size_t bbytes = stage_b ? ggml_nbytes(b) : 0;
             const std::size_t need =
