@@ -1,10 +1,10 @@
-# xllama
+# Pithos on Xbox
 
-> **Fork direction:** this tree follows [Pithos](https://github.com/benmaster82/Pithos)
-> (MIT, frontend imported in `uwp/web/`) and keeps part of the xllama D3D12
-> backend, adapted for Ministral 3 on the Xbox One S rather than general
-> inference. The sections below still describe the xllama code this fork
-> started from.
+> This is a fork that adopts the [Pithos](https://github.com/benmaster82/Pithos)
+> frontend (MIT, imported in `uwp/web/`) and keeps part of the
+> [xllama](https://github.com/gianlucamazza/xllama) D3D12 backend, adapted for
+> Ministral 3 on the Xbox One S rather than general inference. The sections
+> below still describe the xllama code this fork started from.
 
 xllama is a free, MIT-licensed open-source project for running local language models on Xbox Series X|S in Developer Mode. The main way to use it today is an app you sideload onto the console: chat, an OpenAI-compatible API on your local network, and image generation. Inference runs on the console. Once a model is on the console, the app only goes online to download a model you don't have yet. The first launch needs an internet connection.
 
