@@ -3,7 +3,9 @@
 
 #include "xllama/chat_prompt.h"
 
+#include "xllama/reasoning_control.h"
 #include "xllama/thinking_split.h"
+#include "xllama/tool_request.h"
 
 #include <algorithm>
 #include <cctype>
@@ -13,11 +15,11 @@ namespace xllama {
 namespace {
 
 constexpr char kSmolLM3FrozenDate[] = "15 June 2025";
-constexpr char kThinkOpen[] = "<think>";
-constexpr char kThinkClose[] = "</think>";
+constexpr auto kThinkOpen = kThinkOpenTag;
+constexpr auto kThinkClose = kThinkCloseTag;
 
 std::string empty_think_block() {
-    return std::string(kThinkOpen) + "\n\n" + kThinkClose;
+    return std::string(kThinkOpen) + "\n\n" + std::string(kThinkClose);
 }
 
 std::string to_lower(std::string s) {
@@ -103,8 +105,28 @@ bool model_is_smollm3(const std::string& model_id) {
            b.find("smol_lm3") != std::string::npos;
 }
 
+bool model_is_smolvlm(const std::string& model_id) {
+    return to_lower(model_basename(model_id)).find("smolvlm") != std::string::npos;
+}
+
+bool model_is_mistral(const std::string& model_id) {
+    const std::string b = to_lower(model_basename(model_id));
+    return b.find("mistral") != std::string::npos || b.find("ministral") != std::string::npos;
+}
+
+std::string default_system_for(const std::string& model_id, bool coding, bool reasoning) {
+    (void)coding;
+    (void)reasoning;
+    if (model_is_mistral(model_id) && model_is_thinking(model_id))
+        return kMistralReasoningSystem;
+    return kDefaultSystemPrompt;
+}
+
 bool model_is_thinking(const std::string& model_id) {
     const std::string id = to_lower(model_basename(model_id));
+    // Mistral / Ministral Reasoning reason natively (square THINK blocks).
+    if (model_is_mistral(id) && id.find("reason") != std::string::npos)
+        return true;
     // Catalogue / file ids like lfm25-1.2b-thinking, LFM2.5-1.2B-Thinking-….
     if (id.find("thinking") != std::string::npos)
         return true;
@@ -116,6 +138,18 @@ bool model_is_thinking(const std::string& model_id) {
     // excluded from them, because the saved history is stripped while the KV
     // holds the full CoT, so the prefix diff can never match (MainPage.cpp).
     return id.find("a1b") != std::string::npos;
+}
+
+bool model_supports_additive_reasoning(const std::string& model_id) {
+    const std::string id = to_lower(model_basename(model_id));
+    // LFM2.5 1.2B Instruct is the no-switch family C5 steers through the
+    // thinking marker in the prompt. Keep it narrow: the "-thinking" and
+    // "a1b" ids already emit their own reasoning (only the legacy off refusal
+    // applies there), and the small 230M/350M ids do not reason at all.
+    const bool lfm =
+        id.find("lfm25") != std::string::npos || id.find("lfm2.5") != std::string::npos;
+    const bool small = id.find("1.2b") != std::string::npos || id.find("1_2b") != std::string::npos;
+    return lfm && small && id.find("instruct") != std::string::npos && !model_is_thinking(model_id);
 }
 
 bool model_is_minicpm5(const std::string& model_id) {
@@ -138,10 +172,18 @@ std::string qwen_no_think_gen_suffix(const std::string& model_id) {
 
 std::string strip_empty_thinking_tags(std::string text) {
     const std::string kEmpty = empty_think_block();
+    const std::string kEmptySq = "[THINK][/THINK]";
     ltrim_inplace(text);
-    while (starts_with(text, kEmpty)) {
-        text.erase(0, kEmpty.size());
-        ltrim_inplace(text);
+    for (;;) {
+        if (starts_with(text, kEmpty)) {
+            text.erase(0, kEmpty.size());
+            ltrim_inplace(text);
+        } else if (starts_with(text, kEmptySq)) {
+            text.erase(0, kEmptySq.size());
+            ltrim_inplace(text);
+        } else {
+            break;
+        }
     }
     return text;
 }
@@ -271,6 +313,54 @@ ChatFormat chat_format_for(const std::string& model_id, bool thinking) {
         f.gen_suffix = thinking ? "" : "<think>\n\n</think>\n";
         f.gen_suffix_in_history = !thinking;
         f.strip_thinking_content = thinking;
+    } else if (model_is_smolvlm(model_id)) {
+        // SmolVLM (SmolLM2 135M + SigLIP): llama.cpp LLM_CHAT_TEMPLATE_SMOLVLM.
+        // <|im_start|> is the BOS, roles are "User: "/"Assistant: ", turns close
+        // with <end_of_utterance>, and generation starts at a bare "Assistant:".
+        // render_prompt special-cases the two spaces so the header stays bare.
+        f.kind = ChatFormatKind::SmolVLM;
+        f.bos = "<|im_start|>";
+        f.turn_open = "";
+        f.turn_close = "<end_of_utterance>\n";
+        f.role_sep = "";
+        f.user_tag = "User: ";
+        f.assistant_tag = "Assistant:";
+        f.system_tag = "";
+        f.system_sep = "";
+        f.system_style = SystemStyle::DedicatedTurn;
+        f.stop_sequences = {"<end_of_utterance>"};
+        f.gen_suffix = {};
+    } else if (model_is_mistral(model_id)) {
+        // Mistral / Ministral 3 chat_template.jinja: BOS from the tokenizer,
+        // [SYSTEM_PROMPT]…[/SYSTEM_PROMPT] (only when a system is present; the
+        // caller passes the reasoning instruction for the empty case),
+        // [INST]…[/INST] user turns, an assistant turn closed by EOS, and a
+        // generation prompt that ends at [/INST]. Reasoning is the square
+        // THINK block the model emits itself.
+        f.kind = ChatFormatKind::Mistral;
+        f.turn_open = "";
+        f.turn_close = "";
+        f.assistant_turn_close = "</s>";
+        f.role_sep = "";
+        f.user_tag = "";
+        f.assistant_tag = "";
+        f.system_tag = "";
+        f.system_sep = "";
+        f.system_style = SystemStyle::DedicatedTurn;
+        f.stop_sequences = {"</s>"};
+        // Only the Reasoning variant uses the square [THINK] block. The
+        // Instruct model shares the [SYSTEM_PROMPT]/[INST] turns but has no
+        // thinking format: no preserved tags, no prefill, no split.
+        if (model_is_thinking(model_id)) {
+            f.reasoning_open_tag = "[THINK]";
+            f.reasoning_close_tag = "[/THINK]";
+            f.preserved_tokens = {"[THINK]", "[/THINK]"};
+            // The official SYSTEM_PROMPT.txt asks the model to emit the
+            // opener itself; the generation prompt ends at [/INST].
+            if (!thinking)
+                f.gen_suffix = "[THINK][/THINK]\n\n";
+            f.strip_thinking_content = true;
+        }
     } else {
         f.kind = ChatFormatKind::ChatML;
         f.turn_open = "<|im_start|>";
@@ -299,12 +389,43 @@ ChatFormat chat_format_for(const std::string& model_id, bool thinking) {
     return f;
 }
 
+ChatFormat chat_format_for_decision(const std::string& model_id,
+                                    const ReasoningDecision& decision) {
+    // Additive path: a caller that still passes only a bool (or a model with no
+    // declaration) gets exactly the historical template.
+    if (!model_supports_additive_reasoning(model_id) || decision.budget == kReasoningBudgetUnset)
+        return chat_format_for(model_id, decision.thinking);
+
+    ChatFormat f = chat_format_for(model_id, /*thinking=*/false);
+    if (!decision.thinking || decision.budget == kReasoningBudgetOff) {
+        // Prefill a closed thinking marker: the model must answer directly, so
+        // no reasoning leaks into the user-visible content.
+        f.gen_suffix = empty_think_block() + "\n\n";
+    } else {
+        // Prefill the open marker: the reply starts inside the thinking phase,
+        // so split_output/counters see it the same way they see Qwen3.5's. The
+        // token cap is enforced downstream by reasoning_budget_reached.
+        f.gen_suffix = std::string(kThinkOpen) + "\n";
+        f.reasoning_opened = true;
+        f.strip_thinking_content = true;
+    }
+    return f;
+}
+
 std::string ChatFormat::render_system_prefix(const std::string& system) const {
     // Must stay byte-identical to what render_prompt emits before the first
     // user turn — a context shift pins exactly this many tokens (#169).
     // bos belongs here rather than in render_prompt: this is the one function
     // both the prompt and the #169 pinned head go through, so a template BOS
     // cannot be counted by one and missed by the other.
+    if (kind == ChatFormatKind::Mistral) {
+        // The Mistral Jinja emits [SYSTEM_PROMPT]…[/SYSTEM_PROMPT] only when a
+        // system message is present. The caller passes the reasoning
+        // instruction for the empty-system case, so it is always present.
+        if (system.empty())
+            return {};
+        return std::string("[SYSTEM_PROMPT]") + system + "[/SYSTEM_PROMPT]";
+    }
     if (kind == ChatFormatKind::SmolLM3) {
         std::string instructions = system;
         for (const std::string flag : {"/no_think", "/think", "/system_override"}) {
@@ -324,6 +445,13 @@ std::string ChatFormat::render_system_prefix(const std::string& system) const {
                "\nReasoning Mode: " + (strip_thinking_content ? "/think" : "/no_think") +
                "\n\n## Custom Instructions\n\n" + instructions + "\n\n" + turn_close;
     }
+    if (kind == ChatFormatKind::SmolVLM) {
+        // "<|im_start|>" is the BOS. The GGUF's own Jinja template has no
+        // system turn: a system string here becomes leading text inside the
+        // first User turn and measurably derails image questions, so drop it.
+        (void)system;
+        return bos;
+    }
     if (system_style == SystemStyle::DedicatedTurn)
         return bos + turn_open + system_tag + role_sep + system + turn_close;
     return bos;
@@ -338,6 +466,36 @@ std::string ChatFormat::render_prompt(const std::string& system,
     // the LAN API always pass kDefaultSystemPrompt or the coding default today)
     // or merged into the first user turn (Gemma 3).
     std::string p = render_system_prefix(system);
+
+    if (kind == ChatFormatKind::Mistral) {
+        // The prefix already emitted [SYSTEM_PROMPT]…[/SYSTEM_PROMPT] when a
+        // system is present (the reasoning instruction for the empty case).
+        // Then [INST]user[/INST] per turn; the assistant turn carries the
+        // reasoning block and closes with EOS; generation starts after
+        // [/INST].
+        for (const ChatTurn& t : history) {
+            p += "[INST]" + t.user + "[/INST]";
+            p += t.assistant + assistant_close();
+        }
+        p += "[INST]" + final_user + "[/INST]" + gen_suffix;
+        return p;
+    }
+
+    if (kind == ChatFormatKind::SmolVLM) {
+        // SmolVLM golden (llama-chat.cpp SMOLVLM): no per-turn open token; the
+        // user/assistant labels carry the space and the generation header is a
+        // bare "Assistant:". The GGUF template drops the space after "User:"
+        // when the turn starts with an image (the only ordering SmolVLM was
+        // trained on), so an image-first turn is "User:<marker>…".
+        for (const ChatTurn& t : history) {
+            p += "User: " + t.user + turn_close;
+            p += "Assistant: " + t.assistant + turn_close;
+        }
+        const bool image_first = final_user.rfind(kChatImageMarker, 0) == 0;
+        p += image_first ? "User:" : "User: ";
+        p += final_user + turn_close + assistant_tag;
+        return p;
+    }
 
     bool sys_pending = (system_style == SystemStyle::MergeIntoFirstUser) && !system.empty();
     auto user_content = [&](const std::string& u) -> std::string {
@@ -364,6 +522,13 @@ std::string ChatFormat::render_prompt(const std::string& system,
 }
 
 std::string ChatFormat::render_delta(const std::string& user, bool prev_ended_with_stop) const {
+    if (kind == ChatFormatKind::Mistral) {
+        // The previous assistant turn is already in the KV (closed by EOS when
+        // it stopped on the stop token; otherwise close it now). The new user
+        // turn opens with [INST] and generation starts after [/INST].
+        std::string d = prev_ended_with_stop ? "" : assistant_close();
+        return d + "[INST]" + user + "[/INST]" + gen_suffix;
+    }
     // The reused KV already holds the previous assistant tokens. If generation
     // stopped on the stop token, that token is in the KV — emit only any trailing
     // glue of assistant_close() beyond the stop (ChatML/Gemma: "\n"; Llama-3: empty).

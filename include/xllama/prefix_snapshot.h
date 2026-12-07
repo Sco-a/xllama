@@ -19,6 +19,9 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
+#include <string>
+#include <string_view>
 #include <vector>
 
 namespace xllama {
@@ -179,6 +182,32 @@ inline PrefixSnapshotPlan plan_prefix_snapshot(size_t common, size_t resident_n,
     plan.action = PrefixSnapshotAction::Clear;
     plan.kv_keep = 0;
     return plan;
+}
+
+// C6 — one hash for both the disk snapshot key and its sidecar checksum.
+// Not cryptographic: a collision can at worst select a wrong snapshot, and the
+// caller refuses that snapshot when its token prefix does not match the prompt.
+constexpr uint64_t prefix_snapshot_hash(std::string_view bytes,
+                                        uint64_t basis = 14695981039346656037ull) {
+    uint64_t h = basis;
+    for (const unsigned char c : bytes) {
+        h ^= c;
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+
+// C6 — decide what a snapshot restored from disk can do for a new prompt.
+// The saved sequence stands in for the resident KV; the disk format keeps only
+// the longest checkpoint, so its token count is the whole checkpoint list.
+// |common| is the number of leading tokens the saved sequence shares with the
+// prompt; the caller gets it from the tokens read out of the state file.
+inline PrefixSnapshotPlan plan_disk_snapshot(size_t disk_n, size_t checkpoint_n, size_t common,
+                                             size_t prompt_n, bool can_rewind) {
+    std::vector<size_t> checkpoints;
+    if (checkpoint_n != 0)
+        checkpoints.push_back(checkpoint_n);
+    return plan_prefix_snapshot(common, disk_n, prompt_n, checkpoints, can_rewind);
 }
 
 } // namespace xllama

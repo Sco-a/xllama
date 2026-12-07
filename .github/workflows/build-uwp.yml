@@ -13,6 +13,11 @@ on:
         description: "Also build Store SKU (XLLAMA_STORE_SKU, artifact xllama-appx-store)"
         type: boolean
         default: false
+      variant:
+        description: "Build only one variant for a fast iteration (llamacpp skips ORT/GenAI)"
+        type: choice
+        options: [both, llamacpp, unified]
+        default: both
 
 # Superseded runs for the same PR cancel. Pushes and manual runs use distinct
 # groups so that a pending main run can still build and attest its MSIX.
@@ -24,21 +29,15 @@ jobs:
   build:
     # Pin to windows-2022: has VS2022 (v143) + UWP workload pre-installed.
     # windows-latest is transitioning to windows-2025-vs2026 which lacks UWP.
+    # workflow_dispatch -f variant=llamacpp skips the slower unified job; the
+    # llama.cpp/Pithos/vision paths are the same app minus ORT/GenAI.
     runs-on: windows-2022
     strategy:
       fail-fast: false
+      # The matrix is dynamic so a dispatch can build one lane. The job-level
+      # `if` cannot see matrix.* on GitHub Actions, hence fromJSON here.
       matrix:
-        include:
-          # Shipping package: unified backends + PatchedGenAI #2280 + PatchedOrt
-          # (AppContainer external-data). ORT DLL is a cached release asset
-          # (vendor-dlls-v1) — full ORT rebuild is 1–3 h (see build-uwp-ort-patched).
-          - variant: unified
-            patched: true
-            artifact: xllama-appx
-          # Bench-only lane: llama.cpp CPU A/B (not for pad chat shipping).
-          - variant: llamacpp
-            patched: false
-            artifact: xllama-appx-llamacpp
+        include: ${{ (github.event_name == 'workflow_dispatch' && inputs.variant == 'llamacpp') && fromJSON('[{"variant":"llamacpp","patched":false,"artifact":"xllama-appx-llamacpp"}]') || (github.event_name == 'workflow_dispatch' && inputs.variant == 'unified') && fromJSON('[{"variant":"unified","patched":true,"artifact":"xllama-appx"}]') || fromJSON('[{"variant":"unified","patched":true,"artifact":"xllama-appx"},{"variant":"llamacpp","patched":false,"artifact":"xllama-appx-llamacpp"}]') }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -56,7 +55,7 @@ jobs:
   # Store SKU: separate job so the gate can use inputs.* (matrix.* is illegal
   # in job-level if). Only on workflow_dispatch with store_sku=true.
   store:
-    if: github.event_name == 'workflow_dispatch' && inputs.store_sku == true
+    if: github.event_name == 'workflow_dispatch' && inputs.store_sku == true && inputs.variant != 'llamacpp'
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v7

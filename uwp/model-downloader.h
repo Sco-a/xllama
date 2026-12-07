@@ -30,6 +30,8 @@ struct ModelFile {
     // files[].role: empty applies the documented filename default in
     // model_file_plan.h. "weight"/"data" count for verification; "licence"/
     // "notice"/"sidecar" fetch independently and never invalidate weights.
+    // "mmproj" names a vision projector: it is still a hashed weight, but it
+    // lives in its own subdir so first_gguf_in_dir never picks it as the LLM.
     std::wstring role;
 };
 
@@ -86,6 +88,10 @@ struct ManifestEntry {
     // Optional GGUF LoRA relative to the model dir (llama.cpp only). Empty = none.
     // Catalogue publish contract for fine-tuned adapters (training pillar Lane C).
     std::wstring lora;
+    // Optional vision projector, relative to the model dir. Empty = look for a
+    // files[] entry whose role is "mmproj". Kept separate from the LLM filename
+    // so mtmd gets an explicit path and the text loader never sees the projector.
+    std::wstring mmproj;
     double lora_scale = 1.0;
     // Optional session context size (0 = kDefaultNCtx). Coding models use 4096.
     // Bounded per backend by catalogue_n_ctx() / bound_gguf_n_ctx() (routing_policy.h).
@@ -127,6 +133,24 @@ inline const ManifestEntry* FindManifestEntry(const std::vector<ManifestEntry>& 
     return nullptr;
 }
 
+// The projector path relative to the model dir. The explicit "mmproj" field
+// wins; otherwise a files[] row with role "mmproj" supplies it. Empty means
+// the entry is text-only. Matching is ASCII-lowercase to tolerate catalogues
+// that write "MMProj".
+inline std::wstring manifest_mmproj_file(const ManifestEntry& e) {
+    if (!e.mmproj.empty())
+        return e.mmproj;
+    for (const auto& f : e.files) {
+        std::wstring role = f.role;
+        for (auto& c : role)
+            if (c >= L'A' && c <= L'Z')
+                c = static_cast<wchar_t>(c - L'A' + L'a');
+        if (role == L"mmproj" && !f.filename.empty())
+            return f.filename;
+    }
+    return {};
+}
+
 // ADR 0007: the session parameters for a catalogue model id — the one way GUI
 // chat, LAN chat, embeddings and pull build a session (session_spec.h). Reads
 // the merged catalogue, the model directory, the GPU-layers knob and the
@@ -134,8 +158,9 @@ inline const ManifestEntry* FindManifestEntry(const std::vector<ManifestEntry>& 
 SessionParams CatalogueSessionParams(const std::string& model);
 
 // True when the model dir is usable without a download: .complete marker, a
-// WDP/USB upload (genai_config.json or *.gguf present), bundled in the MSIX,
-// or on removable storage at xllama\models\<name>. This LOOSE form accepts any
+// WDP/USB upload (genai_config.json or *.gguf present), bundled in the MSIX
+// (ORT or GGUF; GGUF is loaded in place, see resolve_model_path), or on
+// removable storage at xllama\models\<name>. This LOOSE form accepts any
 // gguf/ORT layout and cannot tell a stale quant from the current one.
 bool IsModelProvisioned(std::wstring const& model_name);
 

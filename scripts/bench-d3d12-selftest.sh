@@ -17,7 +17,7 @@
 # Prerequisites: CI MSVC package (unified or llamacpp) installed on Series S.
 # Usage:
 #   source ~/.config/xllama/xbox-env
-#   ./scripts/bench-d3d12-selftest.sh [--out PATH] [--force] [--require-bias-add] [--require-rope] [--allow-unavailable-mmv]
+#   ./scripts/bench-d3d12-selftest.sh [--out PATH] [--force] [--require-bias-add] [--require-rope] [--allow-rope] [--allow-unavailable-mmv] [--device one-s]
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -39,9 +39,13 @@ while [[ $# -gt 0 ]]; do
 		FORCE=1
 		shift
 		;;
-	--require-bias-add | --require-rope | --allow-unavailable-mmv)
+	--require-bias-add | --require-rope | --allow-rope | --allow-unavailable-mmv)
 		verify_args+=("$1")
 		shift
+		;;
+	--device)
+		verify_args+=(--device "$2")
+		shift 2
 		;;
 	-h | --help)
 		sed -n '2,/^set -/ { /^set -/!p; }' "$0"

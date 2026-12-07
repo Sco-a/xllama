@@ -28,6 +28,55 @@ ROPE = [(mode + suffix, 128, heads, cols) for mode in ("rope_neox", "rope_norm")
                                     ("_staged", 16, 7), ("", 4, 3))]
 UNAVAILABLE = re.compile(r"^\[xllama\] d3d12: optional (q5_k|iq4_xs|iq3_xxs) "
                          r"t(?:64|128) pipeline unavailable: .+ — type stays on CPU$", re.M)
+# Ministral 3B Q4_K shapes added to the selftest after the 2026-11-24 receipts.
+# They are validated when present but not required, so historical receipts
+# (and devices running an older build) still pass the same gate.
+MINISTRAL = {
+    ("q4_k", 3072, 3072, 1),
+    ("q4_k", 9216, 3072, 1),
+    ("q4_k", 3072, 9216, 1),
+    ("q4_k", 3072, 3072, 31),
+    ("q4_k", 9216, 3072, 31),
+    ("q4_k", 3072, 3072, 64),
+}
+# Optional kernels the full selftest emits when their PSOs exist.  They are
+# validated when present, like MINISTRAL, so older receipts stay valid.
+EXTRA = MINISTRAL | {
+    ("bcast", 576, 64, 1),
+    ("bcast", 768, 1024, 1),
+    # Production broadcast buffer pairs: weights read, staged CPU input, ADD.
+    ("bcast_w", 3072, 1, 1),
+    ("bcast_w", 1152, 1024, 1),
+    ("bcast_cpu", 3072, 1, 1),
+    # The text tail: both operands staged from D3D12_Host, output aliasing the
+    # first input (gallocr reuses the norm buffer).
+    ("bcast_inplace", 3072, 1, 1),
+    ("bcast_add", 1152, 1024, 1),
+    ("bcast_add_w", 1152, 1024, 1),
+    ("bcast_add_cpu", 3072, 1, 1),
+    ("upscale", 16, 16, 1152),
+    # Narrow 8/16-column tiles for speculative verify and short prefill.
+    ("q4_k", 3072, 3072, 8),
+    ("q4_k", 3072, 3072, 16),
+    ("q4_k", 9216, 3072, 8),
+    ("q4_k", 9216, 3072, 16),
+    ("q6_k", 9216, 3072, 8),
+    ("q6_k", 9216, 3072, 16),
+    ("q6_k", 3072, 9216, 31),
+    # Vision LLM shapes, emitted when d3d12-vision=1: Q8_0 K=576 (64-element
+    # tail) and F16 K=4304 (16-element tail), MMV and GEMM widths.
+    ("q8_0", 576, 576, 1),
+    ("q8_0", 576, 576, 8),
+    ("q8_0", 576, 576, 16),
+    ("q8_0", 576, 576, 24),
+    ("q8_0", 576, 576, 64),
+    ("q8_0", 192, 576, 1),
+    ("q8_0", 1536, 576, 64),
+    ("q8_0", 576, 1536, 1),
+    ("q8_0", 49280, 576, 1),
+    ("f16", 1152, 4304, 1),
+    ("f16", 1152, 4304, 64),
+}
 
 
 def inventory(unavailable, bias, rope):
@@ -45,9 +94,10 @@ def inventory(unavailable, bias, rope):
     return expected
 
 
-def verify(stream, log="", bias=False, rope=False, allow_unavailable=False):
+def verify(stream, log="", bias=False, rope=False, allow_unavailable=False, device="series-s",
+           allow_rope=False):
     unavailable = set(UNAVAILABLE.findall(log)) if allow_unavailable else set()
-    expected = inventory(unavailable, bias, rope)
+    expected = inventory(unavailable, bias, rope or allow_rope)
     reader = csv.DictReader(stream, strict=True)
     if sorted(reader.fieldnames or []) != sorted(FIELDS):
         raise ValueError("missing, duplicate or unexpected CSV column")
@@ -69,7 +119,7 @@ def verify(stream, log="", bias=False, rope=False, allow_unavailable=False):
             raise ValueError(f"line {reader.line_num}: noncanonical UTC date")
         typ = row["type"]
         key = (typ, *(int(row[k]) for k in ("n", "k", "ncols")))
-        if key not in expected:
+        if key not in expected and key not in EXTRA:
             raise ValueError(f"unexpected case {key}")
         if key in seen:
             raise ValueError(f"duplicate case {key}")
@@ -92,11 +142,26 @@ def verify(stream, log="", bias=False, rope=False, allow_unavailable=False):
         else:
             if row["error"] != "-":
                 raise ValueError(f"{key}: {row['error']}")
-            tolerance = 1e-5 if typ in DECODE else 0
+            # Q8_0/F16 are the vision F32X path: the reference is the
+            # dequantized F32 matmul, not a q8 vec_dot, and the vision gate is
+            # 1e-4 (ggml_d3d12.cpp). The rest compare exactly.
+            if typ in DECODE:
+                tolerance = 1e-5
+            elif typ in ("q8_0", "f16"):
+                tolerance = 1e-4
+            else:
+                tolerance = 0
         if err > tolerance:
             raise ValueError(f"{key}: rel_err {err} exceeds {tolerance}")
         if typ in DECODE and key[3] == 1 and key != ("iq3_xxs", 3, 256, 1):
-            floor = 55 if typ == "iq3_xxs" else 100
+            # 100 GB/s is the Series S/X profile; the One S DDR3 tops out near
+            # 68 GB/s and the MMV paths measure 26-39 GB/s (2026-12-01).
+            if device == "series-s":
+                floor = 55 if typ == "iq3_xxs" else 100
+            else:
+                # The One S profile is for the shipped text/vision quants; the
+                # optional IQ types still have to be correct, not fast.
+                floor = 20 if typ in ("q4_0", "q4_k", "q6_k", "q5_k") else 0
             if gbs < floor:
                 raise ValueError(f"{key}: packed_gbs {gbs} below {floor}")
     if expected - seen:
@@ -104,9 +169,13 @@ def verify(stream, log="", bias=False, rope=False, allow_unavailable=False):
     if bias and (ordered[0] != BIAS or "[xllama] d3d12be: bias ADD cold_scratch=1" not in log.splitlines()
                  or not re.search(r"^\[xllama\] d3d12be: add_f32 .* ok=1 err=-$", log, re.M)):
         raise ValueError("first cold bias ADD success missing")
-    if rope and ([key for key in ordered if key in ROPE] != ROPE
-                 or "[xllama] d3d12be: rope cold_scratch=1" not in log.splitlines()):
-        raise ValueError("ordered RoPE cases or cold scratch proof missing")
+    if rope or allow_rope:
+        if [key for key in ordered if key in ROPE] != ROPE:
+            raise ValueError("ordered RoPE cases missing")
+        # The full profile runs bcast/upscale first, which warm the staging
+        # buffer; only the strict rope-only profile can prove cold_scratch=1.
+        if rope and "[xllama] d3d12be: rope cold_scratch=1" not in log.splitlines():
+            raise ValueError("rope cold scratch proof missing")
     return len(seen)
 
 
@@ -116,15 +185,21 @@ def main():
     parser.add_argument("--run-log", type=Path, help="console log slice for this run")
     parser.add_argument("--require-bias-add", action="store_true")
     parser.add_argument("--require-rope", action="store_true")
+    parser.add_argument("--allow-rope", action="store_true",
+                        help="require the rope rows but waive the cold scratch proof "
+                             "(the full profile warms the staging buffer first)")
     parser.add_argument("--allow-unavailable-mmv", action="store_true",
                         help="omit optional types whose pipeline initialization failed in this run")
+    parser.add_argument("--device", choices=("series-s", "one-s"), default="series-s",
+                        help="decode bandwidth profile (default: series-s, 100 GB/s floor)")
     args = parser.parse_args()
     try:
         if (args.allow_unavailable_mmv or args.require_bias_add or args.require_rope) and not args.run_log:
             raise ValueError("profile requires --run-log")
         log = args.run_log.read_text(errors="replace") if args.run_log else ""
         with args.csv.open(newline="") as stream:
-            count = verify(stream, log, args.require_bias_add, args.require_rope, args.allow_unavailable_mmv)
+            count = verify(stream, log, args.require_bias_add, args.require_rope,
+                           args.allow_unavailable_mmv, args.device, args.allow_rope)
     except (ValueError, OSError, csv.Error) as exc:
         print(f"GATE=FAIL ({exc})", file=sys.stderr)
         return 1

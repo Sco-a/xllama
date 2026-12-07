@@ -414,7 +414,13 @@ IAsyncAction ModelDownloader::DownloadAsync(std::wstring hf_repo_url, std::wstri
                 continue;
             }
 
-            auto url_str = hf_repo_url + L"/" + (f.remote.empty() ? f.filename : f.remote);
+            // `remote` is relative to hf_base_url, or an absolute URL when a
+            // file lives in another repository (the Q8 vision projector comes
+            // from ggml-org while the text GGUF comes from unsloth).
+            const std::wstring remote = f.remote.empty() ? f.filename : f.remote;
+            const bool absolute =
+                remote.rfind(L"https://", 0) == 0 || remote.rfind(L"http://", 0) == 0;
+            const std::wstring url_str = absolute ? remote : hf_repo_url + L"/" + remote;
             Uri uri(url_str);
 
             std::wstring last_err;
@@ -793,6 +799,9 @@ std::vector<ManifestEntry> parse_manifest(winrt::hstring const& text) {
         e.kind = obj.GetNamedString(L"kind", L"ort-genai");
         e.hf_base_url = obj.GetNamedString(L"hf_base_url", L"");
         e.lora = obj.GetNamedString(L"lora", L"");
+        // Vision projector, relative to the model dir. files[].role "mmproj"
+        // is the equivalent when this field is absent (manifest_mmproj_file).
+        e.mmproj = obj.GetNamedString(L"mmproj", L"");
         e.lora_scale = obj.GetNamedNumber(L"lora_scale", 1.0);
         // 0 / absent → shipping default at session open (resolve_n_ctx).
         e.n_ctx = static_cast<int>(obj.GetNamedNumber(L"n_ctx", 0));
@@ -938,12 +947,19 @@ bool IsModelProvisioned(std::wstring const& model_name,
     if (dir_provisioned(std::filesystem::path(local_dir), expected_files))
         return true;
 
+    // Bundled in the MSIX: resolve_model_path returns a bundled GGUF dir
+    // read-only instead of copying it into the 3 GB LocalState, so the bundle
+    // is usable as-is. Expected mode also sees a projector in a subdir because
+    // list_relative_files is recursive.
     try {
         auto pkg = winrt::Windows::ApplicationModel::Package::Current();
         std::wstring installed =
             std::wstring(pkg.InstalledPath().c_str()) + L"\\models\\" + model_name;
-        if (dir_provisioned(std::filesystem::path(installed), expected_files))
+        if (dir_provisioned(std::filesystem::path(installed), expected_files)) {
+            log_output("[xllama] provisioned from bundled InstalledPath\\models\\" +
+                       wstring_to_utf8(model_name) + "\n");
             return true;
+        }
     } catch (...) {
     }
 
@@ -986,6 +1002,8 @@ SessionParams CatalogueSessionParams(const std::string& model) {
         resolve_session_params(model, c, resolve_model_path(model), bridge::gguf_gpu_layers_knob(),
                                bridge::gguf_n_threads_knob());
     sp.prefix_snapshots = prefix_snapshots_enabled(bridge::hybrid_prefix_snapshots_knob());
+    sp.prompt_lookup = bridge::prompt_lookup_knob() != 0;
+    sp.kv_q8 = bridge::kv_q8_knob() != 0;
     return sp;
 }
 

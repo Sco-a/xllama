@@ -224,6 +224,7 @@ to branch on (`include/xllama/api_discovery.h`):
     "tools_stream": true,
     "embeddings": true,
     "images": true,
+    "vision": true,
     "pull": true,
     "preferences": true,
     "training_status": true,
@@ -256,8 +257,11 @@ to branch on (`include/xllama/api_discovery.h`):
 `version` is the package identity (the CI build stamps the fourth part). `api`
 is the contract version; it increases when a documented response shape or
 status mapping changes in a way a client must branch on. `capabilities` lists
-what the installed build serves: the llama.cpp-only package reports
-`images: false`. `sampling` lists the sampling fields a chat request may set
+what the installed build serves. `images` is diffusion image generation
+(`/v1/images/generations`); a llama.cpp-only package reports `images: false`.
+`vision` is image input on `/v1/chat/completions`: the llamacpp and unified
+packages compile mtmd and report `vision: true`, and the per-model
+`capabilities.vision` says which models have a vision projector. `sampling` lists the sampling fields a chat request may set
 (`include/xllama/api_sampling.h`, the table the request is validated against),
 so a client sends only those instead of assuming them per version.
 `model_sampling` means each chat model in `/v1/models` reports its `sampling`
@@ -280,15 +284,15 @@ absent from a build without llama.cpp.
 Each `/v1/models` entry keeps OpenAI's `id`, `object`, `created` and `owned_by`
 and adds non-standard fields that clients may ignore:
 
-| Field          | Meaning                                                                                                                                                                 |
-| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `active`       | `true` on the model the resident session holds (absent otherwise)                                                                                                       |
-| `display`      | Catalogue display name (absent for a model outside the catalogue)                                                                                                       |
-| `kind`         | `gguf`, `ort-genai` or `diffusion`                                                                                                                                      |
-| `role`         | Catalogue role: `""`, `coding` or `embedding`                                                                                                                           |
-| `n_ctx`        | Context the session uses: the resident session's for the active model, else what a session of that entry opens with (`catalogue_n_ctx`: 512 floor, ONNX capped at 8192) |
-| `capabilities` | `tools` (the GGUF chat template renders a tool schema, the same check a tool proposal makes), `reasoning`, `reasoning_control`, `embedding`, `ollama_chat` (see below)  |
-| `sampling`     | Chat models only: the `temperature`, `top_p`, `top_k` and `repetition_penalty` a request that sets none of them gets, and a `source` per field (`default` or `model`)   |
+| Field          | Meaning                                                                                                                                                                                                                                                                  |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `active`       | `true` on the model the resident session holds (absent otherwise)                                                                                                                                                                                                        |
+| `display`      | Catalogue display name (absent for a model outside the catalogue)                                                                                                                                                                                                        |
+| `kind`         | `gguf`, `ort-genai` or `diffusion`                                                                                                                                                                                                                                       |
+| `role`         | Catalogue role: `""`, `coding` or `embedding`                                                                                                                                                                                                                            |
+| `n_ctx`        | Context the session uses: the resident session's for the active model, else what a session of that entry opens with (`catalogue_n_ctx`: 512 floor, ONNX capped at 8192)                                                                                                  |
+| `capabilities` | `tools` (the GGUF chat template renders a tool schema, the same check a tool proposal makes), `reasoning`, `reasoning_control`, `embedding`, `vision` (the entry has a vision projector, so `/v1/chat/completions` accepts `image_url` parts), `ollama_chat` (see below) |
+| `sampling`     | Chat models only: the `temperature`, `top_p`, `top_k` and `repetition_penalty` a request that sets none of them gets, and a `source` per field (`default` or `model`)                                                                                                    |
 
 `tools` is read from the GGUF header's chat template without loading weights,
 and cached per file, size and write time. `ollama_chat` is what the native
@@ -321,6 +325,24 @@ table:
     "repetition_penalty": "default"
   }
 }
+```
+
+### Vision input (`image_url`)
+
+`POST /v1/chat/completions` accepts OpenAI `image_url` content parts when the
+model advertises `capabilities.vision: true` in `/v1/models`. The catalogue
+entries with a vision projector are `smolvlm-256m` and `lfm25-vl-1.6b`; the
+`image_url.url` is a `data:image/...;base64,...` URI. The image is decoded and
+normalized on the CPU, then the encoder and the LLM run on the D3D12 backend
+([all-GPU inference](all-gpu-inference.md)). The native Ollama routes still
+refuse `messages[].images`; the OpenAI content-part form is the supported one.
+`GET /health` reports `vision: true` when the build compiles mtmd, independently
+of `images`, which is diffusion image generation.
+
+```bash
+curl http://<console-ip>:11434/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"smolvlm-256m","messages":[{"role":"user","content":[{"type":"text","text":"What color is the square?"},{"type":"image_url","image_url":{"url":"data:image/png;base64,<...>"}}]}],"max_tokens":8}'
 ```
 
 ### Catalogue (`/api/catalog`)
@@ -368,24 +390,28 @@ no suggestions and say the server is too old for them.
           "repetition_penalty": "model"
         }
       },
-      "capabilities": { "reasoning": false, "embedding": false }
+      "capabilities": {
+        "reasoning": false,
+        "embedding": false,
+        "vision": false
+      }
     }
   ]
 }
 ```
 
-| Field          | Meaning                                                                                                                                          |
-| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `id`           | Catalogue id: the `model` of `POST /api/pull`, and of chat once installed                                                                        |
-| `display`      | Catalogue display name                                                                                                                           |
-| `kind`         | `gguf` or `ort-genai`                                                                                                                            |
-| `role`         | Catalogue role: `""`, `coding` or `embedding`                                                                                                    |
-| `n_ctx`        | Context a session of this entry opens with (`catalogue_n_ctx`, the rule `/v1/models` uses for a model that is not resident)                      |
-| `size_bytes`   | Sum of the entry's `files[].approx_bytes`: the approximate download, `0` when the catalogue gives no size                                        |
-| `installed`    | `true` when `/v1/models` lists the id                                                                                                            |
-| `pullable`     | `true` when `POST /api/pull` would pass its catalogue checks now: HTTPS source, SHA-256 pins, chat or embedding, Store signature, no override    |
-| `sampling`     | Chat models only (absent for `embedding`): the `/v1/models` `sampling` object, from the bundled entry                                            |
-| `capabilities` | What is known without the file: `reasoning` and `embedding`. `tools` is not here: it reads the GGUF's chat template, so only `/v1/models` has it |
+| Field          | Meaning                                                                                                                                                                                       |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`           | Catalogue id: the `model` of `POST /api/pull`, and of chat once installed                                                                                                                     |
+| `display`      | Catalogue display name                                                                                                                                                                        |
+| `kind`         | `gguf` or `ort-genai`                                                                                                                                                                         |
+| `role`         | Catalogue role: `""`, `coding` or `embedding`                                                                                                                                                 |
+| `n_ctx`        | Context a session of this entry opens with (`catalogue_n_ctx`, the rule `/v1/models` uses for a model that is not resident)                                                                   |
+| `size_bytes`   | Sum of the entry's `files[].approx_bytes`: the approximate download, `0` when the catalogue gives no size                                                                                     |
+| `installed`    | `true` when `/v1/models` lists the id                                                                                                                                                         |
+| `pullable`     | `true` when `POST /api/pull` would pass its catalogue checks now: HTTPS source, SHA-256 pins, chat or embedding, Store signature, no override                                                 |
+| `sampling`     | Chat models only (absent for `embedding`): the `/v1/models` `sampling` object, from the bundled entry                                                                                         |
+| `capabilities` | What is known without the file: `reasoning`, `embedding` and `vision` (the entry has a vision projector). `tools` is not here: it reads the GGUF's chat template, so only `/v1/models` has it |
 
 `pullable` comes from the same descriptor and admission `POST /api/pull` builds
 (`api_pull_model_allowed` in `include/xllama/api_pull_policy.h`), so it is
@@ -467,10 +493,11 @@ curl -s http://<console-ip>:11434/api/generate \
 A chat request may turn reasoning off or on for that request only (#648), when
 `/health` lists `reasoning_control`:
 
-- `reasoning_effort` (OpenAI): `"none"` turns it off; `"low"`, `"medium"` and
-  `"high"` turn it on. The level is not modelled: a model that reasons does so
-  as its template does, whatever level is sent. Any other value (including
-  `"minimal"`) or type is 400 `invalid_value`, `param: "reasoning_effort"`.
+- `reasoning_effort` (OpenAI): `"none"` and `"off"` turn it off; `"minimal"`
+  and `"low"` turn it on with a 512-token thinking budget, `"medium"` with
+  2048, `"high"` without a cap. A non-negative decimal string is a token count
+  (`"0"` is off). Any other value or type is 400 `invalid_value`,
+  `param: "reasoning_effort"`.
 - `chat_template_kwargs.enable_thinking` (llama-server and vLLM spelling): a
   boolean. `chat_template_kwargs` must be an object whose only key is
   `enable_thinking`; another key is 400 rather than a template variable xllama
@@ -489,14 +516,78 @@ changes it on a model with `reasoning_control: false` is 400 with
 `code: "reasoning_control_unsupported"` and `param` naming the field: a model
 that always reasons (its template has no off switch) cannot be turned off, and
 a model without a thinking path cannot be turned on. All of this is checked
-before compute admission.
+before compute admission. The Ministral 3 Reasoning is thinking-only: `"none"`
+is 400, while `"low"`, `"medium"`, `"high"` and a token count cap its thinking.
 
 The effective value is what both paths render: plain chat takes the
 template's no-think prefill (off) or its thinking path (on, where a template
 that opens `<think>` in the prompt is split as such), and a tool proposal
-passes it as the template's `enable_thinking`. With reasoning on, the reply
-carries it as `reasoning_content` (`thinking` on the native routes) and counts
-it in `reasoning_tokens`, as for a model that reasons by default.
+passes it as the template's `enable_thinking`. Mistral / Ministral use the
+square `[THINK]` / `[/THINK]` tokens: the model emits its own opener and both
+tokens are preserved as text. A finite budget forces `[/THINK]` when the
+thinking phase spends it. With reasoning on, the reply carries it as
+`reasoning_content` (`thinking` on the native routes) and counts it in
+`reasoning_tokens`, as for a model that reasons by default.
+
+### Pithos-compatible additions (planned — C1/C2/C4/C5/C7)
+
+The Pithos.X reuse wave (research `docs/09`/`docs/10`, reports
+`Plano/Agentes/OneS-GPU/40-PITHOS/r60`…`r67` outside this repo) is **additive**.
+Nothing below changes an existing required field. Items are marked with the
+workstream that owns them; until that workstream lands and its console gate
+passes, treat the field as **not implemented** even if a client sends it.
+Attribution is in [`../NOTICE`](../NOTICE) (MIT, `Copyright (c) 2026
+benmaster82`, commit `39f9b6f`).
+
+| Knob / field                                     | Owner | Contract                                                                                                                                                                                                                                                                                                                                                                                           | Status                                                        |
+| ------------------------------------------------ | ----- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| `LocalState\api-key.txt`                         | C1    | Optional API key, read once at startup; never in argv, `settings.json`, log or any response. `Authorization: Bearer <key>` on `/v1`, `/api`, `/props`, `/tokenize`; no header → `401 {"error":{"code":401,"type":"authentication_error","message":"invalid API key"}}` before JSON parsing or compute admission. `/health`, the UI and `OPTIONS` preflight stay open. Comparison is constant-time. | planned; absent file keeps today's open LAN                   |
+| `LocalState\pithos-tv.flag`                      | C2    | Enables the TV view (header pill, 60/40 chat/log, D-pad focus). Default off, so existing `MainPage` is the fallback. r61 named the same idea `tv-layout.flag`; the owner picks one name before C2 lands. Not an API flag. C3's progress publication has its own `LocalState\startup-progress.flag` (default off).                                                                                  | planned                                                       |
+| `LocalState\pithos-backend.flag`                 | P1/P4 | Opt-in parity backend ported from Pithos under `src/bridge/pithos/` (C/D3D12) and `shaders/pithos/`. Absent flag, or a device/PSO/KV/submit failure, keeps today's **ggml `supports_op`** path with the same `SessionHub`; there is never a second resident model. TV and API read the same `StartupSnapshot` and `GpuPathEvidence`, so "whole forward pass on the GPU" stays fail-closed.         | planned; research in `Plano/Agentes/OneS-GPU/60-PITHOS-PORT/` |
+| `LocalState\d3d12-kv-ops.txt`                    | C8    | `1` enables GPU `SET_ROWS` / `CPY` / `CONCAT` (`cs_5_1`, `/Od`, generated DXIL headers `__has_include`-gated) for KV/state snapshots. Default off: the ops stay on the CPU. Strict shape/stride/buft checks refuse unsupported graphs; `offload_kqv=true` is required. Log: `d3d12-phase ... op=set_rows                                                                                           | cpy                                                           | concat`. | implemented, console gate pending |
+| `LocalState\kv_q8.txt` | C8 | `1` = KV cache em `q8_0` (K e V) + Flash Attention forçado. Requer `d3d12-kv-ops.txt=1` (o `SET_ROWS` q8_0 não tem implementação CPU) e os PSOs `set_rows_q8_0`/`flash_attn_f16_q8`; se o contexto recusar, a sessão volta para F16. Corta o KV do 3B de 832 MiB para ~440 MiB e o do SmolVLM de 180 MiB para ~90 MiB. Log: `kv_q8=%d` e `d3d12-phase ... op=set_rows`. | implemented, console gate pending |
+| `LocalState\prompt_lookup.txt` | C8 | `1` = speculative decoding draft-free por prompt-lookup (n-gram 2, k=4) no GGUF. Sem modelo draft, sem VRAM extra: procura o par de tokens anterior e copia até 4 tokens seguintes; o token lead é sempre commitado e o draft só entra se o sampler concordar, então o texto é idêntico ao decode clássico. k=4 é o menor batch que o GEMM tiled verifica com uma leitura de pesos. Desligado com gramática, reasoning cap ou cache híbrido sem rewind. Log: `drafted=%d spec_accept=%d`. | implemented, console gate pending |
+| `LocalState\d3d12-shortconv-fused.txt`           | C8    | `1` enables the fused 3-tap, 2-row shortconv with ggml's state layout `[canal][k]` (not Pithos's `[k][D]`); rollbacks (`n_rs_seq>0`) and other layouts fall back. Requires `d3d12-kv-ops.txt=1`, `d3d12-ssmconv.txt=1` and `d3d12-flash-attn.txt=1`. Log: `d3d12: shortconv_fused layers=N`. Default off.                                                                                          | implemented, console gate pending                             |
+| `settings.json` `context.n_ctx`                  | C4    | Allowlist `2048/4096/8192/16384`, default `8192`; schema bump `2 → 3`. `16k` warns about ~192 MiB GPU + ~192 MiB host KV for LFM2.5-1.2B (the often-quoted 352 MiB belongs to LFM3). `options.num_ctx` per request stays reduction-only.                                                                                                                                                           | planned; today `n_ctx` is per request and fixed otherwise     |
+| `settings.json` `context.n_ubatch`               | C4    | Allowlist `64/128/256/512`, default `64`; never submit 512 tokens in one D3D12 command list on the console. Gate: prefill ≥100 tok/s, decode ≥26 tok/s, peak ≤5 GB, no TDR, same `temp=0` text.                                                                                                                                                                                                    | planned; today `n_ubatch` is fixed at 512                     |
+| `reasoning` aliases                              | C5    | Accept `off`/`none`, `low`/`minimal`, `medium`, `high`, numeric `thinking_budget` and `reasoning.effort` on top of today's `reasoning_effort`/`enable_thinking`; keep `reasoning_control_unsupported` for switches the model cannot perform (never turn a 400 into a silent 200). H1: confirm whether `lfm25-1.2b-instruct` emits `<think>` at `temp=0`.                                           | planned; current accepted values are documented above         |
+| `reasoning_content` / `content_to_reasoning`     | C1/C5 | Already on stream and non-stream replies. `content_to_reasoning` moves text emitted as `content` into reasoning when a `</think>` closes late.                                                                                                                                                                                                                                                     | partly present; late-close delta planned                      |
+| `timings`, `return_progress` / `prompt_progress` | C1    | Additive SSE fields: `timings` on the final chunk, `prompt_progress` events while prefill runs when `return_progress:true`. `usage.prompt_tokens_details.cached_tokens` is already present and validated by the `chat` gate.                                                                                                                                                                       | planned                                                       |
+| numeric `error.code`                             | C1    | Keep `message`/`type`/`param`; add the numeric `code` Pithos/llama-server clients expect.                                                                                                                                                                                                                                                                                                          | planned                                                       |
+
+**P1–P5 parity port (owner update).** The current goal is full Pithos parity
+and then to surpass it, not just selective reuse. P1–P5 own new files under
+`src/bridge/pithos/`, `shaders/pithos/`, `tests/pithos_*` and
+`scripts/pithos-*`; C7 only wires them into `uwp/xllama.vcxproj` (wildcards or
+`Exists()` guards, so a missing TU never breaks the build) and into CI. The
+fallback is always the existing ggml/D3D12 `supports_op` graph: the parity
+backend is an opt-in path behind `pithos-backend.flag`, and a failed device,
+PSO, KV or submit must return to ggml rather than change the answer or start a
+second engine. `pithos-tv.flag` and `startup-progress.flag` are likewise
+opt-in and independent of the LAN key.
+
+**Auth is LAN obscuration, not secrecy.** There is no TLS: the key travels in
+clear text on the LAN. Rotation is "replace the file, restart the app"; a
+missing file deliberately restores the open endpoint. Do not put the key in
+`pithos.args` or any args file: Pithos's Xbox shell echoes args into its log,
+which is exactly the leak this design avoids.
+
+**C8 ggml/D3D12 path (separate from the Pithos backend).** The FA v1 gate is
+already measured (106,9 prefill / 20,4 decode, owner-verified); C8 adds the
+two opt-in knobs above without changing the resident-session or API contract.
+`FA_TQ=32` with `float2`/`float4` K/V, chunk 64–128 in prefill and the
+1-fence multi-submit forward are **not** in this path: they belong to the
+P1–P5 port and need their own A/TDR gates. `scripts/validate-api.sh backend`
+is a manual gate that deploys the knobs, runs one `temp=0` chat and checks the
+phase markers, then removes the knobs; snapshot/context_shift, TDR and the
+5→20-pair A/B remain operator gates in `docs/gguf-gpu-decode.md`.
+
+**Validation:** `scripts/validate-api.sh auth|health|backend|chat|stream|disconnect|
+compat|all`. `auth` and `health` are capability-gated by `/health`: a build
+without the new fields reports "skipped" instead of failing. `disconnect` and
+`compat` stay outside `all`; they are long-running console gates. No console
+run is implied by this document — see `Plano/.../50-CODE/c7-integration.md`
+for the evidence that exists today.
 
 ### Model residency (`keep_alive`, `/api/ps`)
 

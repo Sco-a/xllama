@@ -5,10 +5,25 @@
 #
 # Usage:
 #   source ~/.config/xllama/xbox-env
-#   ./scripts/validate-api.sh <spike|discovery|chat|stream|admission|disconnect|budget|tools|framing|embed|pull|prefs|train|compat|all>
+#   ./scripts/validate-api.sh <spike|health|auth|backend|discovery|chat|stream|admission|disconnect|budget|tools|framing|embed|pull|prefs|train|compat|all>
 #
 #   spike  bind gate only: GET / -> HTTP 200 (proves the StreamSocketListener
 #          survives the Series S firewall/PLM). No inference.
+#   health GET /health -> 200 with status/service/version/api/capabilities.
+#          Never protected by the API key. Capability-gated additions are
+#          checked here, not assumed.
+#   backend C8 opt-in D3D12 gate (manual, not in `all`). Set D3D12_KV_OPS=1
+#          [and D3D12_FLASH_ATTN=1 D3D12_SHORTCONV_FUSED=1] to deploy the
+#          LocalState knobs, run a temp=0 chat, and check set_rows/cpy/concat
+#          and shortconv_fused markers in xllama.log. Knobs are removed and
+#          the app restarted afterwards. Snapshot/TDR/A/B remain manual gates.
+#   auth   optional LocalState\api-key.txt Bearer gate (C1). Capability-gated
+#          by capabilities.api_key in /health: skipped on older builds. When
+#          active: /health 200, OPTIONS 204, no header and wrong Bearer 401
+#          with error.type authentication_error + numeric error.code, correct
+#          Bearer 200, and the key absent from responses and xllama.log. The
+#          file is deleted and the app restarted at the end (key absence is
+#          the documented open-LAN fallback).
 #   chat   POST /v1/chat/completions -> non-empty assistant content + a 503-busy
 #          check (two concurrent requests). When /health lists
 #          reasoning_control (#648): reasoning_effort "none" on a model whose
@@ -124,6 +139,106 @@ def usage_problem(usage, reasoning):
     k = (usage.get("prompt_tokens_details") or {}).get("cached_tokens")
     if not isinstance(k, int) or not 0 <= k <= p:
         return "cached_tokens out of [0, prompt_tokens]: %r" % usage
+    return ""
+'
+
+# Pithos-additive contract helpers (C1/C5). Kept as one exported Python block
+# so tests/test_api_framing_status.py can exec the exact code CI runs instead
+# of a second copy of the rules. See docs/api-endpoint.md "Pithos-compatible
+# additions".
+export XLLAMA_PITHOS_PY='
+import json
+
+def health_problem(body):
+    try:
+        h = json.loads(body)
+        assert h["status"] == "ok" and h["service"] == "xllama", h
+        assert isinstance(h["version"], str) and h["version"].count(".") == 3, h
+        assert isinstance(h["api"], int) and h["api"] >= 1, h
+        caps = h["capabilities"]
+        assert isinstance(caps, dict), caps
+        for key in ("api_key", "reasoning_content", "cached_tokens", "context"):
+            if key in caps:
+                assert isinstance(caps[key], bool), (key, caps)
+    except Exception as exc:
+        return "invalid /health: %s" % exc
+    return ""
+
+def auth_problem(configured, health, options, no_header, wrong, bearer,
+                 error_body, ok_body, log_text, key):
+    if health != 200:
+        return "/health without key is HTTP %s (want 200)" % health
+    if options != 204:
+        return "OPTIONS preflight is HTTP %s (want 204)" % options
+    want = 401 if configured else 200
+    for label, code in (("no Authorization", no_header), ("wrong Bearer", wrong)):
+        if code != want:
+            return "%s is HTTP %s (want %s)" % (label, code, want)
+    if bearer != 200:
+        return "correct Bearer is HTTP %s (want 200)" % bearer
+    if configured:
+        try:
+            err = json.loads(error_body)["error"]
+        except Exception as exc:
+            return "401 body is not JSON: %s" % exc
+        if err.get("type") != "authentication_error":
+            return "401 error.type is %r" % err.get("type")
+        if err.get("code") != 401:
+            return "401 error.code is %r (want 401)" % err.get("code")
+        try:
+            ok = json.loads(ok_body)
+            assert ok["object"] == "list" and ok["data"], ok
+        except Exception as exc:
+            return "200 body is not /v1/models: %s" % exc
+        if key and (key in error_body or key in ok_body or key in log_text):
+            return "API key leaked into a response or xllama.log"
+    return ""
+
+def pithos_stream_problem(text):
+    frames = []
+    for block in text.split("\n\n"):
+        for line in block.splitlines():
+            if line.startswith("data:"):
+                data = line[5:].strip()
+                if data:
+                    frames.append(data)
+    if not frames or frames[-1] != "[DONE]":
+        return "SSE must end with data: [DONE]"
+    if frames[0] == "[DONE]":
+        return "SSE has no chunk before [DONE]"
+    role = finish = False
+    for data in frames[:-1]:
+        try:
+            chunk = json.loads(data)
+            choice = chunk["choices"][0]
+            delta = choice.get("delta", {})
+            if delta.get("role") == "assistant":
+                role = True
+            for name in ("content", "reasoning_content", "content_to_reasoning"):
+                if name in delta and not isinstance(delta[name], str):
+                    return "delta.%s is not a string" % name
+            if choice.get("finish_reason"):
+                finish = True
+            if "timings" in chunk and not isinstance(chunk["timings"], dict):
+                return "timings is not an object"
+        except Exception as exc:
+            return "bad SSE chunk %r: %s" % (data[:80], exc)
+    if not role:
+        return "SSE has no assistant role chunk"
+    if not finish:
+        return "SSE has no finish_reason chunk"
+    return ""
+
+def reasoning_contract_problem(problem, reasoning, decision):
+    # A refused switch must stay an error; a honoured one must report its
+    # reasoning_tokens. Mirrors usage_problem but keeps the 400/200 distinction
+    # that turns a failed switch into a silent answer.
+    if decision == "refused":
+        return "" if problem else "a refused reasoning switch returned a normal completion"
+    if problem:
+        return problem
+    if reasoning and decision == "off":
+        return "reasoning_content returned with reasoning off"
     return ""
 '
 
@@ -283,6 +398,218 @@ else:
 	fi
 	echo "discovery: FAIL"
 	return 1
+}
+
+# --- health and optional API key (C1/C7) -----------------------------------
+
+validate_health() {
+	echo "=== health: /health is public and well formed ==="
+	local code out
+	out="${TMPDIR_LOCAL}/health-contract.json"
+	code=$(curl -sS -m 10 -o "${out}" -w "%{http_code}" "${API_URL}/health" || echo "000")
+	if [[ "$code" != "200" ]]; then
+		echo "  FAIL: GET /health -> HTTP ${code} (want 200)"
+		return 1
+	fi
+	if python3 - "${out}" <<'PYHEALTH'
+import os
+import sys
+exec(os.environ["XLLAMA_PITHOS_PY"])
+with open(sys.argv[1], encoding="utf-8", errors="replace") as src:
+    problem = health_problem(src.read())
+if problem:
+    print("  FAIL: " + problem)
+    sys.exit(1)
+print("  ok: /health status, version, api and capabilities")
+PYHEALTH
+	then
+		return 0
+	fi
+	return 1
+}
+
+# Download LocalState\xllama.log without the snapshot bookkeeping of
+# console-run-log.sh: the auth gate only greps the key, it does not diff a run.
+fetch_api_log() {
+	local dest="$1" code
+	: >"${dest}"
+	code=$(curl "${CURL_AUTH[@]}" -o "${dest}" -w "%{http_code}" \
+		"${BASE_URL}/api/filesystem/apps/file?knownfolderid=LocalAppData&packagefullname=${PFN}&path=%5CLocalState&filename=xllama.log" 2>/dev/null) || return 1
+	[[ "$code" == "200" ]] || return 1
+	printf '%s\n' "${dest}"
+}
+
+# A capability gate, not a hard gate: a build without C1 has no api_key
+# capability and must not fail the suite for a planned feature.
+validate_auth() {
+	printf '%s\n' '=== auth: optional LocalState\api-key.txt Bearer gate ==='
+	local health key log_path verdict=0
+	health=$(curl -fsS -m 10 "${API_URL}/health" || true)
+	if ! printf '%s' "$health" | python3 -c '
+import json, sys
+try:
+    caps = json.load(sys.stdin)["capabilities"]
+except Exception:
+    caps = {}
+sys.exit(0 if caps.get("api_key") is True else 1)
+'; then
+		echo "  note: /health does not advertise capabilities.api_key: skipped (C1 not landed)"
+		return 0
+	fi
+
+	key="xllama-ci-auth-$$-$(date +%s)"
+	printf '%s' "$key" >"${TMPDIR_LOCAL}/api-key.txt"
+	upload_file "${TMPDIR_LOCAL}/api-key.txt"
+	restart_app
+	if ! wait_endpoint 120; then
+		echo "  FAIL: endpoint did not return after installing api-key.txt"
+		delete_file "api-key.txt"
+		restart_app
+		return 1
+	fi
+
+	local health_status options_status no_header wrong bearer
+	health_status=$(curl -sS -m 10 -o "${TMPDIR_LOCAL}/auth-health.json" -w "%{http_code}" "${API_URL}/health" || echo "000")
+	options_status=$(curl -sS -m 10 -o /dev/null -w "%{http_code}" -X OPTIONS \
+		-H 'Origin: http://example.invalid' -H 'Access-Control-Request-Method: POST' \
+		-H 'Access-Control-Request-Headers: authorization' \
+		"${API_URL}/v1/chat/completions" || echo "000")
+	no_header=$(curl -sS -m 10 -o "${TMPDIR_LOCAL}/auth-none.json" -w "%{http_code}" \
+		"${API_URL}/v1/models" || echo "000")
+	wrong=$(curl -sS -m 10 -o "${TMPDIR_LOCAL}/auth-wrong.json" -w "%{http_code}" \
+		-H "Authorization: Bearer wrong-${key}" "${API_URL}/v1/models" || echo "000")
+	bearer=$(curl -sS -m 10 -o "${TMPDIR_LOCAL}/auth-ok.json" -w "%{http_code}" \
+		-H "Authorization: Bearer ${key}" "${API_URL}/v1/models" || echo "000")
+
+	log_path=$(fetch_api_log "${TMPDIR_LOCAL}/auth-xllama.log" 2>/dev/null || true)
+	[[ -n "${log_path}" ]] || log_path="${TMPDIR_LOCAL}/auth-empty.log"
+
+	if python3 - "${TMPDIR_LOCAL}/auth-none.json" "${TMPDIR_LOCAL}/auth-ok.json" \
+		"${log_path}" "${health_status}" "${options_status}" "${no_header}" "${wrong}" \
+		"${bearer}" "${key}" <<'PYAUTH'
+import os
+import sys
+exec(os.environ["XLLAMA_PITHOS_PY"])
+none_path, ok_path, log_path = sys.argv[1:4]
+health, options, no_header, wrong, bearer = sys.argv[4:9]
+key = sys.argv[9]
+with open(none_path, encoding="utf-8", errors="replace") as src:
+    error_body = src.read()
+with open(ok_path, encoding="utf-8", errors="replace") as src:
+    ok_body = src.read()
+with open(log_path, encoding="utf-8", errors="replace") as src:
+    log_text = src.read()
+problem = auth_problem(True, int(health), int(options), int(no_header), int(wrong),
+                       int(bearer), error_body, ok_body, log_text, key)
+if problem:
+    print("  FAIL: " + problem)
+    sys.exit(1)
+print("  ok: 401 without/wrong key, 200 with Bearer, health/OPTIONS open, key not logged")
+PYAUTH
+	then
+		:
+	else
+		verdict=1
+	fi
+
+	# Restore the documented default (no key = open LAN) before any later gate.
+	delete_file "api-key.txt"
+	restart_app
+	if ! wait_endpoint 120 >/dev/null 2>&1; then
+		echo "  FAIL: endpoint did not return after removing api-key.txt"
+		verdict=1
+	fi
+	[[ $verdict -eq 0 ]] && echo "auth: PASS" || echo "auth: FAIL"
+	return $verdict
+}
+
+# --- C8 backend knobs (manual console gate) ---------------------------------
+
+# Deploys the opt-in D3D12 knobs, runs one deterministic chat, and checks the
+# phase markers in xllama.log. Snapshot/context_shift, TDR and the 20-pair A/B
+# remain operator gates (docs/gguf-gpu-decode.md); this script proves only the
+# wiring and that temp=0 text still arrives. Default: skipped, no app restart.
+validate_backend() {
+	echo "=== backend: C8 d3d12-kv-ops / shortconv-fused wiring ==="
+	local want_kv="${D3D12_KV_OPS:-0}" want_short="${D3D12_SHORTCONV_FUSED:-0}"
+	local want_fa="${D3D12_FLASH_ATTN:-0}" model="${BACKEND_MODEL:-$MODEL}"
+	local name code log_path verdict=0
+	local -a deployed=()
+	if [[ "$want_kv" != 1 && "$want_short" != 1 ]]; then
+		echo "  note: D3D12_KV_OPS/D3D12_SHORTCONV_FUSED not requested: skipped"
+		return 0
+	fi
+	if [[ "$want_short" == 1 && ( "$want_kv" != 1 || "$want_fa" != 1 ) ]]; then
+		echo "  FAIL: fused shortconv requires D3D12_KV_OPS=1 and D3D12_FLASH_ATTN=1"
+		return 1
+	fi
+
+	restore_backend_knobs() {
+		local file
+		for file in "${deployed[@]}"; do
+			delete_file "$file"
+		done
+		restart_app
+		wait_endpoint 120 >/dev/null 2>&1 || true
+	}
+	for name in "d3d12-kv-ops.txt:$want_kv" "d3d12-flash-attn.txt:$want_fa" \
+		"d3d12-shortconv-fused.txt:$want_short" "d3d12-ssmconv.txt:$want_short"; do
+		if [[ "${name##*:}" == 1 ]]; then
+			printf '1' >"${TMPDIR_LOCAL}/${name%%:*}"
+			upload_file "${TMPDIR_LOCAL}/${name%%:*}"
+			deployed+=("${name%%:*}")
+		fi
+	done
+	restart_app
+	if ! wait_endpoint 120; then
+		echo "  FAIL: endpoint did not return after deploying backend knobs"
+		restore_backend_knobs
+		return 1
+	fi
+
+	code=$(post_chat "$(printf '{"model":"%s","messages":[{"role":"user","content":"What is 2+2? Answer with the number."}],"max_tokens":64,"temperature":0,"seed":42}' "$model")" \
+		"${TMPDIR_LOCAL}/backend-chat.json")
+	if [[ "$code" != 200 ]] || ! python3 - "${TMPDIR_LOCAL}/backend-chat.json" <<'PYBACKENDCHAT'
+import json
+import os
+import sys
+exec(os.environ["XLLAMA_USAGE_PY"])
+d = json.load(open(sys.argv[1], encoding="utf-8", errors="replace"))
+m = d["choices"][0]["message"]
+problem = usage_problem(d.get("usage"), m.get("reasoning_content"))
+sys.exit(0 if not problem and m.get("content") and "2" in m["content"] else 1)
+PYBACKENDCHAT
+	then
+		echo "  FAIL: temp=0 chat with backend knobs failed (HTTP ${code})"
+		verdict=1
+	else
+		echo "  ok: temp=0 chat still answered with the knobs deployed"
+	fi
+
+	log_path=$(fetch_api_log "${TMPDIR_LOCAL}/backend-xllama.log" 2>/dev/null || true)
+	[[ -n "${log_path}" ]] || log_path="${TMPDIR_LOCAL}/backend-empty.log"
+	if [[ "$want_fa" == 1 ]] && ! grep -aq 'flash_attn dispatch' "${log_path}"; then
+		echo "  FAIL: no flash_attn dispatch marker in xllama.log"
+		verdict=1
+	fi
+	if [[ "$want_kv" == 1 ]]; then
+		local op
+		for op in set_rows cpy concat; do
+			if ! grep -aqE "d3d12.*${op}" "${log_path}"; then
+				echo "  FAIL: no ${op} phase marker in xllama.log"
+				verdict=1
+			fi
+		done
+	fi
+	if [[ "$want_short" == 1 ]] && ! grep -aq 'shortconv_fused layers=' "${log_path}"; then
+		echo "  FAIL: no shortconv_fused layers marker in xllama.log"
+		verdict=1
+	fi
+	[[ $verdict -eq 0 ]] && echo "  ok: phase markers present for the requested knobs"
+
+	restore_backend_knobs
+	[[ $verdict -eq 0 ]] && echo "backend: PASS" || echo "backend: FAIL"
+	return $verdict
 }
 
 # --- per-request reasoning control (#648) ----------------------------------
@@ -548,6 +875,23 @@ else:
 		echo "  ${check}"
 	else
 		echo "  ${check}"
+		verdict=1
+	fi
+	# Pithos-additive framing: typed reasoning deltas, role chunk, finish and
+	# [DONE]. Optional fields (timings, prompt_progress, content_to_reasoning)
+	# are validated when present, never required of older clients.
+	if ! python3 - "${out}" <<'PYSTREAMCONTRACT'
+import os
+import sys
+exec(os.environ["XLLAMA_PITHOS_PY"])
+with open(sys.argv[1], encoding="utf-8", errors="replace") as src:
+    problem = pithos_stream_problem(src.read())
+if problem:
+    print("  FAIL: pithos stream contract: " + problem)
+    sys.exit(1)
+print("  ok: pithos stream contract (role chunk, typed deltas, finish, [DONE])")
+PYSTREAMCONTRACT
+	then
 		verdict=1
 	fi
 	# Exercise each explicit usage mode through the same wire verifier as tool proposals.
@@ -1273,6 +1617,19 @@ PYTOOLRESULT
 CMD="${1:-}"
 case "$CMD" in
 spike) validate_spike ;;
+health)
+	validate_spike || exit 1
+	validate_health
+	;;
+auth)
+	validate_spike || exit 1
+	validate_health || exit 1
+	validate_auth
+	;;
+backend)
+	validate_spike || exit 1
+	validate_backend
+	;;
 discovery)
 	validate_spike || exit 1
 	validate_discovery
@@ -1327,8 +1684,8 @@ compat)
 	if [[ "${API_COMPAT_SDKS:-0}" == 1 ]]; then compat_args+=(--sdks); fi
 	python3 "${SCRIPT_DIR}/validate-api-compat.py" "$API_URL" "$MODEL" "${compat_args[@]}"
 	;;
-# Every check below, in order: spike, discovery, chat, stream, admission,
-# embed, budget, tools, framing, prefs, train, pull.
+# Every check below, in order: spike, health, auth, discovery, chat, stream,
+# admission, embed, budget, tools, framing, prefs, train, pull.
 all)
 	rc=0
 	validate_spike || {
@@ -1336,6 +1693,8 @@ all)
 		echo "SPIKE FAILED — stopping before chat"
 		exit 1
 	}
+	validate_health || rc=1
+	validate_auth || rc=1
 	validate_discovery || rc=1
 	validate_chat || rc=1
 	validate_stream || rc=1
@@ -1353,7 +1712,7 @@ all)
 	exit $rc
 	;;
 *)
-	echo "Usage: $0 <spike|discovery|chat|stream|admission|disconnect|budget|tools|framing|embed|pull|prefs|train|compat|all>" >&2
+	echo "Usage: $0 <spike|health|auth|backend|discovery|chat|stream|admission|disconnect|budget|tools|framing|embed|pull|prefs|train|compat|all>" >&2
 	exit 1
 	;;
 esac

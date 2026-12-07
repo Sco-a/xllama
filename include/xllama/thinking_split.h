@@ -1,11 +1,18 @@
 // Copyright (c) 2024 Gianluca Mazza
 // SPDX-License-Identifier: MIT
 //
-// The one home of <think> handling for model output: a finished reply split
+// The one home of think-block handling for model output: a finished reply split
 // into reasoning and content (split_thinking), and the same split applied to
 // a stream of pieces (ThinkingStreamSplitter). The GUI shows the content and
 // keeps the reasoning out of history; the LAN API returns the reasoning as
 // message.reasoning_content / delta.reasoning_content (#564).
+//
+// Two delimiter families are recognised, as spans (the longest opener first so
+// the square form is never mistaken for the angle form):
+//   angle  "<" "think" ">"   LFM / Qwen / SmolLM3 / Gemma 4
+//   square "[" "THINK" "]"   Mistral / Ministral
+// The opener and closer are independent: a reply that starts inside the square
+// block and closes with the square closer is one block, and so on.
 #pragma once
 
 #include <cstddef>
@@ -15,21 +22,37 @@
 
 namespace xllama {
 
-inline constexpr std::string_view kThinkOpenTag = "<think>";
-inline constexpr std::string_view kThinkCloseTag = "</think>";
+inline constexpr std::string_view kThinkOpenTag = "<"
+                                                  "think"
+                                                  ">";
+inline constexpr std::string_view kThinkCloseTag = "<"
+                                                   "/"
+                                                   "think"
+                                                   ">";
+inline constexpr std::string_view kThinkOpenSq = "["
+                                                 "THINK"
+                                                 "]";
+inline constexpr std::string_view kThinkCloseSq = "["
+                                                  "/"
+                                                  "THINK"
+                                                  "]";
+
+// The openers / closers, longest first: used to find the earliest tag.
+inline constexpr std::string_view kThinkOpenTags[] = {kThinkOpenSq, kThinkOpenTag};
+inline constexpr std::string_view kThinkCloseTags[] = {kThinkCloseSq, kThinkCloseTag};
 
 struct ThinkingSplit {
     std::string reasoning;
     std::string content;
 };
 
-// Text between <think> and </think> is reasoning, the rest content.
+// Text between the open and close tags is reasoning, the rest content.
 // - Several blocks are joined, separated by a blank line.
-// - A reply that starts inside the reasoning ("…</think>answer", when a
-//   template or a stop sequence ate the opener) counts everything before the
+// - A reply that starts inside the reasoning (a closer before any opener, when
+//   a template or a stop sequence ate the opener) counts everything before the
 //   first closer as reasoning.
-// - A reply cut off mid-thought ("<think>…" with no closer) is all reasoning
-//   from the opener on.
+// - A reply cut off mid-thought (opener with no closer) is all reasoning from
+//   the opener on.
 // - A stray closer after the balanced pass is dropped.
 // Content is trimmed at both ends, reasoning too.
 ThinkingSplit split_thinking(std::string_view text);
@@ -54,7 +77,7 @@ class ReasoningTokenCounter {
     // reasoning_prefill), split with the reply but never counted as a token.
     explicit ReasoningTokenCounter(std::string_view prefill = {}) : m_text(prefill) {}
     void push(std::string_view piece);
-    // |think_blocks|: the reply is split on <think> blocks (a thinking model).
+    // |think_blocks|: the reply is split on think blocks (a thinking model).
     // |parsed_reasoning|: what a template's parser extracted with its own
     // markup; counted where it occurs verbatim in the reply.
     int count(bool think_blocks, std::string_view parsed_reasoning = {}) const;

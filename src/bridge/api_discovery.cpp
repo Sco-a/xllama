@@ -56,6 +56,9 @@ ApiCapabilities build_api_capabilities() {
 #ifdef XLLAMA_USE_ORT
     caps.images = true;
 #endif
+#ifdef XLLAMA_USE_MTMD
+    caps.vision = true;
+#endif
     caps.pull = true;
     caps.preferences = true;
     caps.training_status = true;
@@ -85,6 +88,7 @@ std::string health_json(const std::string& version, const ApiCapabilities& caps,
     out += ",\"tools_stream\":" + std::string(boolean(caps.tools_stream));
     out += ",\"embeddings\":" + std::string(boolean(caps.embeddings));
     out += ",\"images\":" + std::string(boolean(caps.images));
+    out += ",\"vision\":" + std::string(boolean(caps.vision));
     out += ",\"pull\":" + std::string(boolean(caps.pull));
     out += ",\"preferences\":" + std::string(boolean(caps.preferences));
     out += ",\"training_status\":" + std::string(boolean(caps.training_status));
@@ -138,7 +142,7 @@ std::string models_list_json(const std::vector<ModelInfo>& models, std::int64_t 
         out += ",\"capabilities\":{\"tools\":" + std::string(boolean(m.tools)) +
                ",\"reasoning\":" + boolean(m.reasoning) +
                ",\"reasoning_control\":" + boolean(m.reasoning_control) +
-               ",\"embedding\":" + boolean(m.embedding) +
+               ",\"embedding\":" + boolean(m.embedding) + ",\"vision\":" + boolean(m.vision) +
                ",\"ollama_chat\":" + boolean(m.ollama_chat) + "}}";
     }
     out += "]}";
@@ -163,7 +167,7 @@ std::string catalog_json(const std::vector<CatalogEntryInfo>& entries) {
         if (e.has_sampling)
             out += ",\"sampling\":" + sampling_json(e.sampling);
         out += ",\"capabilities\":{\"reasoning\":" + std::string(boolean(e.reasoning)) +
-               ",\"embedding\":" + boolean(e.embedding) + "}}";
+               ",\"embedding\":" + boolean(e.embedding) + ",\"vision\":" + boolean(e.vision) + "}}";
     }
     out += "]}";
     return out;

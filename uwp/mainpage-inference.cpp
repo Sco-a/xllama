@@ -492,6 +492,9 @@ bool MainPageController::StartInference(std::wstring const& prompt_w) {
                 ::xllama::apply_resolved_sampling(sampling, gp);
                 gp.abort_flag = &self->m_abort;
                 gp.stop_sequences = fmt.stop_sequences;
+                // Mistral's [THINK] / [/THINK] are special tokens: keep them in
+                // the text so postprocess_output can separate reasoning.
+                gp.preserved_tokens = fmt.preserved_tokens;
                 gp.reuse_kv = reuse;
                 gp.reset_kv = reset;
                 // A continuation is only valid on the KV this conversation left;

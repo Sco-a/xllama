@@ -124,7 +124,10 @@ struct D3d12Dispatch {
     bool ok = false;            // within the 65535 group limit
 };
 
-D3d12Dispatch d3d12_mm_dispatch(std::int64_t n, std::int64_t ncols);
+// `cols2` selects the opt-in two-columns-per-group kernel: groups_y becomes
+// ceil(ncols/2) and the shader's pad0 root constant carries ncols. ncols <= 1
+// always uses the single-column geometry.
+D3d12Dispatch d3d12_mm_dispatch(std::int64_t n, std::int64_t ncols, bool cols2 = false);
 
 // Kernel width for a K: 128 threads (8 chunks in flight) once K has at least
 // kD3d12LongKChunks chunks, else 64 — measured both ways in D2a runs 1 and 2.
@@ -178,8 +181,11 @@ void d3d12_get_rows_emulate(ggml_type t, const std::uint8_t* w, std::size_t w_ro
 
 // Whether llama_gpu.h places a model's token_embd in D3D12_Weights: only a
 // tied embedding (no output.weight) of a type GET_ROWS supports, so the one
-// copy serves both the input lookup and the lm_head.
-bool d3d12_place_tied_embedding(ggml_type embd_type, bool has_output_weight);
+// copy serves both the input lookup and the lm_head. Q8_0 GET_ROWS is a vision
+// path (the Q8_0 matmul PSOs exist only with the vision backend), so the
+// caller opts in with allow_q8_0.
+bool d3d12_place_tied_embedding(ggml_type embd_type, bool has_output_weight,
+                                bool allow_q8_0 = false);
 
 // --- Bias ADD on a weight in D3D12_Weights ---
 // build_qkv and build_ffn add an F32 bias right after a projection. On the CPU
@@ -216,7 +222,23 @@ bool d3d12_add_supported(const D3d12AddDesc& d);
 // (rope_yarn, ggml_rope_cache_init) and read by the shader: sinf/cosf/powf on
 // the GPU are not bit-exact against libm, the table costs n_dims/2 pairs per token.
 
-inline constexpr int kD3d12RopeThreads = 128; // threads per group of the ROPE kernel
+inline constexpr int kD3d12RopeThreads = 128;    // threads per group of the ROPE kernel
+inline constexpr int kD3d12RmsNormThreads = 128; // A2 F32 RMSNorm kernel
+inline constexpr int kD3d12ElemThreads = 64;     // A2 F32 SiLU / ADD / MUL kernels
+inline constexpr int kD3d12SsmConvThreads = 128; // A2 F32 SSM_CONV kernel
+inline constexpr int kD3d12GemmThreads = 256;    // A2 tiled Q4_K GEMM
+inline constexpr int kD3d12GemmTile = 64;        // rows / columns per GEMM group
+// The One S is SM 5.1 (0x51) and has no dot4 intrinsic, so Q4_K is faster on
+// the raw-F32 path there. Series S/X stay on q8_K. d3d12-q4k-f32x.txt overrides.
+inline bool d3d12_default_q4k_f32x(bool f32x, unsigned shader_model) {
+    return f32x && shader_model > 0 && shader_model <= 0x51;
+}
+inline constexpr int kD3d12SoftmaxThreads = 128; // A2 F32 SOFT_MAX kernel
+inline constexpr int kD3d12SwigluThreads = 64;   // A2 F32 fused SWIGLU kernel
+// C8: KV writes (SET_ROWS) and strided state copies (CPY/CONCAT) stay in the
+// same submission as the graph instead of opening CPU splits.
+inline constexpr int kD3d12SetRowsThreads = 256;
+inline constexpr int kD3d12CopyThreads = 256;
 inline constexpr int kD3d12RopeModeNormal = 0;
 inline constexpr int kD3d12RopeModeNeox = 2;
 static_assert(kD3d12RopeModeNormal == GGML_ROPE_TYPE_NORMAL &&
@@ -258,9 +280,13 @@ inline std::int64_t d3d12_rope_span(std::int64_t n_dims, std::int64_t ne0) {
 
 struct D3d12RopeParams {
     int n_dims = 0;
+    int n_ctx_orig = 0;
     float freq_base = 10000.0f;
     float freq_scale = 1.0f;
+    float ext_factor = 0.0f;
     float attn_factor = 1.0f;
+    float beta_fast = 32.0f;
+    float beta_slow = 1.0f;
 };
 
 // Fill `table` (2 * n_dims / 2 floats: cos, sin per rotated pair) for one
@@ -296,6 +322,10 @@ ggml_backend_buffer_type_t ggml_d3d12_weights_buft();
 
 // "1" (surrounding whitespace allowed) enables a LocalState flag file.
 bool d3d12_flag_enabled(std::string_view config);
+
+// LocalState\d3d12-flash-attn.txt (default off). Context setup uses this to
+// keep the KV cache in a D3D12_Host buffer; false on non-Windows.
+bool d3d12_flash_attn_enabled();
 
 // Column classes of a dispatch: "1" (decode), "2-63", "64-511", "512+".
 const char* d3d12_cols_class(std::int64_t ncols);
@@ -427,16 +457,25 @@ bool d3d12_read_dispatch_times(bool requested, bool queries_recorded, std::size_
 struct D3d12PhaseStats {
     std::uint64_t calls = 0;       // graph_compute calls that ran at least one op
     std::uint64_t submissions = 0; // ExecuteCommandLists + fence wait
-    std::uint64_t dispatches = 0;  // MUL_MAT + GET_ROWS
-    std::uint64_t ts_valid = 0;    // submissions with an increasing timestamp pair
-    std::uint64_t ts_missing = 0;  // unsupported, unmapped or non-increasing pair
-    double wall_ms = 0.0;          // whole graph_compute calls
-    double quant_ms = 0.0;         // CPU q8 activation quantization
-    double record_ms = 0.0;        // command-list reset/record/close
-    double exec_wait_ms = 0.0;     // ExecuteCommandLists through fence completion
-    double gpu_ms = 0.0;           // GPU timestamps; see gpu_time_valid()
-    D3d12DispatchProfile dispatch; // per-dispatch timing, empty unless enabled
-    D3d12LayerProfile layer;       // phase × layer × op; empty unless enabled
+    std::uint64_t dispatches = 0;  // MUL_MAT + GET_ROWS + ADD + ROPE
+    // Cheap unconditional counters (#A1): no queries, barriers or allocations.
+    std::uint64_t columns = 0;       // activation columns addressed by dispatches
+    std::uint64_t quant_calls = 0;   // CPU from_float batches actually run
+    std::uint64_t quant_columns = 0; // columns quantized by those batches
+    std::uint64_t quant_bytes = 0;   // bytes written to the q8 scratch
+    std::uint64_t max_ops = 0;       // most ops in a single submission
+    std::uint64_t max_cols = 0;      // most columns in a single submission
+    std::uint64_t ts_valid = 0;      // submissions with an increasing timestamp pair
+    std::uint64_t ts_missing = 0;    // unsupported, unmapped or non-increasing pair
+    double wall_ms = 0.0;            // whole graph_compute calls
+    double quant_ms = 0.0;           // CPU q8 activation quantization
+    double record_ms = 0.0;          // command-list reset/record/close
+    double submit_ms = 0.0;          // ExecuteCommandLists only
+    double fence_ms = 0.0;           // fence signal+wait only; submit+fence ≈ exec_wait
+    double exec_wait_ms = 0.0;       // ExecuteCommandLists through fence completion
+    double gpu_ms = 0.0;             // GPU timestamps; see gpu_time_valid()
+    D3d12DispatchProfile dispatch;   // per-dispatch timing, empty unless enabled
+    D3d12LayerProfile layer;         // phase × layer × op; empty unless enabled
     bool gpu_time_valid() const {
         return submissions > 0 && ts_missing == 0;
     }
@@ -446,6 +485,14 @@ struct D3d12PhaseStats {
 // "[xllama] d3d12-phase phase=prefill calls=2 submissions=2 ... gpu_ms=12.345"
 // gpu_ms is printed as "unavailable" unless gpu_time_valid().
 std::string format_d3d12_phase(const char* phase, const D3d12PhaseStats& s);
+
+// --- Derived backend profile line (#A1), opt-in ---
+// With LocalState\d3d12-backend-profile.txt = "1" when the backend starts,
+// ggml_d3d12_take_stats() logs one "[xllama] d3d12-profile ..." line per phase
+// boundary with per-op/per-column ratios. The counters above are unconditional
+// and cheap; only this extra log line is gated. No query, barrier or scheduler
+// behaviour changes with the knob.
+std::string format_d3d12_backend_profile(const D3d12PhaseStats& s);
 
 // Return the counters accumulated since the previous call and reset them.
 // False (and zeroed stats) when the backend is not available on this
@@ -481,6 +528,13 @@ inline constexpr double kD3d12SelftestRelTol = 1e-5;
 
 const char* d3d12_selftest_csv_header();
 std::string format_d3d12_selftest_row(const D3d12SelftestRow& r, const char* host_label);
+
+// Selector file `d3d12-selftest-cases.txt` (comma/whitespace separated): a bare
+// type selects every shape of that type (`q4_0`, `get_rows`, `rope`, `add`), or
+// `type:n:k:ncols` selects one exact case. An empty file selects all cases.
+// Pure so the host tests can check the grammar without a D3D12 device.
+bool d3d12_selftest_cases_match(std::string_view config, std::string_view type, int n = 0,
+                                int k = 0, int ncols = 0);
 
 // Windows: run every type x shape through the backend and append rows.
 // Non-Windows: one row with d3d12_ran=false.

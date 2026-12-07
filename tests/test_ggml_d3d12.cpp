@@ -87,9 +87,9 @@ TEST_CASE("ggml_d3d12: weight types") {
     CHECK(d3d12_weight_type_supported(GGML_TYPE_Q5_K));
     CHECK(d3d12_weight_type_supported(GGML_TYPE_IQ4_XS));
     CHECK(d3d12_weight_type_supported(GGML_TYPE_IQ3_XXS));
-    CHECK_FALSE(d3d12_weight_type_supported(GGML_TYPE_Q8_0));
+    CHECK(d3d12_weight_type_supported(GGML_TYPE_Q8_0));
     CHECK_FALSE(d3d12_weight_type_supported(GGML_TYPE_IQ2_XXS));
-    CHECK_FALSE(d3d12_weight_type_supported(GGML_TYPE_F16));
+    CHECK(d3d12_weight_type_supported(GGML_TYPE_F16));
     CHECK_FALSE(d3d12_weight_type_supported(GGML_TYPE_F32));
 }
 
@@ -115,7 +115,7 @@ TEST_CASE("ggml_d3d12: supports_op rules for MUL_MAT") {
 
     D3d12MatmulDesc t = d;
     t.src0_type = GGML_TYPE_Q8_0;
-    CHECK_FALSE(d3d12_mm_supported(t));
+    CHECK(d3d12_mm_supported(t)); // the dev gate routes Q8_0 to the vision F32X
     t = d;
     t.src1_type = GGML_TYPE_F16;
     CHECK_FALSE(d3d12_mm_supported(t));
@@ -214,6 +214,13 @@ TEST_CASE("ggml_d3d12: kernel width follows K (D2a runs 1 and 2)") {
     CHECK(d3d12_mm_threads(4096) == 128);  // first width with 16 chunks
     CHECK(d3d12_mm_threads(8192) == 128);  // LFM2.5-1.2B ffn_down
     CHECK(d3d12_mm_threads(11008) == 128); // Coder-3B ffn_down
+}
+
+TEST_CASE("ggml_d3d12: Q4_K F32X default follows the shader model") {
+    CHECK(d3d12_default_q4k_f32x(true, 0x51));  // Xbox One S
+    CHECK_FALSE(d3d12_default_q4k_f32x(true, 0x60)); // Series S/X or newer
+    CHECK_FALSE(d3d12_default_q4k_f32x(false, 0x51)); // F32X off
+    CHECK_FALSE(d3d12_default_q4k_f32x(true, 0));      // query failed
 }
 
 TEST_CASE("ggml_d3d12: kernel emulation matches the CPU backend (q8 activations)") {
@@ -347,6 +354,34 @@ TEST_CASE("ggml_d3d12: GET_ROWS emulation equals ggml's Q6_K dequantizer bit for
     }
 }
 
+TEST_CASE("ggml_d3d12: GET_ROWS emulation equals ggml's Q8_0 dequantizer bit for bit") {
+    const int k = 576, rows = 4; // SmolVLM embedding width: 18 Q8_0 blocks
+    std::mt19937 rng(11u);
+    std::uniform_real_distribution<float> uni(-1.f, 1.f);
+    std::vector<float> wf(static_cast<std::size_t>(rows) * k);
+    for (float& v : wf)
+        v = uni(rng);
+    const std::size_t row_bytes = ggml_row_size(GGML_TYPE_Q8_0, k);
+    std::vector<std::uint8_t> q(row_bytes * rows + 8);
+    ggml_quantize_chunk(GGML_TYPE_Q8_0, wf.data(), q.data(), 0, rows, k, nullptr);
+    const std::int32_t ids[] = {2, 0, 3, 2, 1};
+    const std::size_t y_stride = static_cast<std::size_t>(k) + 5;
+    std::vector<float> y(y_stride * 5, -7.f);
+    d3d12_get_rows_emulate(GGML_TYPE_Q8_0, q.data(), row_bytes, ids, 5, k, y.data(), y_stride);
+    std::vector<float> ref(static_cast<std::size_t>(k));
+    for (int i = 0; i < 5; ++i) {
+        ggml_get_type_traits(GGML_TYPE_Q8_0)
+            ->to_float(q.data() + ids[i] * row_bytes, ref.data(), k);
+        int mismatches = 0;
+        for (int j = 0; j < k; ++j)
+            mismatches += y[i * y_stride + j] != ref[j] ? 1 : 0;
+        CAPTURE(i);
+        CHECK(mismatches == 0);
+        for (std::size_t p = k; p < y_stride; ++p)
+            CHECK(y[i * y_stride + p] == -7.f);
+    }
+}
+
 TEST_CASE("ggml_d3d12: GET_ROWS rules and tied-embedding placement") {
     D3d12GetRowsDesc d;
     d.src0_type = GGML_TYPE_Q6_K;
@@ -360,6 +395,12 @@ TEST_CASE("ggml_d3d12: GET_ROWS rules and tied-embedding placement") {
     CHECK_FALSE(d3d12_get_rows_supported(t));
     t = d;
     t.src0_type = GGML_TYPE_Q8_0;
+    CHECK(d3d12_get_rows_supported(t));
+    t = d;
+    t.src0_type = GGML_TYPE_Q8_0;
+    t.ne00 = 576; // SmolVLM tied token_embd: 18 Q8_0 blocks
+    CHECK(d3d12_get_rows_supported(t));
+    t.ne00 = 577;
     CHECK_FALSE(d3d12_get_rows_supported(t));
     t = d;
     t.src1_type = GGML_TYPE_I64;
@@ -380,6 +421,8 @@ TEST_CASE("ggml_d3d12: GET_ROWS rules and tied-embedding placement") {
     CHECK(d3d12_place_tied_embedding(GGML_TYPE_Q6_K, /*has_output_weight=*/false));
     CHECK_FALSE(d3d12_place_tied_embedding(GGML_TYPE_Q6_K, /*has_output_weight=*/true));
     CHECK_FALSE(d3d12_place_tied_embedding(GGML_TYPE_Q8_0, false));
+    CHECK(d3d12_place_tied_embedding(GGML_TYPE_Q8_0, false, /*allow_q8_0=*/true));
+    CHECK_FALSE(d3d12_place_tied_embedding(GGML_TYPE_Q8_0, true, /*allow_q8_0=*/true));
 #if !defined(_WIN32)
     CHECK(ggml_d3d12_weights_buft() == nullptr);
 #endif
@@ -833,8 +876,8 @@ TEST_CASE("ggml_d3d12: ROPE rules") {
     t.mode = 24; // vision
     CHECK_FALSE(d3d12_rope_supported(t));
     t = d;
-    t.ext_factor = 1.0f; // YaRN
-    CHECK_FALSE(d3d12_rope_supported(t));
+    t.ext_factor = 1.0f; // YaRN: d3d12_rope_cache applies the ramp and mscale
+    CHECK(d3d12_rope_supported(t));
     t = d;
     t.n_offs = 2;
     CHECK_FALSE(d3d12_rope_supported(t));
@@ -857,7 +900,8 @@ namespace {
 
 // ggml_rope_ext on ggml-cpu as the reference for the cache + mul/sub emulation.
 void rope_parity(int mode, int ne0, int heads, int tokens, int n_dims, float freq_base,
-                 float freq_scale, float attn_factor) {
+                 float freq_scale, float attn_factor, float ext_factor = 0.0f,
+                 int n_ctx_orig = 0, float beta_fast = 32.0f, float beta_slow = 1.0f) {
     ggml_init_params ip = {};
     ip.mem_size = 8u << 20;
     ggml_context* ctx = ggml_init(ip);
@@ -872,8 +916,8 @@ void rope_parity(int mode, int ne0, int heads, int tokens, int n_dims, float fre
     auto* pd = static_cast<std::int32_t*>(pos->data);
     for (int i = 0; i < tokens; ++i)
         pd[i] = 1000 * (i % 3) + i * 37; // not a plain 0..n ramp
-    ggml_tensor* y = ggml_rope_ext(ctx, x, pos, nullptr, n_dims, mode, 0, freq_base, freq_scale,
-                                   0.0f, attn_factor, 32.0f, 1.0f);
+    ggml_tensor* y = ggml_rope_ext(ctx, x, pos, nullptr, n_dims, mode, n_ctx_orig, freq_base,
+                                   freq_scale, ext_factor, attn_factor, beta_fast, beta_slow);
     ggml_cgraph* gf = ggml_new_graph(ctx);
     ggml_build_forward_expand(gf, y);
     REQUIRE(ggml_graph_compute_with_ctx(ctx, gf, 2) == GGML_STATUS_SUCCESS);
@@ -881,9 +925,13 @@ void rope_parity(int mode, int ne0, int heads, int tokens, int n_dims, float fre
     std::vector<float> mine(static_cast<std::size_t>(ggml_nelements(x)));
     D3d12RopeParams p;
     p.n_dims = n_dims;
+    p.n_ctx_orig = n_ctx_orig;
     p.freq_base = freq_base;
     p.freq_scale = freq_scale;
+    p.ext_factor = ext_factor;
     p.attn_factor = attn_factor;
+    p.beta_fast = beta_fast;
+    p.beta_slow = beta_slow;
     d3d12_rope_emulate(p, mode, ne0, heads, tokens, pd, xd, mine.data());
 
     const auto* ref = static_cast<const float*>(y->data);
@@ -917,6 +965,9 @@ TEST_CASE("ggml_d3d12: ROPE cache + mul/sub matches ggml-cpu rope") {
         rope_parity(mode, 8, 3, 5, 8, 10000.0f, 0.25f, 1.0f);     // freq_scale
         rope_parity(mode, 8, 3, 5, 8, 10000.0f, 1.0f, 1.3f);      // attn_factor
         rope_parity(mode, 2, 1, 3, 2, 10000.0f, 0.5f, 0.9f);      // one pair
+        // Ministral 3 YaRN: ext_factor != 0 adds the ramp and mscale.
+        rope_parity(mode, 128, 8, 4, 128, 1000000.0f, 0.25f, 1.0f, 1.0f, 32768);
+        rope_parity(mode, 128, 8, 4, 128, 10000.0f, 0.5f, 1.0f, 0.5f, 4096, 16.0f, 2.0f);
     }
 }
 

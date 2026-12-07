@@ -61,6 +61,10 @@ TEST_CASE("reasoning control: which models a request can switch") {
         // Thinking-only: no off switch.
         {"lfm25-1.2b-thinking", true, false},
         {"lfm25-8b-a1b", true, false},
+        // Ministral Reasoning is thinking-only; the Instruct does not reason.
+        {"ministral-3-3b-reasoning-2512-q4km", true, false},
+        {"ministral-3-3b-instruct-2512-q4km", false, false},
+        {"Ministral-3-3B-Reasoning-2512-Q4_K_M.gguf", true, false},
         {"qwen3-4b-thinking-2507", true, false},
         // No thinking path.
         {"qwen3-4b-instruct-2507", false, false},
@@ -92,7 +96,8 @@ TEST_CASE("reasoning control: decision per model family and request") {
     }
 
     // Thinking-only: restating is fine, turning it off is refused.
-    for (const char* id : {"lfm25-1.2b-thinking", "lfm25-8b-a1b"}) {
+    for (const char* id :
+         {"lfm25-1.2b-thinking", "lfm25-8b-a1b", "ministral-3-3b-reasoning-2512-q4km"}) {
         CAPTURE(id);
         CHECK(decide_reasoning(id, ReasoningFields{}).thinking);
         CHECK(decide_reasoning(id, effort(S::On)).thinking);
@@ -104,7 +109,8 @@ TEST_CASE("reasoning control: decision per model family and request") {
     }
 
     // No reasoning: off restates, on is refused.
-    for (const char* id : {"lfm25-350m", "gemma4-e2b", "qwen25-coder-1.5b"}) {
+    for (const char* id :
+         {"lfm25-350m", "gemma4-e2b", "qwen25-coder-1.5b", "ministral-3-3b-instruct-2512-q4km"}) {
         CAPTURE(id);
         CHECK(decide_reasoning(id, effort(S::Off)).error.empty());
         ReasoningFields on;
@@ -240,6 +246,59 @@ TEST_CASE("reasoning control: plain chat renders the effective decision") {
         CHECK(plain_prompt("lfm25-350m", true) == plain_prompt("lfm25-350m", false));
         CHECK(plain_prompt("gemma4-e2b", true) == plain_prompt("gemma4-e2b", false));
     }
+}
+
+TEST_CASE("reasoning control: Mistral / Ministral square thinking") {
+    const std::string id = "ministral-3-3b-reasoning-2512-q4km";
+    // One system message: the custom text plus the official SYSTEM_PROMPT.txt.
+    CHECK(std::string(kDefaultSystemPrompt) == "Você é a Sarah, uma assistente de IA criada pelo "
+                                               "Alison. Responda em português brasileiro.");
+    CHECK(std::string(kMistralReasoningSystem)
+              .ends_with("[/THINK]Here, provide a self-contained response."));
+    CHECK(default_system_for(id, false) == kMistralReasoningSystem);
+    CHECK(default_system_for(id, true) == kMistralReasoningSystem);
+    CHECK(default_system_for("ministral-3-3b-instruct-2512-q4km", false) == kDefaultSystemPrompt);
+    CHECK(default_system_for("qwen25-coder-1.5b", true) == kDefaultSystemPrompt);
+
+    const ChatFormat on = chat_format_for(id, true);
+    REQUIRE(on.preserved_tokens.size() == 2);
+    CHECK(on.preserved_tokens[0] == "[THINK]");
+    CHECK(on.preserved_tokens[1] == "[/THINK]");
+    CHECK(on.reasoning_prefill().empty());
+    CHECK(on.reasoning_close() == "[/THINK]");
+    CHECK(ends_with(plain_prompt(id, true), "[/INST]"));
+    // The model emits the opener; the split handles the block, a reply that
+    // starts inside it (closer first), and one cut off mid-thought.
+    ThinkingSplit split = on.split_output("[THINK]plano[/THINK]resposta");
+    CHECK(split.reasoning == "plano");
+    CHECK(split.content == "resposta");
+    split = on.split_output("plano[/THINK]resposta");
+    CHECK(split.reasoning == "plano");
+    CHECK(split.content == "resposta");
+    split = on.split_output("[THINK]ainda planejando");
+    CHECK(split.reasoning == "ainda planejando");
+    CHECK(split.content.empty());
+
+    // The 3B is thinking-only: the API refuses to turn it off, but a level
+    // survives as a thinking-token budget.
+    CHECK_FALSE(model_supports_reasoning_control(id));
+    const ReasoningDecision refused_off = decide_reasoning(id, effort(ReasoningSwitch::Off));
+    CHECK(std::string(refused_off.code) == kReasoningUnsupportedCode);
+    CHECK(refused_off.error.find("always reasons") != std::string::npos);
+    CHECK(decide_reasoning(id, effort(ReasoningSwitch::On)).thinking);
+    ReasoningFields low;
+    low.effort = ReasoningSwitch::On;
+    low.effort_value = "low";
+    const ReasoningDecision capped = decide_reasoning_with_budget(id, low, kReasoningBudgetUnset);
+    CHECK(capped.error.empty());
+    CHECK(capped.thinking);
+    CHECK(capped.budget == kReasoningBudgetLow);
+    ReasoningFields none;
+    none.effort = ReasoningSwitch::Off;
+    none.effort_value = "none";
+    const ReasoningDecision direct = decide_reasoning_with_budget(id, none, kReasoningBudgetUnset);
+    CHECK(std::string(direct.code) == kReasoningUnsupportedCode);
+    CHECK(direct.error.find("always reasons") != std::string::npos);
 }
 
 TEST_CASE("reasoning control: a tool proposal renders the same decision as plain chat") {

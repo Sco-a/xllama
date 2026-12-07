@@ -14,6 +14,7 @@ TEST_CASE("health_json keeps the original fields first and adds version, api, ca
     xllama::ApiCapabilities caps;
     caps.tools = true;
     caps.images = false;
+    caps.vision = true;
     const std::string body = xllama::health_json("1.8.1.1805", caps, "d812350");
     CHECK(body.rfind("{\"status\":\"ok\",\"service\":\"xllama\",", 0) == 0);
     const json j = json::parse(body);
@@ -21,6 +22,7 @@ TEST_CASE("health_json keeps the original fields first and adds version, api, ca
     CHECK(j["api"] == xllama::kApiContractVersion);
     CHECK(j["capabilities"]["tools"] == true);
     CHECK(j["capabilities"]["images"] == false);
+    CHECK(j["capabilities"]["vision"] == true);
     CHECK(j["capabilities"]["reasoning_content"] == false);
     CHECK(j["capabilities"]["reasoning_tokens"] == false);
     CHECK(j["capabilities"]["cached_tokens"] == false);
@@ -30,7 +32,7 @@ TEST_CASE("health_json keeps the original fields first and adds version, api, ca
     CHECK(j["capabilities"]["chat_context"] == false);
     CHECK(j["capabilities"]["reasoning_control"] == false);
     CHECK(j["capabilities"]["catalog"] == false);
-    CHECK(j["capabilities"].size() == 16);
+    CHECK(j["capabilities"].size() == 17);
     // The accepted sampling fields, from the same table the request is checked against.
     CHECK(j["sampling"] ==
           json::array({"temperature", "top_p", "top_k", "repetition_penalty", "seed"}));
@@ -62,6 +64,9 @@ TEST_CASE("build_api_capabilities follows the compiled backends") {
 #endif
 #ifndef XLLAMA_USE_ORT
     CHECK_FALSE(caps.images);
+#endif
+#ifndef XLLAMA_USE_MTMD
+    CHECK_FALSE(caps.vision);
 #endif
     CHECK(caps.pull);
     CHECK(caps.reasoning_content);
@@ -96,6 +101,7 @@ TEST_CASE("catalog_json lists downloadable entries with size, install and pull s
     chat.installed = true;
     chat.pullable = true;
     chat.reasoning = true;
+    chat.vision = true;
     xllama::SamplingOverrides card;
     card.temperature = 0.05f;
     chat.has_sampling = true;
@@ -121,7 +127,7 @@ TEST_CASE("catalog_json lists downloadable entries with size, install and pull s
     CHECK(a["size_bytes"].get<std::uint64_t>() == 5000000000ULL);
     CHECK(a["installed"] == true);
     CHECK(a["pullable"] == true);
-    CHECK(a["capabilities"] == json({{"reasoning", true}, {"embedding", false}}));
+    CHECK(a["capabilities"] == json({{"reasoning", true}, {"embedding", false}, {"vision", true}}));
     // The same sampling object /v1/models reports, sources included.
     CHECK(a["sampling"]["temperature"].get<double>() == doctest::Approx(0.05));
     CHECK(a["sampling"]["source"]["temperature"] == "model");
@@ -135,6 +141,7 @@ TEST_CASE("catalog_json lists downloadable entries with size, install and pull s
     CHECK(b["pullable"] == false);
     CHECK_FALSE(b.contains("sampling"));
     CHECK(b["capabilities"]["embedding"] == true);
+    CHECK(b["capabilities"]["vision"] == false);
     CHECK(json::parse(xllama::catalog_json({})) ==
           json({{"object", "list"}, {"data", json::array()}}));
 }
@@ -147,6 +154,7 @@ TEST_CASE("models_list_json is an OpenAI list with xllama's per-model fields") {
     chat.n_ctx = 4096;
     chat.active = true;
     chat.tools = true;
+    chat.vision = true;
     chat.ollama_chat = true;
     xllama::SamplingOverrides card;
     card.temperature = 0.1f;
@@ -171,6 +179,7 @@ TEST_CASE("models_list_json is an OpenAI list with xllama's per-model fields") {
     CHECK(a["capabilities"]["tools"] == true);
     CHECK(a["capabilities"]["reasoning"] == false);
     CHECK(a["capabilities"]["reasoning_control"] == false);
+    CHECK(a["capabilities"]["vision"] == true);
     CHECK(a["capabilities"]["ollama_chat"] == true);
     // The values a request that sets none of them gets, written as short decimals.
     const json& s = a["sampling"];
@@ -191,6 +200,7 @@ TEST_CASE("models_list_json is an OpenAI list with xllama's per-model fields") {
     CHECK_FALSE(b.contains("n_ctx"));
     CHECK_FALSE(b.contains("sampling"));
     CHECK(b["capabilities"]["tools"] == false);
+    CHECK(b["capabilities"]["vision"] == false);
     CHECK(b["capabilities"]["ollama_chat"] == false);
 }
 

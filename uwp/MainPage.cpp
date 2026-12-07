@@ -29,6 +29,16 @@ std::wstring DefaultChatModelId() {
 void MainPageController::BuildUI() {
     m_root = Page();
 
+    // Additive TV shell. LocalState\pithos-tv.flag is opt-in and fail-closed:
+    // an absent, empty or explicitly disabled flag keeps the classic layout.
+    const std::string tv_flag = ::xllama::read_local_text("pithos-tv.flag");
+    m_tv_enabled = !tv_flag.empty() && tv_flag != "0" && tv_flag != "off" && tv_flag != "disabled";
+    if (m_tv_enabled) {
+        BuildTvUI();
+        m_root.RequestedTheme(ElementTheme::Dark);
+        return;
+    }
+
     // ---- outer grid (3 rows: header / body / footer) ----
     Grid outerGrid;
     outerGrid.Margin(ThicknessHelper::FromLengths(48, 27, 48, 27)); // Xbox TV safe area (5%)
@@ -283,6 +293,47 @@ void MainPageController::BuildUI() {
 }
 
 // ---------------------------------------------------------------------------
+// BuildTvUI — Pithos-style TV tree. The view draws; this controller keeps its
+// existing control members, so inference/history/settings/autopilot need no
+// changes. Nothing here is reachable with the flag off.
+// ---------------------------------------------------------------------------
+
+void MainPageController::BuildTvUI() {
+    m_tv = std::make_shared<tv::PithosTvView>();
+    #ifdef XLLAMA_STORE_SKU
+    m_tv->Build(/*show_stop_server=*/false); // Store build has no LAN endpoint
+    #else
+    m_tv->Build(/*show_stop_server=*/true);
+    #endif
+
+    m_modelText = m_tv->ModelText();
+    m_statusText = m_tv->StatusText();
+    m_loadingBar = m_tv->LoadingBar();
+    m_runButton = m_tv->RunButton();
+    m_cancelButton = m_tv->CancelButton();
+    m_newChatButton = m_tv->NewChatButton();
+    m_historyButton = m_tv->HistoryButton();
+    m_settingsButton = m_tv->SettingsButton();
+    m_imageButton = m_tv->ImageButton();
+    m_promptInput = m_tv->InputBox();
+    m_outputBody = m_tv->AssistantBody();
+    m_outputScroll = m_tv->ChatScroll();
+    m_metricsText = m_tv->MetricsText();
+    m_apiPanel = m_tv->ApiPanel();
+    m_apiEndpointText = m_tv->ApiEndpointText();
+    m_apiNowText = m_tv->ApiNowText();
+    m_apiCountsText = m_tv->ApiCountsText();
+    m_apiErrorText = m_tv->ApiErrorText();
+    m_debugDashboardPanel = m_tv->DebugPanel();
+    m_debugDashboardText = m_tv->DebugText();
+
+    m_currentParagraph = winrt::Windows::UI::Xaml::Documents::Paragraph();
+    m_outputBody.Blocks().Append(m_currentParagraph);
+
+    m_root.Content(m_tv->Root());
+}
+
+// ---------------------------------------------------------------------------
 // Constructor
 // ---------------------------------------------------------------------------
 
@@ -296,8 +347,24 @@ MainPageController::MainPageController() {
 
 void MainPageController::Init() {
     auto self = weak_from_this();
+    if (m_tv) {
+    #ifndef XLLAMA_STORE_SKU
+        m_tv->StopServerButton().Click([self](IInspectable const&, RoutedEventArgs const&) {
+            if (auto s = self.lock())
+                s->ConfirmStopApi();
+        });
+    #endif
+        // Self-contained 500 ms tail of xllama.log; no new font/asset package.
+        m_tv->StartLogTail();
+    }
     m_runButton.Click([self](IInspectable const&, RoutedEventArgs const&) {
         if (auto s = self.lock()) {
+            // In TV mode the chat button is Send/Stop (Pithos): while a turn is
+            // streaming, pressing it cancels generation instead of sending.
+            if (s->m_tv && s->m_is_running.load()) {
+                s->OnCancelClick(nullptr, RoutedEventArgs{});
+                return;
+            }
             auto prompt = s->m_promptInput.Text();
             if (prompt.empty()) {
                 s->SetStatus(L"Enter a prompt first");
@@ -478,6 +545,41 @@ void MainPageController::FlushTokenBuffer() {
 }
 
 void MainPageController::SetStatus(std::wstring const& msg, StatusKind kind) {
+    if (m_tv) {
+        // TV pill: no ">>"/"!" prefixes; the dot and border carry the tone.
+        tv::Tone tone = tv::Tone::Info;
+        switch (kind) {
+        case StatusKind::Working:
+            tone = tv::Tone::Working;
+            break;
+        case StatusKind::Success:
+            tone = tv::Tone::Success;
+            break;
+        case StatusKind::Error:
+            tone = tv::Tone::Error;
+            break;
+        default:
+            break;
+        }
+        m_tv->SetTone(tone);
+        // Keep the classic prefixes: the autopilot driver reads "! " to detect
+        // a failed send / set_model and must not regress in TV mode.
+        switch (kind) {
+        case StatusKind::Working:
+            m_statusText.Text(L">> " + msg);
+            break;
+        case StatusKind::Success:
+            m_statusText.Text(L"> " + msg);
+            break;
+        case StatusKind::Error:
+            m_statusText.Text(L"! " + msg);
+            break;
+        default:
+            m_statusText.Text(msg);
+            break;
+        }
+        return;
+    }
     namespace Media = winrt::Windows::UI::Xaml::Media;
     switch (kind) {
     case StatusKind::Working:
@@ -505,6 +607,27 @@ void MainPageController::SetStatus(std::wstring const& msg, StatusKind kind) {
 
 void MainPageController::SetRunning(bool running) {
     m_is_running.store(running);
+    if (m_tv) {
+        // Send doubles as Stop while streaming. Keep it enabled so A can abort;
+        // the separate Cancel button is hidden in the TV tree.
+        m_runButton.IsEnabled(true);
+        m_runButton.Content(
+            winrt::box_value(running ? winrt::hstring(L"Stop") : winrt::hstring(L"Send")));
+        m_cancelButton.IsEnabled(false);
+        m_loadingBar.Visibility(running ? Visibility::Visible : Visibility::Collapsed);
+        m_tv->SetBusy(running);
+        if (!running) {
+            m_at_bottom = true;
+            if (m_flush_timer && m_flush_timer.IsEnabled()) {
+                m_flush_timer.Stop();
+                FlushTokenBuffer();
+            }
+            // Never return focus to the TextBox here: on Xbox that reopens the
+            // on-screen keyboard over the finished answer. Stay on the button.
+            m_runButton.Focus(FocusState::Programmatic);
+        }
+        return;
+    }
     m_runButton.IsEnabled(!running);
     m_cancelButton.IsEnabled(running);
     m_loadingBar.Visibility(running ? Visibility::Visible : Visibility::Collapsed);
@@ -525,6 +648,18 @@ void MainPageController::SetRunning(bool running) {
 void MainPageController::AddUserParagraph(std::wstring const& text) {
     using namespace winrt::Windows::UI::Xaml::Documents;
     namespace Media = winrt::Windows::UI::Xaml::Media;
+
+    if (m_tv) {
+        // Real chat bubbles: user right, assistant left. A fresh RichTextBlock
+        // becomes m_outputBody for this turn, so streaming and the existing
+        // FinalizeStreamedTurn / RenderConversation paths stay unchanged.
+        m_tv->AddUserBubble(text);
+        m_outputBody = m_tv->AddAssistantBubble();
+        m_currentParagraph = Paragraph();
+        m_outputBody.Blocks().Append(m_currentParagraph);
+        m_tv->WatchHistory(m_outputBody);
+        return;
+    }
 
     // "You:" label in bold
     Paragraph p;
@@ -548,6 +683,34 @@ void MainPageController::AddUserParagraph(std::wstring const& text) {
     m_currentParagraph.Inlines().Append(alabel);
     m_outputBody.Blocks().Append(m_currentParagraph);
 }
+
+    #ifndef XLLAMA_STORE_SKU
+// Pithos asks for confirmation and exits the app; xllama's API is opt-in, so
+// the TV "Stop server" only tears down the HTTP endpoint. The app, the loaded
+// model and the conversation stay alive (r61 §4 / HIPOTESE 4 decision).
+winrt::fire_and_forget MainPageController::ConfirmStopApi() {
+    if (m_pane_open.load())
+        co_return;
+    co_await winrt::resume_foreground(m_root.Dispatcher());
+
+    winrt::Windows::UI::Xaml::Controls::TextBlock body;
+    body.TextWrapping(winrt::Windows::UI::Xaml::TextWrapping::Wrap);
+    body.Text(L"The LAN API will stop listening. The app, the loaded model and this chat stay "
+              L"open. Enable the API again in Settings to serve clients.");
+
+    winrt::Windows::UI::Xaml::Controls::ContentDialog dlg;
+    dlg.Title(winrt::box_value(L"Stop the API?"));
+    dlg.Content(body);
+    dlg.PrimaryButtonText(L"Stop API");
+    dlg.SecondaryButtonText(L"Cancel");
+    dlg.DefaultButton(winrt::Windows::UI::Xaml::Controls::ContentDialogButton::Secondary);
+    dlg.XamlRoot(m_root.XamlRoot());
+    ApTrackDialog(dlg);
+    const auto result = co_await dlg.ShowAsync();
+    if (result == winrt::Windows::UI::Xaml::Controls::ContentDialogResult::Primary)
+        ApplyApiSettings(false, 0);
+}
+    #endif
 
 winrt::fire_and_forget MainPageController::ShowDisclaimerIfNeeded() {
     auto self = shared_from_this();

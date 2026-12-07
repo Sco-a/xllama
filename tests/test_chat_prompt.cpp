@@ -7,6 +7,50 @@
 
 using namespace xllama;
 
+TEST_CASE("ministral template and native reasoning") {
+    const std::string model = "ministral-3-3b-reasoning-2512-q4km";
+    const auto fmt = chat_format_for(model);
+    CHECK(fmt.kind == ChatFormatKind::Mistral);
+    CHECK(fmt.stop_sequences.size() == 1);
+    CHECK(fmt.stop_sequences[0] == "</s>");
+
+    const std::string prompt =
+        fmt.render_prompt(kMistralReasoningSystem, {{"Qual é a capital do Brasil?", ""}}, "E 2+2?");
+    CHECK(prompt.find("[SYSTEM_PROMPT]") != std::string::npos);
+    CHECK(prompt.find("[/SYSTEM_PROMPT]") != std::string::npos);
+    CHECK(prompt.find("[INST]Qual é a capital do Brasil?[/INST]") != std::string::npos);
+    CHECK(prompt.find("[INST]E 2+2?[/INST]") != std::string::npos);
+    CHECK(prompt.rfind("[/INST]") == prompt.size() - 7);
+
+    // The square THINK block is reasoning, not content.
+    const std::string reply =
+        std::string("[THINK]") + "dois mais dois e quatro" + "[/THINK]" + "A resposta e 4.";
+    const auto split = fmt.split_output(reply);
+    CHECK(split.reasoning == "dois mais dois e quatro");
+    CHECK(split.content == "A resposta e 4.");
+
+    CHECK(default_system_for(model, false) == kMistralReasoningSystem);
+    CHECK(default_system_for("smolvlm-256m", false) == kDefaultSystemPrompt);
+    CHECK(default_system_for(model, true) == kMistralReasoningSystem);
+    CHECK(default_system_for("ministral-3-3b-instruct-2512-q4km", false) == kDefaultSystemPrompt);
+}
+
+TEST_CASE("ministral instruct template has no thinking block") {
+    const std::string model = "ministral-3-3b-instruct-2512-q4km";
+    CHECK_FALSE(model_is_thinking(model));
+    CHECK(default_system_for(model, false) == kDefaultSystemPrompt);
+    const ChatFormat fmt = chat_format_for(model, false);
+    CHECK(fmt.kind == ChatFormatKind::Mistral);
+    CHECK(fmt.preserved_tokens.empty());
+    CHECK(fmt.gen_suffix.empty());
+    CHECK_FALSE(fmt.strip_thinking_content);
+    CHECK(fmt.reasoning_prefill().empty());
+    const std::string prompt = fmt.render_prompt(kDefaultSystemPrompt, {}, "Oi");
+    CHECK(prompt.find("[SYSTEM_PROMPT]") != std::string::npos);
+    CHECK(prompt.rfind("[/INST]") == prompt.size() - 7);
+    CHECK(prompt.find("[THINK]") == std::string::npos);
+}
+
 TEST_CASE("qwen detection") {
     CHECK(model_is_qwen("qwen35-0.8b"));
     CHECK(model_is_qwen("Qwen3.5-0.8B-Q4_K_M.gguf"));
@@ -52,6 +96,10 @@ TEST_CASE("strip empty thinking tags") {
 TEST_CASE("thinking model detection and postprocess") {
     CHECK(model_is_thinking("lfm25-1.2b-thinking"));
     CHECK(model_is_thinking("LFM2.5-1.2B-Thinking-Q4_K_M.gguf"));
+    CHECK(model_is_thinking("ministral-3-3b-reasoning-2512-q4km"));
+    CHECK(model_is_mistral("Ministral-3-3B-Reasoning-2512-Q4_K_M.gguf"));
+    CHECK(model_is_mistral("mistralai/Ministral-3-3B-Reasoning-2512-GGUF"));
+    CHECK_FALSE(model_is_mistral("lfm25-vl-1.6b"));
     CHECK_FALSE(model_is_thinking("lfm25-1.2b-instruct"));
     CHECK_FALSE(model_is_thinking("qwen35-0.8b"));
     // LFM2.5-8B-A1B reasons on every turn but does not say "thinking" anywhere
@@ -635,6 +683,34 @@ TEST_CASE("smollm3 detection and existing chat formats") {
     CHECK(chat_format_for("phi35-mini").kind == ChatFormatKind::Phi3);
     CHECK(chat_format_for("granite40-h-tiny").kind == ChatFormatKind::Granite);
     CHECK(chat_format_for("qwen25-coder-1.5b").kind == ChatFormatKind::ChatML);
+}
+
+TEST_CASE("smolvlm detection and chat template") {
+    for (const char* id : {"smolvlm-256m", "SmolVLM-256M-Instruct-Q8_0.gguf",
+                           "models/smolvlm-256m/SmolVLM-256M-Instruct-Q8_0.gguf"}) {
+        CHECK(model_is_smolvlm(id));
+        CHECK(chat_format_for(id).kind == ChatFormatKind::SmolVLM);
+    }
+    CHECK_FALSE(model_is_smolvlm("smollm2-360m-cpu-int4"));
+    CHECK_FALSE(model_is_smolvlm("SmolLM3-3B-Q4_K_M.gguf"));
+    // Golden follows the GGUF's own Jinja template: BOS, no system turn, the
+    // user label gets a space only for text-first content, and generation
+    // starts at a bare "Assistant:" header.
+    const ChatFormat f = chat_format_for("smolvlm-256m");
+    CHECK(f.render_system_prefix("sys") == "<|im_start|>");
+    CHECK(f.render_prompt("sys", {}, "hi") == "<|im_start|>User: hi<end_of_utterance>\nAssistant:");
+    CHECK(f.render_prompt("sys", {}, "<__media__>what does it say?") ==
+          "<|im_start|>User:<__media__>what does it say?<end_of_utterance>\nAssistant:");
+    const std::vector<ChatTurn> history = {{"u1", "a1"}};
+    CHECK(f.render_prompt("", history, "u2") ==
+          "<|im_start|>User: u1<end_of_utterance>\nAssistant: "
+          "a1<end_of_utterance>\nUser: u2<end_of_utterance>\nAssistant:");
+    // The #169 pin stays the exact head of the cold prompt.
+    CHECK(f.render_prompt("sys", history, "u2").rfind(f.render_system_prefix("sys"), 0) == 0);
+    // KV reuse: after a stop token the delta drops the closer and reopens a
+    // bare generation header, byte-identical to the cold prompt's tail.
+    CHECK(f.render_delta("u3", true) == "\nUser: u3<end_of_utterance>\nAssistant:");
+    CHECK(f.stop_sequences == std::vector<std::string>{"<end_of_utterance>"});
 }
 
 TEST_CASE("olmoe detection and chat template") {

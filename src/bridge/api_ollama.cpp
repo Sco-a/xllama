@@ -75,6 +75,15 @@ std::optional<Milliseconds> keep_alive_duration(const Json& value) {
     return Milliseconds(static_cast<Milliseconds::rep>(std::ceil(ms)));
 }
 
+// Ollama's messages[].images and generate.images carry raw base64. The shared
+// content decoder expects an OpenAI data URL, so label the payload by its
+// magic prefix; the decoder still validates base64 and magic bytes.
+std::string ollama_image_data_url(const std::string& b64) {
+    static constexpr const char* kPngPrefix = "iVBORw0KGgo";
+    const bool png = b64.rfind(kPngPrefix, 0) == 0;
+    return std::string("data:") + (png ? "image/png" : "image/jpeg") + ";base64," + b64;
+}
+
 // Native Ollama names a tool call by function name and passes its arguments
 // as an object. The template bridge reads the OpenAI transcript, so each call
 // gets a request-local id and each tool result the id of the call it answers.
@@ -99,8 +108,25 @@ std::string normalize_messages(Json& messages, bool& has_tool_history) {
             !message["content"].is_null())
             return "messages[].content must be a string";
         if (message.contains("images") && !message["images"].is_null() &&
-            !message["images"].empty())
-            return "messages[].images is unsupported";
+            !message["images"].empty()) {
+            if (!message["images"].is_array())
+                return "messages[].images must be an array";
+            if (role != "user")
+                return "messages[].images is only accepted on a user message";
+            Json parts = Json::array();
+            if (message.contains("content") && message["content"].is_string() &&
+                !message["content"].get_ref<const std::string&>().empty())
+                parts.push_back({{"type", "text"}, {"text", message["content"]}});
+            for (const auto& image : message["images"]) {
+                if (!image.is_string() || image.get_ref<const std::string&>().empty())
+                    return "messages[].images must be non-empty base64 strings";
+                parts.push_back({{"type", "image_url"},
+                                 {"image_url", {{"url", ollama_image_data_url(image)}}}});
+            }
+            message["content"] = std::move(parts);
+        }
+        if (message.contains("images"))
+            message.erase("images");
         if (role != "tool" && !pending.empty())
             return "missing tool result for an assistant call";
         if (message.contains("tool_calls") && !message["tool_calls"].is_null()) {
@@ -262,10 +288,8 @@ OllamaRequest parse_ollama_request(std::string_view body, OllamaRoute route) {
         if (requested(key, ""))
             return fail(std::string(key) + " is unsupported");
     }
-    for (const char* key : {"images", "context"}) {
-        if (requested(key, Json::array()))
-            return fail(std::string(key) + " is unsupported");
-    }
+    if (requested("context", Json::array()))
+        return fail("context is unsupported");
     for (const char* key : {"raw", "logprobs"}) {
         if (requested(key, false))
             return fail(std::string(key) + " is unsupported");
@@ -311,10 +335,34 @@ OllamaRequest parse_ollama_request(std::string_view body, OllamaRoute route) {
         }
         const bool has_prompt = input.contains("prompt") && input["prompt"].is_string() &&
                                 !input["prompt"].get_ref<const std::string&>().empty();
+        Json images = Json::array();
+        if (input.contains("images") && !input["images"].is_null()) {
+            if (!input["images"].is_array())
+                return fail("images must be an array");
+            images = input["images"];
+        }
         if (has_prompt) {
             if (input.contains("system") && input["system"].is_string())
                 messages.push_back({{"role", "system"}, {"content", input["system"]}});
-            messages.push_back({{"role", "user"}, {"content", input["prompt"]}});
+            Json user = {{"role", "user"}};
+            if (images.empty()) {
+                user["content"] = input["prompt"];
+            } else {
+                Json parts = Json::array();
+                const std::string& prompt = input["prompt"].get_ref<const std::string&>();
+                if (!prompt.empty())
+                    parts.push_back({{"type", "text"}, {"text", prompt}});
+                for (const auto& image : images) {
+                    if (!image.is_string() || image.get_ref<const std::string&>().empty())
+                        return fail("images must be non-empty base64 strings");
+                    parts.push_back({{"type", "image_url"},
+                                     {"image_url", {{"url", ollama_image_data_url(image)}}}});
+                }
+                user["content"] = std::move(parts);
+            }
+            messages.push_back(std::move(user));
+        } else if (!images.empty()) {
+            return fail("images requires a prompt");
         }
     }
     if (messages.empty()) {

@@ -6,22 +6,23 @@
 
 #include "ggml_d3d12_common.hlsli"
 
-uint scale_byte(uint i, uint4 hdr) {
-    uint w = (i < 4u) ? hdr.y : ((i < 8u) ? hdr.z : hdr.w);
-    return (w >> ((i & 3u) * 8u)) & 0xffu;
-}
-
-void get_scale_min_k4(uint j, uint4 hdr, out uint d, out uint m) {
-    if (j < 4u) {
-        d = scale_byte(j, hdr) & 63u;
-        m = scale_byte(j + 4u, hdr) & 63u;
-    } else {
-        uint a = scale_byte(j + 4u, hdr);
-        uint b = scale_byte(j - 4u, hdr);
-        uint c = scale_byte(j, hdr);
-        d = (a & 0xFu) | ((b >> 6) << 4);
-        m = (a >> 4) | ((c >> 6) << 4);
-    }
+// Constant shifts only: fxc /O2 miscompiles this unpack when the byte index is
+// a variable (2*il+1 was folded to a literal offset).
+void get_scale_min_k4_il(uint il, uint4 hdr,
+                         out uint sc1, out uint m1,
+                         out uint sc2, out uint m2) {
+    const uint sc_word = (il & 2u) != 0u
+        ? ((hdr.w & 0x0F0F0F0Fu) | ((hdr.y >> 2) & 0x30303030u))
+        : (hdr.y & 0x3F3F3F3Fu);
+    const uint m_word = (il & 2u) != 0u
+        ? (((hdr.w >> 4) & 0x0F0F0F0Fu) | ((hdr.z >> 2) & 0x30303030u))
+        : (hdr.z & 0x3F3F3F3Fu);
+    const uint sc_pair = (il & 1u) != 0u ? (sc_word >> 16) : sc_word;
+    const uint m_pair  = (il & 1u) != 0u ? (m_word  >> 16) : m_word;
+    sc1 = sc_pair & 0xFFu;
+    sc2 = (sc_pair >> 8) & 0xFFu;
+    m1  = m_pair  & 0xFFu;
+    m2  = (m_pair  >> 8) & 0xFFu;
 }
 
 [numthreads(NUM_THREADS, 1, 1)]
@@ -63,8 +64,7 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
             const float d = f16tof32(hdr.x & 0xffffu);
             const float dmin = f16tof32(hdr.x >> 16);
             uint sc1, m1, sc2, m2;
-            get_scale_min_k4(2u * il, hdr, sc1, m1);
-            get_scale_min_k4(2u * il + 1u, hdr, sc2, m2);
+            get_scale_min_k4_il(il, hdr, sc1, m1, sc2, m2);
 
             const uint q5lx = (q.x & 0x0F0F0F0Fu) | (((hm.x >> bit_lo) & 0x01010101u) << 4);
             const uint q5ly = (q.y & 0x0F0F0F0Fu) | (((hm.y >> bit_lo) & 0x01010101u) << 4);

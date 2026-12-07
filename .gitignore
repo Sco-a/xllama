@@ -21,6 +21,7 @@ models/
 !uwp/models/
 uwp/models/*
 !uwp/models/manifest.json
+!uwp/models/ministral-3-3b-reasoning-2512-q4km.json
 
 # Visual Studio
 .vs/

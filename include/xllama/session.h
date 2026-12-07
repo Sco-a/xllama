@@ -18,6 +18,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace xllama {
@@ -32,8 +33,14 @@ struct SessionParams {
     std::string model_path;   // same semantics as InferenceParams::model_path
     int n_ctx = kDefaultNCtx; // one home, inference_params.h (#171)
     int n_threads = 0;        // 0 = auto
-    int n_batch = 0;          // llama.cpp only; 0 = default (2048). Logical prefill batch.
-    int n_ubatch = 0;         // llama.cpp only; 0 = default (512). Physical prefill chunk.
+    // C4 (session_spec.h): n_batch is the LOGICAL prefill batch (tokens in one
+    // llama_decode); n_ubatch is the PHYSICAL chiplet (tokens in one submit).
+    // With FA GPU on the safe defaults are 256 / 64 and n_ctx 8192; with FA
+    // off, 0 / 0 keep the previous 2048 / 512 behaviour. Non-zero values must
+    // be in the C4 catalogues; make_context_params caps the effective chunk at
+    // 128 with FA, 64 without, so 512 tokens never enter one submit.
+    int n_batch = 0;  // llama.cpp only; 0 = default (2048)
+    int n_ubatch = 0; // llama.cpp only; 0 = default (512)
     Backend backend = Backend::Auto;
     int n_gpu_layers = 0; // llama.cpp only; 0 = CPU; > 0 = d3d12 backend (docs/gguf-gpu-decode.md)
 
@@ -70,6 +77,13 @@ struct SessionParams {
     // in that tail can still restore. Default on; set false (or
     // LocalState\hybrid-prefix-snapshots.txt = 0) to opt out.
     bool prefix_snapshots = true;
+
+    // P4: ask for the opt-in Pithos forward path. Session::create ORs this with
+    // LocalState\pithos-backend.flag, then gates on an LFM2.5 Q4_K_M GGUF with
+    // no projector and on a build that actually linked P3. Anything else keeps
+    // the ggml graph. Query pithos_backend()/pithos_backend_reason() on the
+    // result to know which path was chosen.
+    bool pithos_backend = false;
 };
 
 struct GenerateParams {
@@ -95,6 +109,19 @@ struct GenerateParams {
     // template's call markers). Each must tokenize to one token; others are
     // ignored, as llama-server does. Empty = no special token reaches the text.
     std::vector<std::string> preserved_tokens;
+
+    // Finite reasoning cap for this turn (reasoning_effort / thinking_budget).
+    // kReasoningBudgetUnset (-2, the default) leaves the model's own template
+    // in charge; 0 means the prompt already carries a closed thinking block;
+    // >0 arms the reasoning-budget sampler, which forces |reasoning_close_tag|
+    // once that many reasoning tokens have been produced. The tags are the
+    // template's own delimiters (ChatFormat::reasoning_open_tag / close).
+    int reasoning_budget = -2;
+    std::string reasoning_open_tag;
+    std::string reasoning_close_tag;
+    // True when the prompt already ends inside the reasoning block (the
+    // generation prefill opened it), so the budget sampler starts counting.
+    bool reasoning_open_prefilled = false;
 
     // A tool template's own grammar (ADR 0005). Empty `gbnf` = unconstrained.
     GrammarSpec grammar;
@@ -177,6 +204,39 @@ struct GenerateParams {
     }
 };
 
+struct Session;
+
+// P4/P3 contract. The forward port (src/bridge/pithos/pithos_forward.*) owns
+// the device, kernels, KV and logits; the Session owns admission, the chat
+// template, the snapshot format and the API surface. Kept deliberately small
+// so P3 can be dropped in without changing any caller. A build without
+// XLLAMA_USE_PITHOS gets the stub in session.cpp, which returns nullptr and
+// makes Session::create keep the ggml graph.
+namespace pithos {
+
+struct Forward {
+    virtual ~Forward() = default;
+    // Load weights from the resolved GGUF file. n_ctx/n_batch/n_ubatch are the
+    // C4-resolved values already used for admission; the forward may chunk
+    // prefill at its own physical tile but must honour n_ctx.
+    virtual bool load(const std::string& gguf_path, int n_ctx, int n_batch, int n_ubatch,
+                      std::string* err) = 0;
+    virtual InferenceResult generate(const GenerateParams& params) = 0;
+    virtual int count_tokens(const std::string& prompt) = 0;
+    // Persistence uses the same v1 blob as the ggml path (C6 sidecars work on
+    // both). A P3 implementation that cannot persist reports false and the
+    // caller falls back to a plain prefill, never a corrupt restore.
+    virtual bool save_state(const std::string& path, std::size_t max_bytes, std::string* err) = 0;
+    virtual bool load_state(const std::string& path, std::string* err) = 0;
+};
+
+// Defined by the P4 adapter when XLLAMA_USE_PITHOS is set; stubbed in
+// session.cpp otherwise. |base| supplies the tokenizer, sampler and snapshot
+// identity so the adapter never duplicates a chat template or a sampler chain.
+std::unique_ptr<Forward> make_forward(Session* base);
+
+} // namespace pithos
+
 // Session owns the loaded model and tokenizer.
 // Thread safety: generate() must not be called concurrently.
 struct Session {
@@ -206,6 +266,58 @@ struct Session {
         return m_kv_epoch;
     }
 
+    // P4: which forward path the resident session actually uses. "off" means
+    // the ggml graph, including every fallback (flag off, unsupported model,
+    // vision, no P3 linked, forward refused to load). The reason is a short
+    // operator-facing string, also logged as "pithos_backend=off reason=...".
+    bool pithos_backend() const {
+        return m_pithos_backend;
+    }
+    const std::string& pithos_backend_reason() const {
+        return m_pithos_reason;
+    }
+    // Set by Session::create before the session is handed to SessionHub.
+    void set_pithos_backend(bool on, std::string reason) {
+        m_pithos_backend = on;
+        m_pithos_reason = std::move(reason);
+    }
+
+    // P4 hooks used only by the Pithos adapter. The ggml path never calls them.
+    // Defaults are fail-closed: an adapter whose base does not implement a
+    // hook refuses the turn instead of inventing a tokenizer or a sampler.
+    virtual bool pithos_tokenize(const std::string& prompt, bool add_special,
+                                 std::vector<int32_t>* out) {
+        (void)prompt;
+        (void)add_special;
+        (void)out;
+        return false;
+    }
+    virtual int pithos_sample(const GenerateParams& params, const float* logits, int n_vocab) {
+        (void)params;
+        (void)logits;
+        (void)n_vocab;
+        return -1;
+    }
+    virtual bool pithos_detokenize(int32_t token, std::string* out) {
+        (void)token;
+        (void)out;
+        return false;
+    }
+    virtual std::string pithos_state_fingerprint() const {
+        return {};
+    }
+    virtual bool pithos_write_snapshot_manifest(const std::string& path, std::size_t bytes,
+                                                std::size_t tokens) {
+        (void)path;
+        (void)bytes;
+        (void)tokens;
+        return false;
+    }
+    virtual bool pithos_check_snapshot(const std::string& path) {
+        (void)path;
+        return true;
+    }
+
     // Token count for routing/heuristics (encode-only; no generation).
     virtual int count_tokens(const std::string& prompt) = 0;
 
@@ -219,6 +331,16 @@ struct Session {
     }
 
     virtual int context_length() const {
+        return 0;
+    }
+
+    // C4: sizes the resident llama.cpp context actually opened (0 until it is
+    // created, and 0 on the ORT backend). Surfaces that report configuration
+    // read these instead of re-parsing settings.json.
+    virtual int batch_size() const {
+        return 0;
+    }
+    virtual int ubatch_size() const {
         return 0;
     }
 
@@ -277,6 +399,8 @@ struct Session {
 
   private:
     uint64_t m_kv_epoch;
+    bool m_pithos_backend = false;
+    std::string m_pithos_reason = "ggml graph (Pithos not requested)";
 };
 
 } // namespace xllama

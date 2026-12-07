@@ -73,6 +73,8 @@ add_executable(xllama-tests
     test_api_discovery.cpp
     test_api_ollama.cpp
     test_reasoning_control.cpp
+    test_startup_progress.cpp
+    ../src/bridge/prefix_snapshot.cpp
     test_session_residency.cpp
     test_llama_patches.cpp
     test_thinking_split.cpp

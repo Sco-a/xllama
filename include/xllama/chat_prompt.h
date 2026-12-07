@@ -11,11 +11,24 @@
 
 namespace xllama {
 
-// Shared system prompts (UI default, LAN API empty-system fill, CLI --chat).
-inline constexpr const char kDefaultSystemPrompt[] = "You are a helpful AI assistant.";
-// Applied when catalogue role is "coding" and the user has not set a custom system.
-inline constexpr const char kCodingSystemPrompt[] =
-    "You are a concise coding assistant. Prefer correct, complete code and brief explanations.";
+// Default system prompt for chat models that do not carry a required format.
+inline constexpr const char kDefaultSystemPrompt[] =
+    "Você é a Sarah, uma assistente de IA criada pelo Alison. Responda em português brasileiro.";
+
+// Ministral 3 Reasoning requires the model card's SYSTEM_PROMPT.txt appended
+// to the custom prompt; the Instruct model does not. This is still one system
+// message; the card's text is the format contract the weights were trained on.
+inline constexpr const char kMistralReasoningSystem[] =
+    "Você é a Sarah, uma assistente de IA criada pelo Alison. Responda em português brasileiro.\n\n"
+    "# HOW YOU SHOULD THINK AND ANSWER\n\n"
+    "First draft your thinking process (inner monologue) until you arrive at a response. "
+    "Format your response using Markdown, and use LaTeX for any mathematical equations. "
+    "Write both your thoughts and the response in the same language as the input.\n\n"
+    "Your thinking process must follow the template below:[THINK]"
+    "Your thoughts or/and draft, like working through an exercise on scratch paper. "
+    "Be as casual and as long as you want until you are confident to generate the response "
+    "to the user.[/THINK]"
+    "Here, provide a self-contained response.";
 
 // True for catalogue ids or filenames that refer to a Qwen GGUF chat model.
 bool model_is_qwen(const std::string& model_id);
@@ -61,6 +74,21 @@ bool model_is_olmoe(const std::string& model_id);
 // True for SmolLM3 ids or filenames ("smollm3", "smol-lm3" or "smol_lm3",
 // case-insensitive, basename only).
 bool model_is_smollm3(const std::string& model_id);
+
+// True for SmolVLM ids or filenames ("smolvlm", case-insensitive, basename
+// only). SmolVLM shares SmolLM2's vocabulary but not the ChatML template: its
+// turns are "User: …<end_of_utterance>" and a bare "Assistant:" header.
+bool model_is_smolvlm(const std::string& model_id);
+
+// True for Mistral / Ministral GGUF ids and filenames (basename contains
+// "mistral" or "ministral", case-insensitive). Selects the Mistral-3 template
+// ([INST]/[SYSTEM_PROMPT] turns, square THINK reasoning, EOS closer).
+bool model_is_mistral(const std::string& model_id);
+
+// The one system text a request with no system message gets, for every model
+// and route. |model_id|, |coding| and |reasoning| stay in the signature for
+// the existing callers but no longer select a different prompt.
+std::string default_system_for(const std::string& model_id, bool coding, bool reasoning = true);
 
 // True for models that emit chain-of-thought inside <think>…</think> before the
 // user-visible answer (basename contains "thinking", e.g. lfm25-1.2b-thinking).
@@ -116,7 +144,17 @@ bool apply_stop_sequences(std::string& output, const std::vector<std::string>& s
 // a per-model generation suffix. Built via chat_format_for().
 // ---------------------------------------------------------------------------
 
-enum class ChatFormatKind { ChatML, Gemma, Llama3, Phi3, Granite, Olmoe, SmolLM3 };
+enum class ChatFormatKind {
+    ChatML,
+    Gemma,
+    Llama3,
+    Phi3,
+    Granite,
+    Olmoe,
+    SmolLM3,
+    SmolVLM,
+    Mistral
+};
 
 // How the system prompt is emitted.
 // - DedicatedTurn: its own turn (ChatML / Llama-3 / Gemma 4 system role).
@@ -172,9 +210,29 @@ struct ChatFormat {
     // the reply starts inside it. split_output, ThinkingStreamSplitter and
     // ReasoningTokenCounter read the reply after reasoning_prefill().
     bool reasoning_opened = false;
+    // The reasoning delimiters this template uses. Empty = the angle family
+    // (kThinkOpenTag / kThinkCloseTag); Mistral / Ministral set the square
+    // [THINK] / [/THINK] pair, which is also what it must preserve so the
+    // tokens reach the output text instead of being dropped as special.
+    std::string reasoning_open_tag;
+    std::string reasoning_close_tag;
     std::string_view reasoning_prefill() const {
-        return reasoning_opened ? kThinkOpenTag : std::string_view{};
+        if (!reasoning_opened)
+            return {};
+        return reasoning_open_tag.empty() ? std::string_view{kThinkOpenTag}
+                                          : std::string_view{reasoning_open_tag};
     }
+    std::string_view reasoning_close() const {
+        return reasoning_close_tag.empty() ? std::string_view{kThinkCloseTag}
+                                           : std::string_view{reasoning_close_tag};
+    }
+
+    // Special tokens the template emits as text (GenerateParams::
+    // preserved_tokens). Mistral / Ministral mark reasoning with [THINK] and
+    // [/THINK], which the tokenizer treats as special: without preserving
+    // them the decode loop drops them and the reply arrives as one undivided
+    // block. Empty = the model's specials stay dropped.
+    std::vector<std::string> preserved_tokens;
 
     // Full multi-turn prompt ending with the assistant generation header +
     // gen_suffix. History assistant headers also carry it when

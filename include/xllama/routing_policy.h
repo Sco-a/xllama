@@ -159,9 +159,9 @@ inline constexpr int max_prompt_tokens_for_n_ctx(int n_ctx) {
 }
 
 // Catalogue `role` field (ASCII, case-insensitive). Only "coding" is special
-// today: denser token estimate in the UI trimmer, and the LAN API empty-system
-// fill (kCodingSystemPrompt). The Settings system-prompt box is never rewritten
-// from this flag — that would be string-magic debt.
+// today: denser token estimate in the UI trimmer. The system prompt is one
+// text for every role (chat_prompt.h); the Settings box is never rewritten
+// from this flag.
 inline bool role_is_coding(std::string_view role) {
     if (role.size() != 6)
         return false;

@@ -21,7 +21,9 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
     const uint l = tid & 31u;
     const uint is = l >> 4;
     const uint row = X.Load(gid.y * 4u);
-    const uint bb = row * w_row_bytes + gid.x * 210u;
+    // nchunk is the row's block count here; 210 for GGUF, 212 when repacked.
+    const uint bstride = w_row_bytes / nchunk;
+    const uint bb = row * w_row_bytes + gid.x * bstride;
     const float d = f16tof32(ld16(bb + 208u));
     const uint qla = ld8(bb + 64u * v + l);
     const uint qlb = ld8(bb + 64u * v + l + 32u);

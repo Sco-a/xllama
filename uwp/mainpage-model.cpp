@@ -6,9 +6,72 @@
 
 #include "mainpage-internal.h"
 
+#ifdef XLLAMA_USE_LLAMA
+    #include "xllama/ggml_d3d12.h"
+#endif
+#include "xllama/startup_progress.h"
+
+#include <system_error>
+
 #ifdef XLLAMA_UWP
 
 namespace xllama {
+
+namespace {
+
+// Opt-in only. With no LocalState\startup-progress.flag the preload path below
+// is unchanged: api.flag and the synchronous SessionHub load keep their exact
+// behaviour (docs/10 §4 C3 gate).
+bool startup_progress_enabled() {
+    std::error_code ec;
+    const auto p = std::filesystem::path(local_wpath(L"startup-progress.flag"));
+    return std::filesystem::is_regular_file(p, ec) && !ec;
+}
+
+// Total bytes of the GGUF whose upload the phase covers. 0 => indeterminate UI.
+std::uint64_t gguf_weight_bytes(const std::string& model) {
+    std::error_code ec;
+    const auto p = std::filesystem::path(::xllama::resolve_model_path(model));
+    if (!std::filesystem::is_regular_file(p, ec) || ec)
+        return 0;
+    const auto n = std::filesystem::file_size(p, ec);
+    return ec ? 0 : static_cast<std::uint64_t>(n);
+}
+
+    #ifdef XLLAMA_USE_LLAMA
+// Verify, don't assume: "whole forward pass on the GPU" needs a registered
+// D3D12 device, offloaded layers, the GPU FLASH_ATTN kernel with offloaded KV,
+// and a measured submissions/call at or below the threshold. Runs on a worker
+// with a 30 s deadline; take_stats() is sampled only until the first real
+// graph call is seen, so a CPU-only session is never mislabelled.
+::xllama::GpuPathEvidence verify_gpu_path(const std::string& model) {
+    ::xllama::GpuPathEvidence ev;
+    const ::xllama::SessionParams sp = ::xllama::CatalogueSessionParams(model);
+    ev.backend = sp.n_gpu_layers > 0 ? "D3D12" : "CPU";
+    ev.gpu_layers = sp.n_gpu_layers;
+    ev.d3d12_device = ::ggml_backend_dev_by_name("D3D12") != nullptr;
+    ev.flash_attn_gpu = ::xllama::d3d12_flash_attn_enabled();
+    ev.kv_on_device = ev.flash_attn_gpu; // apply_gguf_gpu_context: offload_kqv
+    std::string mem_err;
+    if (const auto mem = ::xllama::Session::estimate_memory(sp, &mem_err)) {
+        ev.kv_mb = static_cast<std::size_t>(mem->host_context_mb);
+        ev.activations_mb = static_cast<std::size_t>(mem->host_compute_mb);
+    }
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    while (std::chrono::steady_clock::now() < deadline) {
+        ::xllama::D3d12PhaseStats stats{};
+        if (::xllama::ggml_d3d12_take_stats(&stats) && stats.calls > 0) {
+            ev.submissions_per_call =
+                static_cast<double>(stats.submissions) / static_cast<double>(stats.calls);
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    }
+    return ev;
+}
+    #endif
+
+} // namespace
 
 const std::vector<::xllama::ManifestEntry>& MainPageController::CachedManifest() const {
     if (!m_manifest_cached) {
@@ -231,7 +294,9 @@ fire_and_forget MainPageController::EnsureModelNamedAsync(std::wstring model_nam
             }
         }
 
-        // Check 2: model bundled in InstalledPath (MSIX)?
+        // Check 2: model bundled in InstalledPath (MSIX)? A bundled GGUF dir is
+        // loaded in place by resolve_model_path (read-only), so it is ready
+        // without the copy into LocalState that ORT bundles still need.
         auto pkg = winrt::Windows::ApplicationModel::Package::Current();
         std::wstring installed_model_dir =
             std::wstring(pkg.InstalledPath().c_str()) + L"\\models\\" + model_name;
@@ -239,6 +304,17 @@ fire_and_forget MainPageController::EnsureModelNamedAsync(std::wstring model_nam
             std::error_code ec;
             bool bundled = std::filesystem::exists(
                 std::filesystem::path(installed_model_dir) / L"genai_config.json", ec);
+            if (!bundled) {
+                for (const auto& f : std::filesystem::directory_iterator(installed_model_dir, ec)) {
+                    if (f.is_regular_file(ec) && f.path().extension() == L".gguf") {
+                        log_output("[xllama] EnsureModel: bundled GGUF '" +
+                                   ::xllama::wstring_to_utf8(model_name) +
+                                   "' loads in place; no LocalState copy or download\n");
+                        bundled = true;
+                        break;
+                    }
+                }
+            }
             if (!interrupted_usb && bundled) {
                 co_await resume_foreground(dispatcher);
                 if (set_app_ready) {
@@ -552,22 +628,69 @@ void MainPageController::PreloadSessionAsync() {
     if (model.empty())
         return;
     auto self = shared_from_this();
-    std::thread([self, model]() {
+    const bool report_startup = startup_progress_enabled();
+    const std::uint64_t weight_bytes = report_startup ? gguf_weight_bytes(model) : 0;
+    if (report_startup) {
+        auto& startup = ::xllama::startup_progress();
+        startup.enter(::xllama::StartupPhase::Weights);
+        startup.bytes(0, weight_bytes);
+        ::xllama::log_output(::xllama::format_startup_log(startup.snapshot()));
+    }
+    std::thread([self, model, report_startup, weight_bytes]() {
         auto& hub = ::xllama::session_hub();
         if (!::xllama::claim_session_preload(hub.preloading))
             return; // another preload owns the startup-wait state
         auto compute_permit = ::xllama::try_acquire_compute_job();
         if (!compute_permit) {
             hub.preloading.store(false, std::memory_order_release);
+            if (report_startup)
+                ::xllama::startup_progress().set_error("compute job busy during model load");
             return;
         }
+        bool loaded = false;
         try {
             std::lock_guard<std::mutex> hub_lk(hub.mtx);
             std::string err;
-            if (!self->EnsureSession(model, &err))
+            loaded = self->EnsureSession(model, &err);
+            if (!loaded) {
                 ::xllama::log_output(
                     ("[xllama] session preload failed (non-fatal): " + err + "\n").c_str());
+                if (report_startup)
+                    ::xllama::startup_progress().set_error("session preload failed");
+            } else if (report_startup) {
+                // The synchronous SessionHub load above is unchanged. The UI is
+                // driven from the atomic snapshot by a separate worker, so no
+                // XAML control is ever touched from this thread.
+                auto& startup = ::xllama::startup_progress();
+                startup.leave(); // weights
+                startup.bytes(weight_bytes, weight_bytes);
+                startup.enter(::xllama::StartupPhase::Context);
+                startup.leave();
+                startup.enter(::xllama::StartupPhase::FirstForward);
+                const ::xllama::SessionParams sp = ::xllama::CatalogueSessionParams(model);
+                startup.set_backend(sp.n_gpu_layers > 0 ? "D3D12" : "CPU");
+                ::xllama::log_output(::xllama::format_startup_log(startup.snapshot()));
+                // The C2 loading view reads startup_snapshot() from its own
+                // DispatcherTimer (c3-ui-contract.md). Publishing here never
+                // touches XAML, so the UI thread cannot be blocked by the load.
+                std::thread([model]() {
+    #ifdef XLLAMA_USE_LLAMA
+                    const auto evidence = verify_gpu_path(model);
+                    ::xllama::startup_progress().set_gpu_path(
+                        ::xllama::whole_forward_on_gpu(evidence));
+                    ::xllama::log_output(::xllama::format_gpu_path_log(evidence));
+    #endif
+                    auto& startup = ::xllama::startup_progress();
+                    if (startup.snapshot().phase != ::xllama::StartupPhase::Error) {
+                        startup.leave(); // first-forward
+                        startup.enter(::xllama::StartupPhase::ServerReady);
+                        ::xllama::log_output(::xllama::format_startup_log(startup.snapshot()));
+                    }
+                }).detach();
+            }
         } catch (...) {
+            if (report_startup)
+                ::xllama::startup_progress().set_error("session preload failed");
         }
         compute_permit.reset();
         hub.preloading.store(false, std::memory_order_release);

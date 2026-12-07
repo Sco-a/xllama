@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -31,10 +32,19 @@ namespace xllama {
 inline void llama_bridge_log(ggml_log_level level, const char* text, void*) noexcept {
     if (!text)
         return;
-    const bool keep = level == GGML_LOG_LEVEL_WARN || level == GGML_LOG_LEVEL_ERROR ||
-                      std::strstr(text, "buffer size") || std::strstr(text, "offload") ||
-                      std::strstr(text, "graph splits") || std::strstr(text, "D3D12") ||
-                      std::strstr(text, "Flash Attention");
+    // GGML_SCHED_DEBUG is set by LocalState\d3d12-sched-debug.txt. Keep its
+    // split headers and per-node lines (both D3D12 and CPU) so the log shows
+    // exactly which ops still break a GPU split.
+    const bool sched_debug = std::getenv("GGML_SCHED_DEBUG") != nullptr;
+    const bool keep =
+        level == GGML_LOG_LEVEL_WARN || level == GGML_LOG_LEVEL_ERROR ||
+        std::strstr(text, "buffer size") || std::strstr(text, "offload") ||
+        std::strstr(text, "graph splits") || std::strstr(text, "splits =") ||
+        std::strstr(text, "D3D12") || std::strstr(text, "Flash Attention") ||
+        std::strstr(text, "slice encoded") || std::strstr(text, "decoded (batch") ||
+        std::strstr(text, "MTMD_DEBUG") || std::strstr(text, "Token 0 (") ||
+        std::strstr(text, "Stats: mean=") ||
+        (sched_debug && (std::strstr(text, "## SPLIT") || std::strstr(text, "node #")));
     if (!keep)
         return;
     try {
@@ -117,7 +127,7 @@ inline int gguf_context_length(const std::string& path) {
 // offloaded: 0 when none were asked for or the device is unavailable, in
 // which case the model loads exactly as before (CPU, no GPU device listed).
 inline int apply_gguf_gpu_layers(int requested, llama_model_params& mparams,
-                                 const std::string& model_path) {
+                                 const std::string& model_path, bool allow_q8_tied_embd = false) {
     static ggml_backend_dev_t no_devices[] = {nullptr};
     mparams.n_gpu_layers = 0;
     mparams.devices = no_devices;
@@ -144,20 +154,39 @@ inline int apply_gguf_gpu_layers(int requested, llama_model_params& mparams,
     // input copy on the CPU and duplicate it into D3D12_Weights (244 MiB on
     // Coder-3B). Placing it in D3D12_Weights, where GET_ROWS also runs, leaves
     // one copy: the duplicate finds the original in the same buffer context.
+    // A vision model may also have a separate output.weight (SmolVLM Q8_0);
+    // place the untied token_embd there too so GET_ROWS stays on the GPU.
     ggml_type embd_type = GGML_TYPE_COUNT;
     bool has_output = true;
     if (gguf_embedding_info(model_path, &embd_type, &has_output) &&
-        d3d12_place_tied_embedding(embd_type, has_output)) {
+        (d3d12_place_tied_embedding(embd_type, has_output, allow_q8_tied_embd) ||
+         (allow_q8_tied_embd && d3d12_get_rows_type_supported(embd_type)))) {
         static llama_model_tensor_buft_override embd_on_gpu[] = {{"^token_embd\\.weight$", nullptr},
                                                                  {nullptr, nullptr}};
         embd_on_gpu[0].buft = ggml_d3d12_weights_buft();
         mparams.tensor_buft_overrides = embd_on_gpu;
-        log_output("[xllama] gguf gpu layers: tied token_embd in D3D12_Weights\n");
+        log_output(std::string("[xllama] gguf gpu layers: ") + (has_output ? "vision" : "tied") +
+                   " token_embd in D3D12_Weights\n");
+    }
+    if (allow_q8_tied_embd) {
+        // The SmolVLM LLM is Q8_0/F16: every immutable weight belongs in the
+        // DEFAULT heap, not the 0.4x-bandwidth D3D12_Host heap.
+        static llama_model_tensor_buft_override vision_all[] = {{".*", nullptr},
+                                                                {nullptr, nullptr}};
+        vision_all[0].buft = ggml_d3d12_weights_buft();
+        mparams.tensor_buft_overrides = vision_all;
+        log_output("[xllama] gguf gpu layers: vision weights in D3D12_Weights\n");
     }
     log_gguf_ws("after d3d12 init");
     log_output("[xllama] gguf gpu layers: " + std::to_string(requested) + " on D3D12\n");
     return requested;
 }
+
+// Draft depth used by the app and the bench when prompt lookup is on. Four
+// drafts is the smallest batch that hits the tiled GEMM (ncols >= 4), so a
+// verify costs one weight read instead of one per draft. The library default
+// (kSpecDraftKDefault) stays at 2 for the pure-function tests.
+inline constexpr int kGgufSpecDraftK = 8;
 
 // Most logits rows a context will request per ubatch, for n_outputs_max: one
 // for prefill and decode, 1 + draft for a prompt-lookup verify batch
@@ -167,24 +196,42 @@ inline int apply_gguf_gpu_layers(int requested, llama_model_params& mparams,
 inline uint32_t gguf_gpu_outputs_max(bool embeddings, bool prompt_lookup) {
     if (embeddings)
         return 0;
-    return 1u + (prompt_lookup ? static_cast<uint32_t>(kSpecDraftKDefault) : 0u);
+    return 1u + (prompt_lookup ? static_cast<uint32_t>(kGgufSpecDraftK) : 0u);
 }
 
-// KV cache and attention stay on the CPU in ordinary memory: the backend only
-// runs weight matmuls. Flash Attention AUTO would resolve to disabled here:
+// KV cache and attention stay on the CPU in ordinary memory unless the opt-in
+// D3D12 FLASH_ATTN kernel is on (d3d12-flash-attn.txt). Flash Attention AUTO
+// would otherwise resolve to disabled here:
 // llama.cpp compares each layer's device (D3D12) with the FA node's (the CPU,
 // beside the KV cache), and any mismatch turns FA off. The CPU supports FA and
 // the CPU-only path resolves AUTO to enabled, so the GPU path asks for it
 // explicitly and keeps the same attention (#310).
-// n_outputs_max also sizes the compute reserve: llama.cpp
-// reserves the prefill graph for that many logits rows (n_ubatch by default:
-// 512 x 151936 x 4 B = 297 MiB on Coder-3B), and on the GPU path the reserve
-// is a committed D3D12_Host buffer, where the CPU's malloc'd one only counts
-// the pages it touches (#309).
+// n_outputs_max sizes only the logits/sampling ROW reserve (llama-context.cpp
+// output_reserve), not the prefill graph's COLUMN count: sched_reserve reserves
+// the graph for n_ubatch tokens. At 1, text pays one logits row (~0.6 MiB on
+// Coder-3B) instead of n_batch rows (~1.2 GiB), and the matmuls still see all
+// n_ubatch columns. On the GPU path the output buffer is a committed
+// D3D12_Host allocation, so that saving is real working set (#309).
+// The D3D12 backend exports an optional greedy argmax through the registry.
+// Null when the backend lacks it; the caller falls back to the sampler chain.
+inline int (*d3d12_gpu_argmax_proc())(const float*, int) {
+    ggml_backend_dev_t dev = ggml_backend_dev_by_name("D3D12");
+    if (dev == nullptr)
+        return nullptr;
+    ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(dev);
+    if (reg == nullptr)
+        return nullptr;
+    return reinterpret_cast<int (*)(const float*, int)>(
+        ggml_backend_reg_get_proc_address(reg, "xllama_argmax"));
+}
+
 inline void apply_gguf_gpu_context(int applied_layers, llama_context_params& cparams,
                                    uint32_t outputs_max) {
     if (applied_layers > 0) {
-        cparams.offload_kqv = false;
+        // With the opt-in D3D12 FLASH_ATTN kernel the K/V cache must live in
+        // D3D12_Host so the shader can bind it by SRV. Everything else keeps
+        // KV on the CPU, as before.
+        cparams.offload_kqv = d3d12_flash_attn_enabled();
         if (cparams.flash_attn_type == LLAMA_FLASH_ATTN_TYPE_AUTO)
             cparams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
         if (outputs_max > 0)
