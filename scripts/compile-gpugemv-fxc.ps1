@@ -162,6 +162,9 @@ Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_argmax_f32.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_argmax_f32_dxil.h") `
     -Source "shaders/ggml_d3d12_argmax_f32.hlsl" `
     -Symbol "kGgmlD3d12ArgmaxF32Dxil"
+Compile-One -Hlsl (Join-Path $Shaders "gpubw_stream.hlsl") `
+    -Out (Join-Path $Generated "gpubw_stream_dxil.h") `
+    -Source "shaders/gpubw_stream.hlsl" -Symbol "kGpubwStreamDxil"
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_softmax_f32.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_softmax_f32_dxil.h") `
     -Source "shaders/ggml_d3d12_softmax_f32.hlsl" -Symbol "kGgmlD3d12SoftmaxF32Dxil" -FastMath
