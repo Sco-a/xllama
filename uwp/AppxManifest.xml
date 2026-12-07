@@ -23,7 +23,7 @@
     PhonePublisherId="00000000-0000-0000-0000-000000000000" />
 
   <Properties>
-    <DisplayName>xllama</DisplayName>
+    <DisplayName>Pithos</DisplayName>
     <PublisherDisplayName>Gianluca Mazza</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
   </Properties>
@@ -48,8 +48,8 @@
          whose wWinMain calls CoreApplication::Run(winrt::make<App>()). -->
     <Application Id="xllama" Executable="xllama.exe" EntryPoint="xllama.App">
       <uap:VisualElements
-        DisplayName="xllama"
-        Description="Local LLM inference for Xbox Series S and Series X"
+        DisplayName="Pithos"
+        Description="Ministral 3 inference on Xbox One with the Pithos frontend"
         BackgroundColor="#0E1116"
         Square150x150Logo="Assets\Square150x150Logo.png"
         Square44x44Logo="Assets\Square44x44Logo.png">
