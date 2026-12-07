@@ -85,6 +85,7 @@ add_executable(xllama-tests
     test_api_pull.cpp
     test_embedding.cpp
     test_autopilot.cpp
+    test_model_catalog.cpp
     test_speculative.cpp
     test_capture_probe.cpp
 )
