@@ -101,8 +101,9 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
             // Each qs byte holds LOW nibble of l and HIGH nibble of l+32.
             // sub indexes one 32-element half: bytes qi*8..qi*8+7 of chunk.
             const uint qs_off = 16u + chunk * 32u + qi * 8u;
-            const uint q0 = W.Load(bb + qs_off);
-            const uint q1 = W.Load(bb + qs_off + 4u);
+            const uint2 qq = W.Load2(bb + qs_off);
+            const uint q0 = qq.x;
+            const uint q1 = qq.y;
             [unroll]
             for (uint i = 0u; i < 8u; ++i) {
                 const uint wd = i < 4u ? q0 : q1;
@@ -116,9 +117,18 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
             const uint col = min(col0 + row_l, ncols - 1u);
             // k0 already contains sub*32, so do NOT add sub*32 again here.
             const uint xb = col * x_stride + (k0 + klocal) * 4u;
-            [unroll]
-            for (uint i = 0u; i < 8u; ++i)
-                sX[row_l][klocal + i] = asfloat(X.Load(xb + i * 4u));
+            // 16 B aligned (x_stride is K*4 and klocal is a multiple of 8),
+            // so two vector loads replace eight scalar ones.
+            const uint4 xv0 = X.Load4(xb);
+            const uint4 xv1 = X.Load4(xb + 16u);
+            sX[row_l][klocal + 0u] = asfloat(xv0.x);
+            sX[row_l][klocal + 1u] = asfloat(xv0.y);
+            sX[row_l][klocal + 2u] = asfloat(xv0.z);
+            sX[row_l][klocal + 3u] = asfloat(xv0.w);
+            sX[row_l][klocal + 4u] = asfloat(xv1.x);
+            sX[row_l][klocal + 5u] = asfloat(xv1.y);
+            sX[row_l][klocal + 6u] = asfloat(xv1.z);
+            sX[row_l][klocal + 7u] = asfloat(xv1.w);
         }
 
         GroupMemoryBarrierWithGroupSync();
