@@ -309,10 +309,11 @@ validate_spike() {
 		echo "spike: FAIL"
 		return 1
 	fi
-	local body
-	body=$(curl -sS -m 5 "${API_URL}/" || true)
-	echo "  GET / -> ${body}"
-	if grep -q '"status":"ok"' <<<"$body"; then
+	local body ui_code
+	ui_code=$(curl -sS -m 5 -o /dev/null -w '%{http_code}' "${API_URL}/" || true)
+	body=$(curl -sS -m 5 "${API_URL}/health" || true)
+	echo "  GET / -> ${ui_code} (web UI), GET /health -> ${body}"
+	if [[ "$ui_code" == "200" ]] && grep -q '"status":"ok"' <<<"$body"; then
 		echo "spike: PASS"
 		return 0
 	fi

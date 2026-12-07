@@ -22,6 +22,7 @@
 
     #include "inference-bridge.h"
     #include "model-downloader.h"
+    #include "webui_html.h"
     #include "xllama/api_activity.h"
     #include "xllama/api_connection.h"
     #include "xllama/api_discovery.h"
@@ -289,6 +290,17 @@ void write_response(StreamSocket const& socket, const char* status, const std::s
     // (handled separately in handle_connection).
     out += "\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n";
     out += json;
+    write_raw(socket, out);
+}
+
+// The web frontend (Pithos pages, embedded by tools/embed-web.py).
+void write_html(StreamSocket const& socket, const unsigned char* body, std::size_t size) {
+    std::string out = "HTTP/1.1 200 OK\r\n";
+    out += "Content-Type: text/html; charset=utf-8\r\nContent-Length: ";
+    out += std::to_string(size);
+    out += "\r\nCache-Control: no-cache\r\nAccess-Control-Allow-Origin: *\r\n";
+    out += "Connection: close\r\n\r\n";
+    out.append(reinterpret_cast<const char*>(body), size);
     write_raw(socket, out);
 }
 
@@ -3481,9 +3493,14 @@ void handle_connection(StreamSocket const& socket, uint64_t generation) {
             return;
         }
 
-        // Health probe (also the spike gate: curl http://<ip>:<port>/ -> 200).
-        if (req.method == "GET" &&
-            (req.path == "/" || req.path == "/health" || req.path == "/v1/health")) {
+        // Web frontend: the Pithos chat page, embedded at build time.
+        if (req.method == "GET" && (req.path == "/" || req.path == "/index.html")) {
+            write_html(socket, kWebUiIndexHtml, kWebUiIndexHtmlSize);
+            return;
+        }
+
+        // Health probe (also the spike gate: curl http://<ip>:<port>/health).
+        if (req.method == "GET" && (req.path == "/health" || req.path == "/v1/health")) {
             write_response(socket, "200 OK",
                            ::xllama::health_json(package_version(),
                                                  ::xllama::build_api_capabilities(),
