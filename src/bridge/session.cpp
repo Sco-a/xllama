@@ -1413,8 +1413,10 @@ class LlamaSession final : public Session {
         dlp.decode_start = t_decode0;
         // W2: seed + live history is m_kv_tokens (prefill already recorded above).
         dlp.prompt_lookup = m_prompt_lookup;
-        if (m_prompt_lookup)
+        if (m_prompt_lookup) {
             dlp.spec_k = kGgufSpecDraftK; // one tiled-GEMM verify per weight read
+            dlp.spec_n_gram = kGgufSpecNgram;
+        }
         dlp.token_history = &m_kv_tokens;
         dlp.watchdog = &wd;
         wd.enter_decode(n_predict_eff);

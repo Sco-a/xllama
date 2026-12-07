@@ -913,8 +913,10 @@ InferenceResult run_inference_llama(const InferenceParams& params) {
     dlp.echo_stdout = params.echo_stdout;
     dlp.decode_start = t_gen0;
     dlp.prompt_lookup = params.prompt_lookup;
-    if (params.prompt_lookup)
+    if (params.prompt_lookup) {
         dlp.spec_k = kGgufSpecDraftK; // one tiled-GEMM verify per weight read
+        dlp.spec_n_gram = kGgufSpecNgram;
+    }
     dlp.ignore_eog = params.ignore_eog;
     // Prefill has finished. Lookup can append directly to the prompt buffer.
     dlp.token_history = params.prompt_lookup ? &tokens : nullptr;

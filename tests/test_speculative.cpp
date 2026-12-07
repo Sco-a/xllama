@@ -105,3 +105,35 @@ TEST_CASE("spec: defaults are the pre-gate k=2 / n=2") {
     CHECK(a[0] == 9);
     CHECK(a[1] == 1);
 }
+
+TEST_CASE("spec: multigram prefers the longest matching suffix") {
+    // Trailing 4-gram [1,2,3,4] matched at 0, followed by [9,9]; the trailing
+    // 2-gram [3,4] has a closer match at 6, followed by [7,7]. The long match
+    // wins because it is more predictive.
+    const std::vector<int32_t> h = {1, 2, 3, 4, 9, 9, 3, 4, 7, 7, 1, 2, 3, 4};
+    auto d4 = prompt_lookup_draft_multigram(h, /*n_max=*/4, /*n_min=*/2, /*k_max=*/2);
+    REQUIRE(d4.size() == 2);
+    CHECK(d4[0] == 9);
+    CHECK(d4[1] == 9);
+    auto d2 = prompt_lookup_draft(h, 2, 2);
+    REQUIRE(d2.size() == 2);
+    CHECK(d2[0] == 7);
+}
+
+TEST_CASE("spec: multigram falls back when the long n-gram is absent") {
+    // [1,2,3,4] never repeats, but [3,4] does: fallback to n=2.
+    const std::vector<int32_t> h = {3, 4, 7, 7, 1, 2, 3, 4};
+    auto d = prompt_lookup_draft_multigram(h, 4, 2, 2);
+    REQUIRE(d.size() == 2);
+    CHECK(d[0] == 7);
+    CHECK(d[1] == 7);
+}
+
+TEST_CASE("spec: multigram with n_max == n_min is the plain lookup") {
+    const std::vector<int32_t> h = {100, 200, 10, 100, 200, 20, 100, 200};
+    CHECK(prompt_lookup_draft_multigram(h, 2, 2, 3) == prompt_lookup_draft(h, 2, 3));
+    CHECK(prompt_lookup_draft_multigram({}, 4, 2, 2).empty());
+    CHECK(prompt_lookup_draft_multigram({7, 8}, 4, 2, 2).empty());
+    // n_max below n_min clamps up instead of returning nothing usable.
+    CHECK(prompt_lookup_draft_multigram(h, 1, 2, 1) == prompt_lookup_draft(h, 2, 1));
+}

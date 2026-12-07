@@ -182,11 +182,15 @@ inline int apply_gguf_gpu_layers(int requested, llama_model_params& mparams,
     return requested;
 }
 
-// Draft depth used by the app and the bench when prompt lookup is on. Four
-// drafts is the smallest batch that hits the tiled GEMM (ncols >= 4), so a
-// verify costs one weight read instead of one per draft. The library default
-// (kSpecDraftKDefault) stays at 2 for the pure-function tests.
+// Draft depth used by the app and the bench when prompt lookup is on. Eight
+// drafts fit the n8 F32X tile, so a verify costs one weight read instead of
+// one per draft. The library default (kSpecDraftKDefault) stays at 2 for the
+// pure-function tests.
 inline constexpr int kGgufSpecDraftK = 8;
+
+// Longest n-gram the app tries first; the draft falls back to shorter n-grams
+// (kSpecNgramMin) when the long pattern never occurs earlier in the history.
+inline constexpr int kGgufSpecNgram = 4;
 
 // Most logits rows a context will request per ubatch, for n_outputs_max: one
 // for prefill and decode, 1 + draft for a prompt-lookup verify batch
