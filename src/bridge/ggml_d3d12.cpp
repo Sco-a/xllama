@@ -4603,6 +4603,20 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
         used = 0;
         return ok;
     };
+    // Debug: why a submission ended, so a small batch size can be traced to
+    // its trigger instead of guessed. Capped per process.
+    int flush_log = 0;
+    auto flush_r = [&](const char* why) -> bool {
+        if (!ops.empty() && flush_log < 300) {
+            ++flush_log;
+            char msg[192];
+            std::snprintf(msg, sizeof(msg),
+                          "[xllama] d3d12be: flush reason=%s ops=%zu first=%s last=%s\n", why,
+                          ops.size(), ops.front().node->name, ops.back().node->name);
+            log_output(msg);
+        }
+        return flush();
+    };
     for (const ggml_tensor* node : mm) {
         if (sc_skip.count(node))
             continue;
@@ -4673,7 +4687,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                     o.staged = false;
                 } else {
                     const std::size_t bytes = static_cast<std::size_t>(ggml_nbytes(x));
-                    if (used + bytes > g.xq_bytes && !flush())
+                    if (used + bytes > g.xq_bytes && !flush_r("xq-full"))
                         return GGML_STATUS_FAILED;
                     if (!ensure_xq(g, used + bytes))
                         return GGML_STATUS_FAILED;
@@ -4794,7 +4808,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 if (!second->buffer || second->buffer->buft == &kHostBuft)
                     return true;
                 const std::size_t bytes = static_cast<std::size_t>(ggml_nbytes(second));
-                if (used + bytes > g.xq_bytes && !flush())
+                if (used + bytes > g.xq_bytes && !flush_r("xq-full"))
                     return false;
                 if (!ensure_xq(g, used + bytes))
                     return false;
@@ -4948,7 +4962,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 o.staged = false;
             } else {
                 GGML_ASSERT(ggml_backend_buffer_is_host(a->buffer));
-                if (used + bytes > g.xq_bytes && !flush())
+                if (used + bytes > g.xq_bytes && !flush_r("xq-full"))
                     return GGML_STATUS_FAILED;
                 if (!ensure_xq(g, used + bytes))
                     return GGML_STATUS_FAILED;
@@ -4986,7 +5000,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             // A CPU copy of a GPU-produced broadcast operand would be stale
             // until its submission completes. Flush only this uncommon chain
             // before taking the stable host snapshot.
-            if (is_bcast && b_from_gpu && !flush())
+            if (is_bcast && b_from_gpu && !flush_r("bcast-b-gpu"))
                 return GGML_STATUS_FAILED;
             // Elementwise and softmax inputs are either D3D12_Host tensors the
             // GPU already produced in this command list (read in place after
@@ -5013,7 +5027,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             const std::size_t need =
                 ((abytes + 255) & ~std::size_t(255)) +
                 ((bbytes + 255) & ~std::size_t(255)) + (is_bcast ? 256 : 0);
-            if (need && used + need > g.xq_bytes && !flush())
+            if (need && used + need > g.xq_bytes && !flush_r("xq-full-need"))
                 return GGML_STATUS_FAILED;
             if (need && !ensure_xq(g, used + need))
                 return GGML_STATUS_FAILED;
@@ -5071,7 +5085,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 }
                 o.eps_bits = node->op == GGML_OP_ADD ? 1u : 0u;
                 const std::uint32_t packed = (o.sc_d & 0xffffu) | ((o.sc_e & 0xffffu) << 16);
-                if (used + sizeof(packed) > g.xq_bytes && !flush())
+                if (used + sizeof(packed) > g.xq_bytes && !flush_r("xq-full-params"))
                     return GGML_STATUS_FAILED;
                 if (!ensure_xq(g, used + sizeof(packed)))
                     return GGML_STATUS_FAILED;
@@ -5257,7 +5271,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             };
             const RopeTable* tab = find_table();
             if (used + need_bytes(tab != nullptr) > g.xq_bytes) {
-                if (!flush())
+                if (!flush_r("rope-table"))
                     return GGML_STATUS_FAILED;
                 tab = nullptr; // flush() dropped the staged tables
             }
@@ -5306,7 +5320,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 GGML_ASSERT(ggml_backend_buffer_is_host(a->buffer));
                 const std::size_t row = static_cast<std::size_t>(a->ne[0]) * sizeof(float);
                 const std::size_t bytes = row * static_cast<std::size_t>(a->ne[1]);
-                if (used + bytes > g.xq_bytes && !flush())
+                if (used + bytes > g.xq_bytes && !flush_r("xq-full"))
                     return GGML_STATUS_FAILED;
                 if (!ensure_xq(g, used + bytes))
                     return GGML_STATUS_FAILED;
@@ -5341,7 +5355,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
         if (node->op == GGML_OP_GET_ROWS) {
             // Row ids are tiny: stage them next to the quantized activations.
             const std::size_t bytes = static_cast<std::size_t>(x->ne[0]) * sizeof(std::int32_t);
-            if (used + bytes > g.xq_bytes && !flush())
+            if (used + bytes > g.xq_bytes && !flush_r("xq-full"))
                 return GGML_STATUS_FAILED;
             if (!ensure_xq(g, used + bytes))
                 return GGML_STATUS_FAILED;
@@ -5359,7 +5373,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             // One attention GEMM per submission: the 64x64 tile and the
             // 48 MiB kq keep it close to the fence deadline. NL-02 can keep
             // it inside the batch; submit_ops fences it on both sides.
-            if (!g.attn_noflush && !flush())
+            if (!g.attn_noflush && !flush_r("attn-fence"))
                 return GGML_STATUS_FAILED;
             Op o{node, 0, 0, true};
             o.attn_f32 = true;
@@ -5373,7 +5387,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             o.af_x2 = static_cast<std::uint32_t>(x->nb[2]);
             ops.push_back(o);
             produced.push_back(base_of(node));
-            if (!g.attn_noflush && !flush())
+            if (!g.attn_noflush && !flush_r("attn-fence"))
                 return GGML_STATUS_FAILED;
             continue;
         }
@@ -5387,7 +5401,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             if (x->buffer->buft == &kHostBuft) {
                 o.staged = false; // bind tensor_va(x) directly
             } else {
-                if (used + bytes > g.xq_bytes && !flush())
+                if (used + bytes > g.xq_bytes && !flush_r("xq-full"))
                     return GGML_STATUS_FAILED;
                 if (!ensure_xq(g, used + bytes))
                     return GGML_STATUS_FAILED;
@@ -5419,7 +5433,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
         const ggml_tensor* xb = base_of(x);
         for (const ggml_tensor* p : produced)
             if (p == xb) {
-                if (!flush())
+                if (!flush_r("matmul-dep"))
                     return GGML_STATUS_FAILED;
                 break;
             }
@@ -5434,7 +5448,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
         std::optional<D3d12QuantHit> q = done.find(qk, ncols);
         if (!q) {
             const std::size_t bytes = static_cast<std::size_t>(row) * ncols;
-            if (used + bytes > g.xq_bytes && !flush())
+            if (used + bytes > g.xq_bytes && !flush_r("xq-full"))
                 return GGML_STATUS_FAILED;
             if (!ensure_xq(g, used + bytes))
                 return GGML_STATUS_FAILED;
@@ -5453,7 +5467,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
         ops.push_back({node, q->off, q->row, true});
         produced.push_back(base_of(node));
     }
-    if (!flush())
+    if (!flush_r("end"))
         return GGML_STATUS_FAILED;
     // The D3D12_Host buffers are mapped, so the CPU can read what the GPU
     // wrote once the last submission is awaited. One line per broadcast op
