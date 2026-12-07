@@ -44,12 +44,17 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
 
     for (uint blk = ix; blk < nchunk; blk += IN_FLIGHT) {
         const uint xb = col * x_stride + (blk * 256u + e_lo) * 4u;
-        float xl[8], xh[8];
-        [unroll]
-        for (uint i = 0u; i < 8u; ++i) {
-            xl[i] = asfloat(X.Load(xb + i * 4u));
-            xh[i] = asfloat(X.Load(xb + 128u + i * 4u));
-        }
+        // xb is 32 B aligned (K is a multiple of 256), so the activation is
+        // read as four 16 B loads instead of sixteen scalar ones; /Od does not
+        // coalesce them for us.
+        const uint4 xl4a = X.Load4(xb);
+        const uint4 xl4b = X.Load4(xb + 16u);
+        const uint4 xh4a = X.Load4(xb + 128u);
+        const uint4 xh4b = X.Load4(xb + 144u);
+        const float xl[8] = {asfloat(xl4a.x), asfloat(xl4a.y), asfloat(xl4a.z), asfloat(xl4a.w),
+                            asfloat(xl4b.x), asfloat(xl4b.y), asfloat(xl4b.z), asfloat(xl4b.w)};
+        const float xh[8] = {asfloat(xh4a.x), asfloat(xh4a.y), asfloat(xh4a.z), asfloat(xh4a.w),
+                            asfloat(xh4b.x), asfloat(xh4b.y), asfloat(xh4b.z), asfloat(xh4b.w)};
 
         [unroll]
         for (uint r = 0; r < NUM_ROWS; ++r) {
