@@ -127,7 +127,11 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
         // them (and drop the clamp, which is identity for TILE=64) so /Od does
         // not recompute eight index expressions per k.
         const uint wr0 = ty * 4u;
-        const uint xc0 = tx * 4u;
+        // Columns are interleaved (tx + 16*lc) instead of contiguous
+        // (tx*4 + lc): with LDS stride 33 the contiguous form maps the 16
+        // threads of a wavefront onto 16 banks with two-way conflicts, the
+        // interleaved form onto 16 distinct banks.
+        const uint xc0 = tx;
         [unroll]
         for (uint k = 0u; k < K_TILE; ++k) {
             float wr[4];
@@ -137,7 +141,7 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
                 wr[lr] = sW[wr0 + lr][k];
             [unroll]
             for (uint lc = 0; lc < 4u; ++lc)
-                xc[lc] = sX[xc0 + lc][k];
+                xc[lc] = sX[xc0 + 16u * lc][k];
             [unroll]
             for (uint ar = 0; ar < 4u; ++ar) {
                 [unroll]
@@ -153,7 +157,7 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
         [unroll]
         for (uint sc = 0; sc < 4u; ++sc) {
             const uint row = row0 + ty * 4u + sr;
-            const uint col = col0 + tx * 4u + sc;
+            const uint col = col0 + tx + 16u * sc; // matches the interleaved read
             if (row < n && col < ncols)
                 Y[col * y_stride + row] = acc[sr][sc];
         }
