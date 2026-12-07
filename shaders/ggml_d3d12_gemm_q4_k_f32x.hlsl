@@ -78,50 +78,66 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
             acc[ai][aj] = 0.0f;
     }
 
-    for (uint k0 = 0u; k0 < k_dim; k0 += K_TILE) {
-        const uint blk = k0 >> 8;                 // k0 / 256
-        const uint sub = (k0 & 255u) >> 5;        // (k0 % 256) / 32, 0..7 = scale index
-        const uint chunk = sub >> 1;              // 64-element chunk, 0..3
-        const uint high = sub & 1u;               // low or high nibble half
-        const uint row_l = tid >> 2;              // 64 rows, 4 threads each
-        const uint qi = tid & 3u;                 // 8 k-values per thread
-        const uint klocal = qi * 8u;
+    const uint row_l = tid >> 2; // 64 rows, 4 threads each
+    const uint qi = tid & 3u;    // 8 k-values per thread
+    const uint klocal = qi * 8u;
+    const uint wrow = min(row0 + row_l, n - 1u);
+    const uint xcol = min(col0 + row_l, ncols - 1u);
 
-        // --- W tile: 8 dequantized weights for this row/quarter half --------
+    // Register prefetch: the next K tile's global loads are issued before
+    // this tile's compute, so their latency hides behind it instead of
+    // stalling the LDS barrier.
+    uint4 hdr_r;
+    uint2 q_r;
+    uint4 x_r0, x_r1;
+    {
+        const uint bb = wrow * w_row_bytes;
+        const uint xb = xcol * x_stride + klocal * 4u;
+        hdr_r = W.Load4(bb);
+        q_r = W.Load2(bb + 16u + qi * 8u);
+        x_r0 = X.Load4(xb);
+        x_r1 = X.Load4(xb + 16u);
+    }
+
+    for (uint k0 = 0u; k0 < k_dim; k0 += K_TILE) {
+        const uint sub = (k0 & 255u) >> 5; // (k0 % 256) / 32, 0..7 = scale index
+        const uint high = sub & 1u;        // low or high nibble half
+
+        GroupMemoryBarrierWithGroupSync(); // previous tile fully read from LDS
+
         {
-            const uint row = min(row0 + row_l, n - 1u);
-            const uint bb = row * w_row_bytes + blk * 144u;
-            const uint4 hdr = W.Load4(bb);
-            const float d = f16tof32(hdr.x & 0xffffu);
-            const float dmin = f16tof32(hdr.x >> 16);
+            const float d = f16tof32(hdr_r.x & 0xffffu);
+            const float dmin = f16tof32(hdr_r.x >> 16);
             uint sc, m;
-            get_scale_min_k4_sub(sub, hdr, sc, m);
+            get_scale_min_k4_sub(sub, hdr_r, sc, m);
             const float d1 = d * (float)sc;
             const float m1 = dmin * (float)m;
-            // Each qs byte holds LOW nibble of l and HIGH nibble of l+32.
-            // sub indexes one 32-element half: bytes qi*8..qi*8+7 of chunk.
-            const uint qs_off = 16u + chunk * 32u + qi * 8u;
-            const uint q0 = W.Load(bb + qs_off);
-            const uint q1 = W.Load(bb + qs_off + 4u);
             [unroll]
             for (uint i = 0u; i < 8u; ++i) {
-                const uint wd = i < 4u ? q0 : q1;
+                const uint wd = i < 4u ? q_r.x : q_r.y;
                 const uint nib = (wd >> ((i & 3u) * 8u + (high ? 4u : 0u))) & 0xFu;
                 sW[row_l][klocal + i] = d1 * (float)nib - m1;
             }
+            sX[row_l][klocal + 0u] = asfloat(x_r0.x);
+            sX[row_l][klocal + 1u] = asfloat(x_r0.y);
+            sX[row_l][klocal + 2u] = asfloat(x_r0.z);
+            sX[row_l][klocal + 3u] = asfloat(x_r0.w);
+            sX[row_l][klocal + 4u] = asfloat(x_r1.x);
+            sX[row_l][klocal + 5u] = asfloat(x_r1.y);
+            sX[row_l][klocal + 6u] = asfloat(x_r1.z);
+            sX[row_l][klocal + 7u] = asfloat(x_r1.w);
         }
 
-        // --- X tile: 8 raw F32 activations for this column/quarter half -----
-        {
-            const uint col = min(col0 + row_l, ncols - 1u);
-            // k0 already contains sub*32, so do NOT add sub*32 again here.
-            const uint xb = col * x_stride + (k0 + klocal) * 4u;
-            [unroll]
-            for (uint i = 0u; i < 8u; ++i)
-                sX[row_l][klocal + i] = asfloat(X.Load(xb + i * 4u));
-        }
+        GroupMemoryBarrierWithGroupSync(); // tile visible to every lane
 
-        GroupMemoryBarrierWithGroupSync();
+        if (k0 + K_TILE < k_dim) {
+            const uint nb = wrow * w_row_bytes + ((k0 + K_TILE) >> 8) * 144u;
+            const uint nx = xcol * x_stride + (k0 + K_TILE + klocal) * 4u;
+            hdr_r = W.Load4(nb);
+            q_r = W.Load2(nb + 16u + (((k0 + K_TILE) & 255u) >> 6) * 32u + qi * 8u);
+            x_r0 = X.Load4(nx);
+            x_r1 = X.Load4(nx + 16u);
+        }
 
         // The lane's four rows/columns are fixed for the whole K loop: hoist
         // them (and drop the clamp, which is identity for TILE=64) so /Od does
@@ -149,7 +165,6 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
                     acc[ar][ac] += wr[ar] * xc[ac];
             }
         }
-        GroupMemoryBarrierWithGroupSync();
     }
 
     [unroll]
