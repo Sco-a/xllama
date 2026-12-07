@@ -18,7 +18,7 @@
 // (run 2: lm_head K=1024 fell from 110 to 64 GB/s).
 // SV_GroupID.y is the activation column (prefill), y = 0 for decode.
 
-#define NUM_ROWS 8
+#define NUM_ROWS 4
 #ifndef NUM_THREADS
 #define NUM_THREADS 64
 #endif
