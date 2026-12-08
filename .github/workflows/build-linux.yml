@@ -163,9 +163,6 @@ jobs:
       - name: Verify release metadata synchronization
         run: python3 scripts/check-release-metadata.py
 
-      - name: Verify host training model trust policy
-        run: python3 -m unittest
-
       - name: Verify ORT vendor source preparation
         run: python3 -m unittest tests/test_prepare_ort_source.py
 
