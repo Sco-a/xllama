@@ -18,14 +18,9 @@
 #include <vector>
 
 // Backend availability — mirrors src/bridge/session.cpp. See the note there.
+// llama.cpp is the only inference backend of this fork.
 #if !defined(XLLAMA_USE_LLAMA)
-    #if defined(XLLAMA_LINUX) || !defined(XLLAMA_USE_ORT)
-        #define XLLAMA_USE_LLAMA 1
-    #endif
-#endif
-
-#if !defined(XLLAMA_USE_ORT) && !defined(XLLAMA_USE_LLAMA)
-    #error "no inference backend compiled (define XLLAMA_USE_ORT and/or XLLAMA_USE_LLAMA)"
+    #define XLLAMA_USE_LLAMA 1
 #endif
 
 namespace xllama {
@@ -658,27 +653,7 @@ InferenceResult run_inference_llama(const InferenceParams& params) {
 namespace xllama {
 
 InferenceResult run_inference(const InferenceParams& params) {
-#if defined(XLLAMA_USE_ORT) && defined(XLLAMA_USE_LLAMA)
-    // Layout-aware Auto (same helper as Session) so bench paths using bare
-    // model names from model.txt also dispatch correctly for GGUF layouts.
-    if (model_uses_llama_backend(params.model_path))
-        return detail::run_inference_llama(params);
-    if (!params.tensor_capture_dir.empty() || !params.tensor_capture_spec.empty()) {
-        InferenceResult res;
-        res.error_msg = "tensor capture is only available on the llama.cpp path";
-        return res;
-    }
-    return detail::run_inference_ort(params);
-#elif defined(XLLAMA_USE_ORT)
-    if (!params.tensor_capture_dir.empty() || !params.tensor_capture_spec.empty()) {
-        InferenceResult res;
-        res.error_msg = "tensor capture is only available on the llama.cpp path";
-        return res;
-    }
-    return detail::run_inference_ort(params);
-#else // XLLAMA_USE_LLAMA
     return detail::run_inference_llama(params);
-#endif
 }
 
 } // namespace xllama

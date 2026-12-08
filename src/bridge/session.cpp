@@ -30,19 +30,10 @@
 #include <optional>
 #include <string>
 
-// Backend availability. A build defines XLLAMA_USE_ORT when ORT GenAI is linked.
-// llama.cpp is available on Linux (always) and on the UWP llamacpp variant
-// (XllamaBackend=llamacpp → XLLAMA_USE_ORT undefined). The unified UWP build
-// defines BOTH explicitly; this shim derives the llama flag so exactly one path
-// matches every current single-backend build without touching the build files.
+// llama.cpp is the only inference backend of this fork (the ORT/DML lane is
+// no longer built), so the flag is derived unconditionally when absent.
 #if !defined(XLLAMA_USE_LLAMA)
-    #if defined(XLLAMA_LINUX) || !defined(XLLAMA_USE_ORT)
-        #define XLLAMA_USE_LLAMA 1
-    #endif
-#endif
-
-#if !defined(XLLAMA_USE_ORT) && !defined(XLLAMA_USE_LLAMA)
-    #error "no inference backend compiled (define XLLAMA_USE_ORT and/or XLLAMA_USE_LLAMA)"
+    #define XLLAMA_USE_LLAMA 1
 #endif
 
 namespace xllama {
@@ -2117,18 +2108,8 @@ void Session::touch_kv() {
 }
 
 Backend Session::backend_for(const SessionParams& sp) {
-#if defined(XLLAMA_USE_ORT) && defined(XLLAMA_USE_LLAMA)
-    if (sp.backend != Backend::Auto)
-        return sp.backend;
-    // Bare catalogue IDs can resolve to a directory containing a GGUF.
-    return model_uses_llama_backend(sp.model_path) ? Backend::LlamaCpp : Backend::OrtGenAI;
-#elif defined(XLLAMA_USE_ORT)
-    (void)sp;
-    return Backend::OrtGenAI;
-#else // XLLAMA_USE_LLAMA
     (void)sp;
     return Backend::LlamaCpp;
-#endif
 }
 
 std::optional<SessionMemory> Session::estimate_memory(const SessionParams& sp, std::string* err) {
@@ -2142,14 +2123,7 @@ std::optional<SessionMemory> Session::estimate_memory(const SessionParams& sp, s
 }
 
 std::unique_ptr<Session> Session::create(const SessionParams& sp, std::string* err) {
-#if defined(XLLAMA_USE_ORT) && defined(XLLAMA_USE_LLAMA)
-    return backend_for(sp) == Backend::LlamaCpp ? detail::create_llama(sp, err)
-                                                : detail::create_ort(sp, err);
-#elif defined(XLLAMA_USE_ORT)
-    return detail::create_ort(sp, err);
-#else // XLLAMA_USE_LLAMA
     return detail::create_llama(sp, err);
-#endif
 }
 
 SessionHub& session_hub() {
