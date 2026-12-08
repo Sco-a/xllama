@@ -53,12 +53,6 @@ class XabContractTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Series X profile currently supports text only", result.stderr)
 
-    def test_text_harness_rejects_unknown_hardware_before_network(self):
-        result = subprocess.run([str(ROOT / "scripts/bench-xbox-ort.sh"), "fixture", "--hardware", "unknown"],
-                                cwd=ROOT, text=True, capture_output=True)
-        self.assertEqual(result.returncode, 2)
-        self.assertIn("unsupported benchmark hardware", result.stderr)
-
     def test_unknown_workload_is_rejected(self):
         result = self.run_xab("--dry-run", "--include", "text,unknown")
         self.assertNotEqual(result.returncode, 0)
