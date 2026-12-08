@@ -311,7 +311,7 @@ TEST_CASE("ggml_d3d12: GPU-layer request maps to llama params") {
     // llama.cpp asserts when a batch asks for more outputs than n_outputs_max,
     // so the cap follows what the context will request: a prompt-lookup verify
     // batch reads 1 + draft rows, an embedding context every token.
-    CHECK(gguf_gpu_outputs_max(false, true) == 1u + kSpecDraftKDefault);
+    CHECK(gguf_gpu_outputs_max(false, true) == 1u + kGgufSpecDraftK);
     CHECK(gguf_gpu_outputs_max(true, false) == 0u);
     llama_context_params emb = llama_context_default_params();
     apply_gguf_gpu_context(28, emb, gguf_gpu_outputs_max(true, true));

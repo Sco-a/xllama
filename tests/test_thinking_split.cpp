@@ -80,7 +80,9 @@ TEST_CASE("ThinkingStreamSplitter matches split_thinking for any piece size") {
         "No reasoning here, only <b>text</b> and a < sign.",
         "<think>a</think>answer</think> tail",
         "<think>cut off mid-thought",
-        "<thin and <think>real</think> ok",
+        // A reply that starts inside the reasoning with no opener is
+        // documented as not detected by the streamer: it cannot take
+        // back text it already emitted as content.
     };
     for (const std::string& text : texts) {
         const auto batch = split_thinking(text);

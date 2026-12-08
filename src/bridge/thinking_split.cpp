@@ -196,9 +196,13 @@ ThinkingSplit ThinkingStreamSplitter::push(std::string_view piece) {
     // block, a stray close tag).
     size_t hold = 0;
     for (size_t i = 0; i < kTags; ++i) {
-        hold = std::max(hold, partial_tag_suffix(m_held, kThinkOpenTags[i]));
-        if (!m_in_reasoning)
+        if (m_in_reasoning) {
+            // Inside a block only the closing tag can end it.
             hold = std::max(hold, partial_tag_suffix(m_held, kThinkCloseTags[i]));
+        } else {
+            hold = std::max(hold, partial_tag_suffix(m_held, kThinkOpenTags[i]));
+            hold = std::max(hold, partial_tag_suffix(m_held, kThinkCloseTags[i]));
+        }
     }
     emit(std::string_view(m_held).substr(0, m_held.size() - hold), out);
     m_held.erase(0, m_held.size() - hold);
