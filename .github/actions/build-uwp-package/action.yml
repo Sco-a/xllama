@@ -175,38 +175,6 @@ runs:
           vendor/onnxruntime-genai-patched/win-x64 \
           vendor/onnxruntime-genai-patched/SHA256SUMS
 
-    - name: Install patched onnxruntime-genai.dll over NuGet
-      if: inputs.patched == 'true'
-      shell: pwsh
-      run: ./scripts/vendor-genai-dml-patch.ps1
-
-    - name: Install patched onnxruntime.dll over NuGet
-      if: inputs.patched == 'true'
-      shell: pwsh
-      run: ./scripts/vendor-ort-extdata-patch.ps1
-
-    - name: Verify both patched DLLs replaced the NuGet copies
-      if: inputs.patched == 'true'
-      shell: pwsh
-      run: |
-        $pkgs = ([xml](Get-Content uwp/packages.config)).packages.package
-        $genaiVer = ($pkgs | Where-Object { $_.id -eq "Microsoft.ML.OnnxRuntimeGenAI.DirectML" }).version
-        $ortVer   = ($pkgs | Where-Object { $_.id -eq "Microsoft.ML.OnnxRuntime.DirectML" }).version
-        $checks = @(
-          @{ vendor = "vendor/onnxruntime-genai-patched/win-x64/onnxruntime-genai.dll";
-             nuget  = "uwp/packages/Microsoft.ML.OnnxRuntimeGenAI.DirectML.$genaiVer/runtimes/win-x64/native/onnxruntime-genai.dll" },
-          @{ vendor = "vendor/onnxruntime-patched/win-x64/onnxruntime.dll";
-             nuget  = "uwp/packages/Microsoft.ML.OnnxRuntime.DirectML.$ortVer/runtimes/win-x64/native/onnxruntime.dll" }
-        )
-        foreach ($c in $checks) {
-          if (-not (Test-Path $c.vendor)) { Write-Error "patched DLL missing: $($c.vendor)"; exit 1 }
-          if (-not (Test-Path $c.nuget))  { Write-Error "NuGet DLL missing: $($c.nuget)"; exit 1 }
-          if ((Get-FileHash $c.vendor).Hash -ne (Get-FileHash $c.nuget).Hash) {
-            Write-Error "NuGet DLL is not the patched build: $($c.nuget)"; exit 1
-          }
-        }
-        Write-Host "Both patched DLLs match NuGet installs."
-
     - name: Cache D3D12 shader headers
       id: dxil-cache
       uses: actions/cache@v4
