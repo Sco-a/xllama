@@ -47,7 +47,7 @@ Two things random weights do change, and the gates handle both:
 | Builder      | [`scripts/make-shape-gguf.py`](../scripts/make-shape-gguf.py)                 |
 | Sweep spec   | [`bench/configs/shape-sweep.json`](../bench/configs/shape-sweep.json)         |
 | Unit tests   | [`tests/test_make_shape_gguf.py`](../tests/test_make_shape_gguf.py)           |
-| Console run  | [`scripts/bench-xbox-ort.sh`](../scripts/bench-xbox-ort.sh) (GGUF model dirs) |
+| Console run  | `bench-xbox-ort.sh (upstream)` (upstream) (GGUF model dirs) |
 | Model upload | `scripts/deploy.sh upload-dir`                                                |
 
 The builder writes an f16 GGUF with random weights (norms = 1), copies the
@@ -182,7 +182,7 @@ that keeps quality, or a model size where the per-layer cost dominates
    then per model:
 
    ```bash
-   ./scripts/bench-xbox-ort.sh <model> --threads 6 --runs 4 --n-predict 128 \
+   ./bench-xbox-ort.sh (upstream) <model> --threads 6 --runs 4 --n-predict 128 \
      --out bench/results/shape-gate.csv
    ```
 

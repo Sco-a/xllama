@@ -29,13 +29,13 @@ Rows 4–6 isolate the culprit exactly: everything previously blamed
 (GQA #91, MHA #94, driver metacommands, graph capture) was innocent — the
 garbage appeared "after attention" only because RMSNorm wraps every block.
 Host CPU-EP equivalence for every surgered variant vs its source model:
-NMSE ≤ 1.2e-05, top-10 overlap 1.00 (via `scripts/ort-prefill-logits.py`).
+NMSE ≤ 1.2e-05, top-10 overlap 1.00 (via `ort-prefill-logits.py (upstream)`).
 
 ## The fix
 
 ```bash
 # venv with onnx + numpy (e.g. ~/.cache/xllama-venvs/oga-builder)
-python scripts/decompose_attention.py -i model.onnx -o model-rmsfix.onnx \
+python decompose_attention.py (upstream) -i model.onnx -o model-rmsfix.onnx \
     --skip-attention --also-skipln
 ```
 
@@ -90,7 +90,7 @@ Source analysis (ORT v1.24.4): both `SimplifiedLayerNormalization` and
 
 Tooling: `uwp/op-repro.cpp` (`oprepro.flag` headless plain-ORT runner, CPU
 session vs DML session on the same payload, optimization level from
-`repro-opt.txt`), `scripts/make-op-repro.py` (single-op models, `--scale`),
+`repro-opt.txt`), `make-op-repro.py (upstream)` (single-op models, `--scale`),
 `scripts/make-chain-repro.py` (decoder-shaped 25-node stack),
 `scripts/validate-op-repro.sh` (per-variant driver).
 

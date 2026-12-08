@@ -327,7 +327,7 @@ line after `install-latest-build.sh --store`, (2) GGUF chat saved with a title,
 
 ## Benchmark evidence
 
-Use `scripts/bench-xbox-ort.sh` and the fixed prompts described in
+Use `bench-xbox-ort.sh (upstream)` and the fixed prompts described in
 [`bench/README.md`](../bench/README.md). A comparison row must come from one
 atomic CSV record; never combine the best prefill, decode and RAM values from
 different runs.
@@ -374,7 +374,7 @@ source ~/.config/xllama/xbox-env
 ./scripts/provision-models.sh <candidate> <peer>
 export XLLAMA_EXPECTED_PFN="$(./scripts/deploy.sh pfn)"
 for m in <candidate> <peer>; do
-  ./scripts/bench-xbox-ort.sh "$m" --hardware xbox-series-s --runs 4 --out bench/results/<date>-catalogue-gates.csv
+  ./bench-xbox-ort.sh (upstream) "$m" --hardware xbox-series-s --runs 4 --out bench/results/<date>-catalogue-gates.csv
 done
 # H9 goes through the LAN API: bench mode never binds the port.
 ./scripts/validate-api.sh spike

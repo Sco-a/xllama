@@ -22,13 +22,13 @@ Covers the plain-ORT diffusion sessions too.
 1. **Build the patched DLL** (CI, 1–3 h):
    `gh workflow run build-uwp-ort-patched.yml` — the lane now applies both the
    extdata patch and the metacommands opt-out via
-   `scripts/vendor-ort-extdata-patch.ps1 -Build`.
+   `vendor-ort-extdata-patch.ps1 (upstream) -Build`.
 2. **Deploy** the resulting build to the console (normal deploy flow; the
    patched `onnxruntime.dll` replaces the NuGet copy at packaging).
 3. **Switch the DML text model to the opt-out config**:
    ```bash
    source ~/.config/xllama/xbox-env
-   ./scripts/test-dml-config.sh --model smollm2-360m-dml-fp16 \
+   ./test-dml-config.sh (upstream) --model smollm2-360m-dml-fp16 \
        --config bench/configs/genai_config-dml-metacmd-off.json
    ```
 4. **Verdict** — logit parity on device:
@@ -37,7 +37,7 @@ Covers the plain-ORT diffusion sessions too.
    ```
    Read the `compare-logits.py` verdict (NMSE + top-token agreement), not just
    the exit code.
-5. **Restore** the original config: `./scripts/test-dml-config.sh --model smollm2-360m-dml-fp16 --restore`.
+5. **Restore** the original config: `./test-dml-config.sh (upstream) --model smollm2-360m-dml-fp16 --restore`.
 
 ## Outcomes
 

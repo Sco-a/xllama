@@ -19,7 +19,7 @@ Chat GPU inside XAML requires the **#2280** patched `onnxruntime-genai.dll`
 installs the hash-pinned DLL from `vendor-dlls-v1`. Local:
 
 ```powershell
-./scripts/vendor-genai-dml-patch.ps1   # install cached/vendor-dlls pin over NuGet
+./vendor-genai-dml-patch.ps1 (upstream)   # install cached/vendor-dlls pin over NuGet
 ./scripts/build-uwp.ps1 -PatchedGenAI -PatchedOrt
 ```
 
@@ -110,7 +110,7 @@ P=298/1000 (`phase13b-threadsbatch-{before,after}.csv`,
 }}]
 ```
 
-Swap without MSIX rebuild: [`scripts/test-dml-config.sh`](../scripts/test-dml-config.sh).
+Swap without MSIX rebuild: `test-dml-config.sh (upstream)` (upstream).
 
 Models must be **self-contained** `model.onnx` (< 2 GB merged) — run
 [`scripts/merge_onnx_external_data.py`](../scripts/merge_onnx_external_data.py) before upload.
@@ -184,7 +184,7 @@ ctest --test-dir build/linux-test --output-on-failure
 
 - Prompts: `bench/prompts/standard-512.txt`, `long-1k.txt`
 - 2+ runs; drop run 1; median runs 2–3
-- DML truth: `scripts/profile-dml-run.sh --gpu-sample` → `VERDICT: GPU`
+- DML truth: `profile-dml-run.sh (upstream) --gpu-sample` → `VERDICT: GPU`
 
 ## Obsolete assumptions (do not reuse)
 

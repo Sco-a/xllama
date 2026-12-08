@@ -330,7 +330,7 @@ columns run at ~3–5.5 µs per column at 1024 × 1024; the prefill gate is D2b'
 - **How to enable (experimental):**
   - `LocalState\gguf_gpu_layers.txt` with a layer count (`99` = all) for GUI and
     API sessions;
-  - `bench_gpu_layers.txt` via `scripts/bench-xbox-ort.sh --gpu-layers N`
+  - `bench_gpu_layers.txt` via `bench-xbox-ort.sh (upstream) --gpu-layers N`
     (host tag `-gN`, CSV `backend` = `d3d12`);
   - `xllama-cli --gpu-layers N` (no D3D12 on Linux → CPU).
   - `--ignore-eog` (`bench_ignore_eog.txt`, tag `-noeog`) decodes exactly

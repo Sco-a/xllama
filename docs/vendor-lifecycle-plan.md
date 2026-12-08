@@ -23,8 +23,8 @@ the official NuGet nuspec, plus one reviewed patch, before it builds.
 
 | Runtime            | Source pin (nuspec, checked 2026-11-27)           | Verifier                          |
 | ------------------ | ------------------------------------------------- | --------------------------------- |
-| ORT GenAI DirectML | `a30f479` (`<releaseNotes>`, branch `rel-0.14.1`) | `scripts/prepare_genai_source.py` |
-| ORT DirectML       | `2d92497` (`<repository commit=...>`)             | `scripts/prepare_ort_source.py`   |
+| ORT GenAI DirectML | `a30f479` (`<releaseNotes>`, branch `rel-0.14.1`) | `prepare_genai_source.py (upstream)` |
+| ORT DirectML       | `2d92497` (`<repository commit=...>`)             | `prepare_ort_source.py (upstream)`   |
 
 `github.com/microsoft/onnxruntime` and `github.com/microsoft/onnxruntime-genai`
 return 404 since about 2026-11-17 (xllama #646), so the default upstream fetch

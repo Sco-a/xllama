@@ -17,7 +17,7 @@ medians and ratios are in [`result.json`](result.json).
 | Console  | Xbox Series S, Developer Mode. The harness label is `xbox-series-s-declared`.                                                                       |
 | Package  | `GianlucaMazza.xllama_1.7.0.1667_x64__pj67f1fcj4n14` (CI run 44178650331, #490, `49ca4a3`). #493 is the host parser and does not change this build. |
 | Prompt   | `bench/prompts/long-1k.txt`, chat template applied. 1000 prompt tokens on both LFM files, 948 on Coder-3B. 128 generated (`--ignore-eog`).          |
-| Settings | `scripts/bench-xbox-ort.sh`, ctx 2048, 6 threads, `--runs 2` (run 1 dropped). GPU arms request 99 layers.                                           |
+| Settings | `bench-xbox-ort.sh (upstream)`, ctx 2048, 6 threads, `--runs 2` (run 1 dropped). GPU arms request 99 layers.                                           |
 | Knob     | `LocalState\d3d12-dispatch-timing.txt` deleted, or uploaded as the single line `1`.                                                                 |
 | Order    | Working-set pair first (knob deleted, `--gpu-layers 0` then `99`), then four alternating pairs per model, knob off then on.                         |
 | When     | 2026-11-18T10:57:16Z through 2026-11-18T11:23:27Z.                                                                                                  |
