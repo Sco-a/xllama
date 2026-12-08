@@ -1664,6 +1664,7 @@ class LlamaSession final : public Session {
     }
 
     bool load_state(const std::string& path, std::string* err) override {
+        log_output("[xllama] debug load_state enter (llama)");
         if (!ensure_ctx(err))
             return false;
         FILE* fp = open_state_file(path, "rb");
@@ -1878,6 +1879,7 @@ class PithosSession final : public Session {
         return m_forward->save_state(path, max_bytes, err);
     }
     bool load_state(const std::string& path, std::string* err) override {
+        log_output("[xllama] debug load_state enter (pithos)");
         const bool ok = m_forward->load_state(path, err);
         if (ok)
             touch_kv();
