@@ -20,10 +20,6 @@ inputs:
   build_revision:
     description: "MSIX version Revision (usually github.run_number)"
     required: true
-  bundle_vl:
-    description: "Bundle LFM2.5-VL-1.6B + mmproj inside the MSIX (llamacpp lane only)"
-    required: false
-    default: "false"
 
 runs:
   using: composite
@@ -122,42 +118,6 @@ runs:
       with:
         path: shaders/generated
         key: dxil-${{ runner.os }}-${{ hashFiles('shaders/**/*.hlsl', 'shaders/**/*.hlsli', 'scripts/compile-gpugemv-fxc.ps1') }}
-
-    - name: Cache bundled Reasoning vision projector
-      id: mmproj-cache
-      if: inputs.variant == 'llamacpp'
-      uses: actions/cache@v4
-      with:
-        path: uwp/models/ministral-3-3b-reasoning-2512-q4km/mmproj/mmproj-F16.gguf
-        key: mmproj-reasoning-2512-f16-5fd8c31b78596eba
-
-    - name: Download bundled Reasoning vision projector
-      if: inputs.variant == 'llamacpp' && steps.mmproj-cache.outputs.cache-hit != 'true'
-      shell: bash
-      run: |
-        set -euo pipefail
-        dest="uwp/models/ministral-3-3b-reasoning-2512-q4km/mmproj/mmproj-F16.gguf"
-        mkdir -p "$(dirname "$dest")"
-        url="https://huggingface.co/unsloth/Ministral-3-3B-Reasoning-2512-GGUF/resolve/main/mmproj-F16.gguf"
-        curl -L --fail --retry 3 --connect-timeout 30 --max-time 1800 "$url" -o "$dest"
-        ls -l "$dest"
-
-    - name: Verify bundled Reasoning vision projector
-      if: inputs.variant == 'llamacpp'
-      shell: bash
-      run: |
-        set -euo pipefail
-        dest="uwp/models/ministral-3-3b-reasoning-2512-q4km/mmproj/mmproj-F16.gguf"
-        echo "5fd8c31b78596ebad62db4482192d45eb6083db413c06b20a721fe42601e1c2e  $dest" | sha256sum -c -
-
-    - name: Add the bundled-vision Reasoning entry
-      if: inputs.variant == 'llamacpp'
-      shell: bash
-      run: |
-        set -euo pipefail
-        python scripts/inject-bundled-mmproj.py \
-          uwp/models/manifest.json \
-          uwp/models/ministral-3-3b-reasoning-2512-q4km.json
 
     - name: Build UWP package
       shell: pwsh
