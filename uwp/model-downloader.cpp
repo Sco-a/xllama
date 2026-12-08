@@ -937,8 +937,10 @@ std::vector<ManifestEntry> entries_from_catalog(const ModelCatalog& cat,
             std::error_code ec;
             const bool bundled = std::filesystem::exists(
                 std::filesystem::path(installed_path) / L"models" / e.name / e.mmproj, ec);
+            // The projector can come from another repository than the text
+            // GGUF, so its remote is the absolute TSV URL.
             if (!bundled)
-                e.files.push_back({e.mmproj, url_file_name(row.url), row.bytes,
+                e.files.push_back({e.mmproj, utf8_to_wstring(row.url), row.bytes,
                                    utf8_to_wstring(row.sha256), L"mmproj"});
             break;
         }
