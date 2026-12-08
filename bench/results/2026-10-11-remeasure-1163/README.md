@@ -2,7 +2,7 @@
 
 New data points on xllama `1.6.0.1163` (x64 MSIX, dev SKU, Xbox Series S). These are **not reproductions** of the original Jul 2026 rows (phases 2/6/7): the builds, the GGUF CPU-repack (#155, build 675) and the ORT/DirectML stack have all changed since then.
 
-- Harness: `scripts/bench-xbox-ort.sh` @ origin/main `05237cc`, with the `XLLAMA_EXPECTED_PFN` build guard set to the 1.6.0.1163 package.
+- Harness: `bench-xbox-ort.sh (upstream)` @ origin/main `05237cc`, with the `XLLAMA_EXPECTED_PFN` build guard set to the 1.6.0.1163 package.
 - Settings for every row: `--ctx 2048 --n-predict 512 --max-length 0` (derived), default prompt `bench/prompts/standard-512.txt` (298/280 tok after template), `--runs 4`. Run 1 is warmup and dropped; runs 2–4 are recorded with `run_index`.
 - CPU rows use `--threads 6`. The DML row has no `--threads` and the device genai_config is untouched.
 - Before each row, a read-only idle gate checked that the console had no other GPU workload (no foreign GPU process, all GPU engines ≤10%).

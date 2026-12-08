@@ -3,7 +3,7 @@
 New data points on xllama `1.7.0.1533` (x64 MSIX, dev SKU, Xbox Series S) for two catalogue rows that were still single-run. They are **not reproductions** of the July 2026 rows: the builds, the GGUF CPU repack (#155) and the ORT stack have changed since then.
 
 - Package: CI `xllama-appx` from run 43704605904, source `1334858` (squash-merged as `62db602`), MSIX SHA-256 `64efd48419b995944fbfc018f8998c3d1184ae44cb9d8c44678f94dcdea454ba`.
-- Harness: `scripts/bench-xbox-ort.sh` at `origin/main` `62db602`, with the `XLLAMA_EXPECTED_PFN` build guard set to the 1.7.0.1533 package and `--hardware xbox-series-s`. The host tag `xbox-series-s-declared` is an operator declaration. Device Portal `GET /api/os/info` reported `Xbox Series S` in the same session.
+- Harness: `bench-xbox-ort.sh (upstream)` at `origin/main` `62db602`, with the `XLLAMA_EXPECTED_PFN` build guard set to the 1.7.0.1533 package and `--hardware xbox-series-s`. The host tag `xbox-series-s-declared` is an operator declaration. Device Portal `GET /api/os/info` reported `Xbox Series S` in the same session.
 - Settings for every row: `--ctx 2048 --n-predict 512 --max-length 0` (derived), default prompt `bench/prompts/standard-512.txt`, `--runs 4`. Run 1 is warmup and dropped; runs 2–4 are recorded with `run_index`.
 - The Qwen row uses `--threads 6`. The SmolLM2-1.7B row has no `--threads`; the device `genai_config.json` is the shipped one.
 - Before each row the app was stopped and an idle gate read Device Portal `systemperf`: CPU load at most 10% and every GPU engine at most 10% (`logs/*-idle-gate.txt`).

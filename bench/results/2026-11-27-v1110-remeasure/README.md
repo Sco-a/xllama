@@ -9,7 +9,7 @@ re-measures the headline llama.cpp models on the v1.11.0 release package
 - Package: `xllama_1.11.0.2203_x64.msix`, CI `xllama-appx` from `build-uwp` run 46070519230 on
   main `ee6a718`, SHA-256 `ed6ac5a66a0d5925c7b6103dc27b73a9f320715b5eb2237c12464f12be2f5651`
   (the v1.11.0.0 release asset; record in `../2026-11-27-v1110-series-s-release/`).
-- Harness: `scripts/bench-xbox-ort.sh` at main `bc53c3d`, `XLLAMA_EXPECTED_PFN` set to the
+- Harness: `bench-xbox-ort.sh (upstream)` at main `bc53c3d`, `XLLAMA_EXPECTED_PFN` set to the
   1.11.0.2203 package, `--hardware xbox-series-s` (operator declaration; the release record's
   Device Portal `/api/os/info` reported `Xbox Series S` the same day).
 - Settings: `--threads 6 --runs 4 --max-length 0 --ignore-eog`, default prompt

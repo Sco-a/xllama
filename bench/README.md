@@ -187,7 +187,7 @@ new declared labels require deliberate claim selection after review.
 
 ```bash
 source ~/.config/xllama/xbox-env
-./scripts/bench-xbox-ort.sh smollm2-360m-cpu-int4 --hardware xbox-series-s --runs 3 --out bench/results/phase1-cpu.csv
+./bench-xbox-ort.sh (upstream) smollm2-360m-cpu-int4 --hardware xbox-series-s --runs 3 --out bench/results/phase1-cpu.csv
 ```
 
 `--threads N` swaps in `bench/configs/genai_config-threads-N.json`; `--gpu-sample`

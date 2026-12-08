@@ -60,9 +60,9 @@ PFN=$(./scripts/deploy.sh pfn)
   "$PFN" "" manifest.json
 # select granite40-h-tiny in the app so it fetches Q3_K_S from hf_base_url
 # 3 recorded runs at product n_ctx; CPU; compare with llama32-3b at the same prompt
-./scripts/bench-xbox-ort.sh granite40-h-tiny --hardware xbox-series-s --runs 4 --n-predict 96 \
+./bench-xbox-ort.sh (upstream) granite40-h-tiny --hardware xbox-series-s --runs 4 --n-predict 96 \
   --out bench/results/2026-11-24-granite40-h-tiny/t3-series-s.csv
-./scripts/bench-xbox-ort.sh llama32-3b --hardware xbox-series-s --runs 4 --n-predict 96 \
+./bench-xbox-ort.sh (upstream) llama32-3b --hardware xbox-series-s --runs 4 --n-predict 96 \
   --out bench/results/2026-11-24-granite40-h-tiny/t3-llama32-3b.csv
 ```
 

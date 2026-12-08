@@ -5,7 +5,7 @@ package (`2026-09-30-catalogue-gates.csv`). These are new data points on
 xllama `1.7.0.1563` (x64 MSIX, dev SKU, Xbox Series S).
 
 - Package: CI `xllama-appx` from run 43740925613, source `4d9b6d9` (PR #451 head, squash-merged as `06710d1`), MSIX SHA-256 `ba113340b3e3a919320aa39e2da66d29bed785dcb8d5325c1235a95da155a4e2`.
-- Harness: `scripts/bench-xbox-ort.sh` at `origin/main` `ca60882`, with the `XLLAMA_EXPECTED_PFN` build guard set to the 1.7.0.1563 package and `--hardware xbox-series-s`. The host tag `xbox-series-s-declared` is an operator declaration. Device Portal `GET /api/os/info` reported `Xbox Series S` in the same session.
+- Harness: `bench-xbox-ort.sh (upstream)` at `origin/main` `ca60882`, with the `XLLAMA_EXPECTED_PFN` build guard set to the 1.7.0.1563 package and `--hardware xbox-series-s`. The host tag `xbox-series-s-declared` is an operator declaration. Device Portal `GET /api/os/info` reported `Xbox Series S` in the same session.
 - Settings: `--ctx 2048 --n-predict 512 --max-length 0 --threads 6 --ignore-eog`, default prompt `bench/prompts/standard-512.txt` (298 prompt tokens), `--runs 4`. Run 1 is warmup and dropped; runs 2–4 are recorded with `run_index`.
 - Before each row the app was stopped and an idle gate read Device Portal `systemperf`: CPU load at most 10% and every GPU engine at most 10% (`logs/*-idle-gate.txt`).
 - No external power, ambient or thermal data was taken, so there is no sidecar. These rows are 3-run medians, not publication-grade headline measurements.

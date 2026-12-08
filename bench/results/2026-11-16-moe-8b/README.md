@@ -7,7 +7,7 @@ the H2 checkpoint re-measured, and the Q4_K_M file that the streamed path ran.
 - Package: CI `xllama-appx` from run 43889558933, `main` `568e883`, MSIX
   SHA-256 `f816bcbe4abbbf19051feb2c409ebd5275793287c00a090e48df8abfad0a4d61`,
   installed in place over the test packages (LocalState kept).
-- Harness: `scripts/bench-xbox-ort.sh` at `main`, `--hardware xbox-series-s
+- Harness: `bench-xbox-ort.sh (upstream)` at `main`, `--hardware xbox-series-s
 --threads 6 --runs 4 --n-predict 512 --ignore-eog --timeout 600`, default
   prompt `bench/prompts/standard-512.txt` (293 prompt tokens). Run 1 is warmup
   and dropped. The host tag is an operator declaration.
