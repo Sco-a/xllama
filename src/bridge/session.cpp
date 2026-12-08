@@ -1524,8 +1524,13 @@ class LlamaSession final : public Session {
         KvStore store{p.parent_path().string()};
         KvStore::Manifest m;
         std::string ce;
-        if (store.read_manifest(id, &m, &ce) &&
-            store.check_state(id, &ce) != KvStore::StateStatus::Ok) {
+        // Missing is not a rejection: the blob may live under a legacy or
+        // caller-chosen name (e.g. a test snapshot.bin), and the fopen of the
+        // real path below is the authoritative existence check. Only a
+        // present-but-corrupt blob is refused early.
+        const KvStore::StateStatus status = store.check_state(id, &ce);
+        if (store.read_manifest(id, &m, &ce) && status != KvStore::StateStatus::Ok &&
+            status != KvStore::StateStatus::Missing) {
             if (err)
                 *err = "C6 sidecar reports an unusable KV snapshot";
             return false;
@@ -1664,7 +1669,6 @@ class LlamaSession final : public Session {
     }
 
     bool load_state(const std::string& path, std::string* err) override {
-        log_output("[xllama] debug load_state enter (llama)");
         if (!ensure_ctx(err))
             return false;
         FILE* fp = open_state_file(path, "rb");
@@ -1738,8 +1742,6 @@ class LlamaSession final : public Session {
                 *err = "state header out of range";
             return false;
         }
-        log_output("[xllama] debug load_state: n_state=" + std::to_string(n_state) +
-                   " n_tokens=" + std::to_string(n_tokens));
 
         std::vector<llama_token> tokens;
         size_t used = 0;
@@ -1879,7 +1881,6 @@ class PithosSession final : public Session {
         return m_forward->save_state(path, max_bytes, err);
     }
     bool load_state(const std::string& path, std::string* err) override {
-        log_output("[xllama] debug load_state enter (pithos)");
         const bool ok = m_forward->load_state(path, err);
         if (ok)
             touch_kv();

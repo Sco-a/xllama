@@ -23,7 +23,6 @@ struct Payloads {
     bool injected = false;
     std::size_t live = 0, peak = 0, checkpoint_allocations = 0;
     std::array<std::pair<void*, std::size_t>, 4> blocks{};
-    int printed = 0;
 };
 thread_local Payloads* observing = nullptr;
 
@@ -35,10 +34,6 @@ void expect(bool ok, const std::string& why) {
 
 void* operator new(std::size_t bytes) {
     auto* sample = observing;
-    if (sample && bytes >= 256 && sample->printed < 20) {
-        std::fprintf(stderr, "[alloc] %zu\n", bytes);
-        ++sample->printed;
-    }
     const bool payload = sample && (bytes == sample->state || bytes == sample->checkpoint);
     if (payload && bytes == sample->refuse && !sample->injected) {
         sample->injected = true;
