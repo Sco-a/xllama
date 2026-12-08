@@ -85,38 +85,6 @@ Licence text: LICENSES/llama.cpp-LICENSE (submodule pin).
 Source: https://github.com/ggml-org/llama.cpp
 (shipped as a git submodule; static link into the UWP binary).
 
-## Microsoft ONNX Runtime (DirectML)
-
-Copyright (c) Microsoft Corporation
-Licensed under the MIT License.
-Licence text: LICENSES/onnxruntime-LICENSE (upstream v1.24.4).
-The onnxruntime.dll shipped by xllama is patched by xllama and is not an
-official build (patches/onnxruntime-extdata-appcontainer.patch).
-Package: `Microsoft.ML.OnnxRuntime.DirectML` (see `uwp/packages.config`).
-Shipping builds may overlay a patched `onnxruntime.dll` from the
-`vendor-dlls-v1` release (AppContainer external-data fixes) — hashes in
-`vendor/onnxruntime-patched/SHA256SUMS`.
-
-## Microsoft ONNX Runtime GenAI (DirectML)
-
-Copyright (c) Microsoft Corporation.
-Licensed under the MIT License.
-Licence text: LICENSES/onnxruntime-genai-LICENSE (upstream 0.14.1, a30f479).
-The onnxruntime-genai.dll shipped by xllama is patched by xllama and is not an
-official build (patches/onnxruntime-genai-2280-dml-fallback.patch).
-Package: `Microsoft.ML.OnnxRuntimeGenAI.DirectML` (see `uwp/packages.config`).
-Shipping builds may overlay a patched `onnxruntime-genai.dll` from
-`vendor-dlls-v1` (DML device fallback) — hashes in
-`vendor/onnxruntime-genai-patched/SHA256SUMS`.
-
-## Microsoft DirectML
-
-Copyright (c) Microsoft Corporation.
-Package: `Microsoft.AI.DirectML` (see `uwp/packages.config`).
-Licence text: LICENSES/DirectML-LICENSE.txt (NuGet 1.15.4 `LICENSE.txt`).
-Third-party notices: LICENSES/DirectML-ThirdPartyNotices.txt from the same
-package.
-
 ## Models (not in the MSIX)
 
 Default and catalogue models are downloaded at runtime from the project

@@ -19,16 +19,7 @@ MSBUILD_NS = "http://schemas.microsoft.com/developer/msbuild/2003"
 
 # (LICENSES/ filename, expected TargetPath inside the MSIX)
 PACKAGE_NOTICES = [
-    ("onnxruntime-LICENSE", r"licenses\onnxruntime-LICENSE"),
-    ("onnxruntime-ThirdPartyNotices.txt", r"licenses\onnxruntime-ThirdPartyNotices.txt"),
-    ("onnxruntime-genai-LICENSE", r"licenses\onnxruntime-genai-LICENSE"),
-    (
-        "onnxruntime-genai-ThirdPartyNotices.txt",
-        r"licenses\onnxruntime-genai-ThirdPartyNotices.txt",
-    ),
     ("llama.cpp-LICENSE", r"licenses\llama.cpp-LICENSE"),
-    ("DirectML-LICENSE.txt", r"licenses\DirectML-LICENSE.txt"),
-    ("DirectML-ThirdPartyNotices.txt", r"licenses\DirectML-ThirdPartyNotices.txt"),
 ]
 
 
@@ -85,21 +76,12 @@ class PackageNoticeTests(unittest.TestCase):
                     f"{filename} must always ship (no Condition)",
                 )
 
-    def test_onnx_and_llama_notices_are_mit(self) -> None:
-        for filename in (
-            "onnxruntime-LICENSE",
-            "onnxruntime-genai-LICENSE",
-            "llama.cpp-LICENSE",
-        ):
+    def test_llama_notice_is_mit(self) -> None:
+        for filename in ("llama.cpp-LICENSE",):
             with self.subTest(file=filename):
                 text = (LICENSES / filename).read_text(encoding="utf-8")
                 self.assertIn("MIT License", text)
                 self.assertIn("Permission is hereby granted", text)
-
-    def test_directml_notice_is_microsoft_redistributable(self) -> None:
-        text = (LICENSES / "DirectML-LICENSE.txt").read_text(encoding="utf-8-sig")
-        self.assertIn("MICROSOFT SOFTWARE LICENSE TERMS", text)
-        self.assertIn("DIRECTX MACHINE LEARNING", text)
 
     def test_pithos_mit_attribution_covers_code_not_weights(self) -> None:
         text = (ROOT / "NOTICE").read_text(encoding="utf-8")
