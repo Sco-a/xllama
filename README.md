@@ -217,7 +217,7 @@ The `onnxruntime.dll` and `onnxruntime-genai.dll` that xllama ships are
 patched by xllama and are not official builds. They are built from the
 open-source ONNX Runtime (1.24.4) and ONNX Runtime GenAI (0.14.1) sources with
 the patches in [`patches/`](patches/README.md), and pinned by SHA-256 in
-[`vendor/`](vendor/). Both projects are under the MIT License, Copyright (c)
+`vendor/`. Both projects are under the MIT License, Copyright (c)
 Microsoft Corporation. Their licence texts and third-party notices are in
 [LICENSES/](LICENSES/) and [NOTICE](NOTICE).
 

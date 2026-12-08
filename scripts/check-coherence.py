@@ -230,6 +230,7 @@ def main() -> int:
             err(f"packages.config {k}={pins.get(k)} expected {v}")
         else:
             good(f"pin {k}={v}")
+    rec = (ROOT / "docs/recommended-config.md").read_text(encoding="utf-8")
 
 
     # --- version ---
@@ -619,7 +620,6 @@ def main() -> int:
     # reports it as one gitlink entry with no path separator and it never reaches
     # this set. Adding it anyway is what the stale-exemption check below caught.)
     tree_exempt = {
-        "vendor",  # patched-DLL overlay, owned by vendor-lifecycle-plan.md
         ".github",  # CI, described in the workflows section instead of the tree
     }
     agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
