@@ -42,13 +42,13 @@ Two things random weights do change, and the gates handle both:
 
 ## Tooling
 
-| Piece        | Path                                                                          |
-| ------------ | ----------------------------------------------------------------------------- |
-| Builder      | [`scripts/make-shape-gguf.py`](../scripts/make-shape-gguf.py)                 |
-| Sweep spec   | [`bench/configs/shape-sweep.json`](../bench/configs/shape-sweep.json)         |
-| Unit tests   | [`tests/test_make_shape_gguf.py`](../tests/test_make_shape_gguf.py)           |
-| Console run  | `bench-xbox-ort.sh (upstream)` (upstream) (GGUF model dirs) |
-| Model upload | `scripts/deploy.sh upload-dir`                                                |
+| Piece        | Path                                                                  |
+| ------------ | --------------------------------------------------------------------- |
+| Builder      | [`scripts/make-shape-gguf.py`](../scripts/make-shape-gguf.py)         |
+| Sweep spec   | [`bench/configs/shape-sweep.json`](../bench/configs/shape-sweep.json) |
+| Unit tests   | [`tests/test_make_shape_gguf.py`](../tests/test_make_shape_gguf.py)   |
+| Console run  | `bench-xbox-ort.sh (upstream)` (upstream) (GGUF model dirs)           |
+| Model upload | `scripts/deploy.sh upload-dir`                                        |
 
 The builder writes an f16 GGUF with random weights (norms = 1), copies the
 tokenizer and chat template from a real LFM2 GGUF, then runs `llama-quantize`.

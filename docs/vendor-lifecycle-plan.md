@@ -21,8 +21,8 @@ builds.
 A source rebuild binds its checkout to the source commit Microsoft recorded in
 the official NuGet nuspec, plus one reviewed patch, before it builds.
 
-| Runtime            | Source pin (nuspec, checked 2026-11-27)           | Verifier                          |
-| ------------------ | ------------------------------------------------- | --------------------------------- |
+| Runtime            | Source pin (nuspec, checked 2026-11-27)           | Verifier                             |
+| ------------------ | ------------------------------------------------- | ------------------------------------ |
 | ORT GenAI DirectML | `a30f479` (`<releaseNotes>`, branch `rel-0.14.1`) | `prepare_genai_source.py (upstream)` |
 | ORT DirectML       | `2d92497` (`<repository commit=...>`)             | `prepare_ort_source.py (upstream)`   |
 
