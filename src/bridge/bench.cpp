@@ -172,9 +172,7 @@ void write_bench_csv(const InferenceParams& params, const InferenceResult& res,
     }
 
     // Which backend actually ran this model (unified builds dispatch at runtime).
-#if defined(XLLAMA_USE_ORT) && defined(XLLAMA_USE_LLAMA)
-    const bool is_llama = model_uses_llama_backend(params.model_path);
-#elif defined(XLLAMA_USE_LLAMA)
+#ifdef XLLAMA_USE_LLAMA
     const bool is_llama = true;
 #else
     const bool is_llama = false;
@@ -187,14 +185,6 @@ void write_bench_csv(const InferenceParams& params, const InferenceResult& res,
         host += "-stall";
 
     const char* backend = "cpu";
-#ifdef XLLAMA_USE_ORT
-    if (!is_llama) {
-        // Derive the EP label from the model directory name (convention:
-        // smollm2-<size>-<cpu|dml>-<int4|fp16>). gpu_mem_mb > 0 corroborates DML.
-        const bool is_dml = model_name.find("dml") != std::string::npos || res.gpu_mem_mb > 0;
-        backend = is_dml ? "ort-genai-dml" : "ort-genai-cpu";
-    }
-#endif
     if (is_llama)
         backend = res.gpu_layers > 0 ? "d3d12" : "cpu";
 

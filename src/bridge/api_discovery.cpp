@@ -53,9 +53,6 @@ ApiCapabilities build_api_capabilities() {
     caps.ollama_chat = true;       // /api/chat and /api/generate serve GGUF models
     caps.ollama_keep_alive = true; // session_residency.h: the console app wins
 #endif
-#ifdef XLLAMA_USE_ORT
-    caps.images = true;
-#endif
 #ifdef XLLAMA_USE_MTMD
     caps.vision = true;
 #endif
