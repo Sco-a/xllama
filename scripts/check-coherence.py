@@ -507,12 +507,15 @@ def main() -> int:
             r"src/bridge/([a-z_0-9]+\.cpp)", (ROOT / "CMakeLists.txt").read_text()
         )
     )
-    vcx_srcs = set(
-        re.findall(
-            r"src\\bridge\\([a-z_0-9]+\.cpp)",
-            (ROOT / "uwp/xllama.vcxproj").read_text(),
-        )
+    # A line guarded by Condition="Exists(...)" is a placeholder for a file
+    # that has not landed: it compiles nothing, so it needs no host twin
+    # (tests/test_package_notices.py checks those placeholders stay gated).
+    vcx_text = "\n".join(
+        line
+        for line in (ROOT / "uwp/xllama.vcxproj").read_text().splitlines()
+        if 'Condition="Exists' not in line
     )
+    vcx_srcs = set(re.findall(r"src\\bridge\\([a-z_0-9]+\.cpp)", vcx_text))
     missing_uwp = sorted(cmake_srcs - vcx_srcs - host_only)
     missing_host = sorted(vcx_srcs - cmake_srcs)
     for s in missing_uwp:
