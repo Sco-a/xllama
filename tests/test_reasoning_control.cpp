@@ -253,8 +253,12 @@ TEST_CASE("reasoning control: Mistral / Ministral square thinking") {
     // One system message: the custom text plus the official SYSTEM_PROMPT.txt.
     CHECK(std::string(kDefaultSystemPrompt) == "Você é a Sarah, uma assistente de IA criada pelo "
                                                "Alison. Responda em português brasileiro.");
-    CHECK(std::string(kMistralReasoningSystem)
-              .ends_with("[/THINK]Here, provide a self-contained response."));
+    // C++17: std::string::ends_with is C++20.
+    const std::string mistral_system = kMistralReasoningSystem;
+    const std::string mistral_tail = "[/THINK]Here, provide a self-contained response.";
+    CHECK(mistral_system.size() >= mistral_tail.size() &&
+          mistral_system.compare(mistral_system.size() - mistral_tail.size(), mistral_tail.size(),
+                                 mistral_tail) == 0);
     CHECK(default_system_for(id, false) == kMistralReasoningSystem);
     CHECK(default_system_for(id, true) == kMistralReasoningSystem);
     CHECK(default_system_for("ministral-3-3b-instruct-2512-q4km", false) == kDefaultSystemPrompt);
