@@ -1737,6 +1737,8 @@ class LlamaSession final : public Session {
                 *err = "state header out of range";
             return false;
         }
+        log_output("[xllama] debug load_state: n_state=" + std::to_string(n_state) +
+                   " n_tokens=" + std::to_string(n_tokens));
 
         std::vector<llama_token> tokens;
         size_t used = 0;
