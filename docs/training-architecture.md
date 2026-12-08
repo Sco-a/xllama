@@ -4,7 +4,7 @@
 > inventory, capability matrix, hybrid personalization loop. Module map of the
 > whole product: [architecture.md](architecture.md). AppContainer limits:
 > [uwp-constraints.md](uwp-constraints.md) §13. Host runner ops:
-> [`training/README.md`](../training/README.md).
+> `training/README.md` (upstream).
 
 **Currency:** 2026-07-20. Host PEFT marker job **PASS**. Lane B device train
 **available** — in-process ggml-opt partial FT (`src/bridge/device_train.cpp`);
@@ -223,7 +223,7 @@ Labels: `like` | `dislike` | `correction` (correction may include
 `preferred_assistant`). No auto-upload: samples stay in the AppContainer until
 the operator runs `training/host/pull_console_samples.sh`. The Phase 9 procedure
 and `from-console-samples` job live in
-[`training/README.md`](../training/README.md#hybrid-ops-phase-9-operator-loop).
+`training/README.md` (upstream, hybrid ops Phase 9 operator loop).
 
 ## 7. Lane C — serve trained weights
 
@@ -405,6 +405,6 @@ Protocol SSOT: [api-endpoint.md](api-endpoint.md).
 - [using-the-app.md](using-the-app.md) — Settings personalize UI
 - [api-endpoint.md](api-endpoint.md) — LAN prefs / training status
 - [uwp-constraints.md](uwp-constraints.md) §13
-- [training/README.md](../training/README.md)
+- `training/README.md` (upstream)
 - [ROADMAP.md](../ROADMAP.md) Phases 8–11; FloppyLM experimentation
 - [floppylm.md](floppylm.md) — FloppyLM is not an xllama engine (closed here 2026-10-01)

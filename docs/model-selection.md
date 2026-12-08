@@ -270,7 +270,7 @@ file should be named `model.gguf`: when a directory contains both base and
 adapter GGUFs, backend discovery deliberately prefers `model.gguf` over
 `adapter.gguf`. Runtime LoRA is supported only by the llama.cpp/GGUF backend;
 ORT GenAI ignores `SessionParams::lora_path`. For training and generated
-overrides, see [`training/README.md`](../training/README.md).
+overrides, see `training/README.md` (upstream).
 
 ## Publishing ORT model assets (models-v1) — logit-parity gate
 

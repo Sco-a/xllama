@@ -140,7 +140,7 @@ them here is orientation only.
 - Closed draft, history only: [PR #301](https://github.com/gianlucamazza/xllama/pull/301)
 - Boundary: [floppylm ADR 0012](https://github.com/gianlucamazza/floppylm/blob/main/docs/adr/0012-repo-boundaries.md)
 - Training pillar (shipped lanes A/B/C): [training-architecture.md](training-architecture.md)
-- Training ops: [`../training/README.md`](../training/README.md)
+- Training ops: `../training/README.md` (upstream)
 - Platform ceilings: [uwp-constraints.md](uwp-constraints.md) §13
 - Product intent: [positioning.md](positioning.md)
 - Checklist: [`../ROADMAP.md`](../ROADMAP.md)

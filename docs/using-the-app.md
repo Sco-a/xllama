@@ -261,7 +261,7 @@ tokenizer) is **downloaded automatically on the first Generate** from the
 model catalogue (the Developer Mode disk budget is 90 GB after raising it via Dev
 Home — see [uwp-constraints.md §9](uwp-constraints.md); free space if you have
 not raised it); Device Portal provisioning remains available as an
-alternative ([../diffusion/README.md](../diffusion/README.md)). Each
+alternative (`diffusion/README.md` in the upstream tree). Each
 generation writes
 `diffuse-out.png`, `diffuse-result.csv` (per-stage timings) and a live
 `diffuse-progress.txt`; no cleanup is needed between runs.

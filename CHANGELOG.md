@@ -386,7 +386,7 @@ acceleration baseline are in the tag; they do not change package inputs.
 - **Host training:** the CPU recipe uses an isolated Python 3.12 environment
   synchronized from a hash-locked dependency graph. System-package inheritance
   and an unpinned Torch fallback are rejected. Operator setup and qualification
-  scope are documented in [training/README.md](training/README.md).
+  scope are documented in `training/README.md` (upstream).
 
 - **Docs:** Current prose uses Microsoft's term Developer Mode in place of
   "Dev Mode". Peak working-set receipts that were written in MB now use MiB;

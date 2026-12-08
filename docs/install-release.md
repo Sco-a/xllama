@@ -252,7 +252,7 @@ For image generation, the SD-Turbo model (2.4 GB) is downloaded from the
 catalogue on the first **Generate** — mind the Developer Mode disk budget (~2.2–2.5 GB
 free by default, **expandable to 90 GB** via Dev Home → Manage Dev Storage; see
 [uwp-constraints.md §9](uwp-constraints.md)). Device Portal provisioning remains available
-([../diffusion/README.md](../diffusion/README.md), runbook §7).
+(`../diffusion/README.md` (upstream), runbook §7).
 
 ## Troubleshooting
 

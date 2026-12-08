@@ -69,7 +69,7 @@ format and adapter interchange; no runtime or UWP architecture change is propose
    distinguish host PEFT from on-device training. Update the canonical runbook,
    requirements and CI, then close #405 only with the qualified receipts.
 
-The [dated CPU qualification receipt](../../training/host/qualification-2026-11-08.json)
+The dated CPU qualification receipt (upstream)
 records the full first-party recipe, adapter/merge parity, GGUF marker A/B and
 new-artifact Series S checks. It also binds the official CPU wheel and its
 installed payload to the base-release advisory disposition. Earlier synthetic

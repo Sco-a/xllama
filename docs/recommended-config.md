@@ -167,7 +167,7 @@ Two caveats on that number, both live:
 | Steps       | `1` (SD-Turbo)                                              | —                            |
 | TAESD asset | `sd-turbo-fp16_taesd_vae_decoder_model.onnx` on `models-v1` | —                            |
 
-Export host-side: [`scripts/export-taesd-asset.sh`](../scripts/export-taesd-asset.sh).
+The host-side TAESD export helper was removed with the diffusion toolchain in this fork.
 
 `diffuse.flag` remains for **headless bench/WDP** only.
 

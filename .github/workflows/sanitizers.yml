@@ -20,8 +20,6 @@ on:
       - 'scripts/*cpu-smoke*.py'
       - 'scripts/check-sanitizer-build.py'
       - 'scripts/apply-llama-patches.sh'
-      - 'diffusion/golden_vectors.json'
-      - 'diffusion/clip_tokenizer/**'
       - 'uwp/models/manifest.json'
       - 'patches/**'
       - 'llama.cpp'

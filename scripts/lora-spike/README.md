@@ -2,7 +2,7 @@
 
 The host LoRA exploration pipeline moved to the **training pillar**:
 
-→ [`training/README.md`](../../training/README.md)
+→ `training/README.md` (upstream)
 
 ```bash
 ./training/host/run_job.sh training/jobs/smollm2-360m-marker.json

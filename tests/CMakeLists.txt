@@ -23,7 +23,6 @@ add_executable(xllama-tests
     test_kv_store.cpp
     ../uwp/chat-history.cpp
     test_chat_history.cpp
-    test_diffusion.cpp
     test_stability_attribution.cpp
     test_routing_policy.cpp
     test_cancel_policy.cpp
@@ -97,8 +96,6 @@ target_link_libraries(xllama-tests PRIVATE xllama doctest::doctest)
 target_include_directories(xllama-tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../llama.cpp/vendor)
 target_compile_definitions(xllama-tests PRIVATE
-    GOLDEN_JSON_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../diffusion/golden_vectors.json"
-    CLIP_TOKENIZER_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../diffusion/clip_tokenizer"
     PARITY_GOLDEN_BIN="${CMAKE_CURRENT_SOURCE_DIR}/golden/logits-smol-short.bin"
     LLAMA_TEMPLATES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../llama.cpp/models/templates"
     LLAMA_PATCHES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../patches"

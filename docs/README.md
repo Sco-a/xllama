@@ -31,7 +31,7 @@ The active consolidation program is [Engineering excellence execution — 2026-1
 | Training pillar (RE, capability matrix, lanes A/B/C, hybrid loop, Phase 11 in-app arc)                  | [training-architecture.md](./training-architecture.md)                                                                                                                                                                                                    |
 | FloppyLM (not an xllama engine; closed here 2026-10-01)                                                 | [floppylm.md](./floppylm.md)                                                                                                                                                                                                                              |
 | Community forks (what was taken, what was not, and why)                                                 | [community-forks.md](./community-forks.md)                                                                                                                                                                                                                |
-| Training ops (job JSON, host PEFT, device train CLI, pull samples)                                      | [`../training/README.md`](../training/README.md)                                                                                                                                                                                                          |
+| Training ops (job JSON, host PEFT, device train CLI, pull samples)                                      | `../training/README.md` (upstream)                                                                                                                                                                                                                        |
 | Console API/writer/KV validation outcomes                                                               | [`../bench/results/2026-09-28-console-api-validation.json`](../bench/results/2026-09-28-console-api-validation.json), linked from model inventory/runbooks                                                                                                |
 | Sideload warnings (Developer Mode, certificate, LAN, model licences)                                    | [before-you-sideload.md](./before-you-sideload.md)                                                                                                                                                                                                        |
 | Narrative design decisions (why Xbox, dual backend, session owner)                                      | [design-decisions.md](./design-decisions.md); accepted ADRs stay in [adr/](./adr/)                                                                                                                                                                        |
@@ -116,7 +116,7 @@ path checklist for discovery — descriptions are not repeated.
 [releases/v1.8.1.md](./releases/v1.8.1.md) ·
 [releases/v1.8.0.md](./releases/v1.8.0.md) ·
 [releases/v1.7.0.md](./releases/v1.7.0.md) ·
-[../training/README.md](../training/README.md) ·
+`../training/README.md` (upstream) ·
 [../bench/README.md](../bench/README.md)
 
 **Evidence / history:** [benchmarks.md](./benchmarks.md) ·
@@ -127,7 +127,7 @@ path checklist for discovery — descriptions are not repeated.
 [technical-report.md](./technical-report.md) (frozen v1.0) ·
 [phase1-runbook.md](./phase1-runbook.md) (compat redirect) ·
 [../CHANGELOG.md](../CHANGELOG.md) · [../ROADMAP.md](../ROADMAP.md) ·
-[../diffusion/README.md](../diffusion/README.md)
+`../diffusion/README.md` (upstream)
 
 **Audits:** [2026-09-30 excellence audit](audit/excellence/README.md) (dated findings and evidence, not a replacement for current contracts).
 

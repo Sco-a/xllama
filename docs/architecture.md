@@ -839,7 +839,7 @@ fixed deployment profile (`diffusion/prepare_console_profile.py`) proves
 nonzero Reshape targets before normalization for DirectML. Profile sidecars
 state the supported native input shapes even when dynamic annotations are
 retained to limit fusion. Qualification and known failed variants are described
-in [diffusion/README.md](../diffusion/README.md); no profile is promoted from a
+in diffusion/README.md (upstream); no profile is promoted from a
 CPU pass alone.
 
 A from-scratch C++ pipeline (`uwp/diffuse.cpp`, `diffusion/`): CLIP BPE tokenizer
@@ -906,7 +906,7 @@ on unified builds is **`lfm25-350m`** (`DefaultChatModelId()` in `MainPage.cpp`)
 First-class subsystem for **learning adapters and producing loadable weights**.
 **SSOT (RE inventory, capability matrix, hybrid loop):**
 [training-architecture.md](training-architecture.md). Platform facts:
-[uwp-constraints.md](uwp-constraints.md) §13. Ops: [`training/README.md`](../training/README.md).
+[uwp-constraints.md](uwp-constraints.md) §13. Ops: `training/README.md` (upstream).
 
 ```
 ┌─────────────────────────┐     artefacts      ┌──────────────────────────┐
@@ -1325,6 +1325,6 @@ Agent-oriented layout, including load-bearing headers:
 - LAN protocol → [api-endpoint.md](api-endpoint.md)
 - v1.0 narrative snapshot → [technical-report.md](technical-report.md)
 - **Training SSOT** → [training-architecture.md](training-architecture.md)
-- Training ops → [training/README.md](../training/README.md)
+- Training ops → training/README.md (upstream)
 - FloppyLM (not an engine in this repo) → [floppylm.md](floppylm.md)
 - Upstream PRs and closed issues → [upstream.md](upstream.md)
