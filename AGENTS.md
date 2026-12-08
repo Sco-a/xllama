@@ -238,6 +238,7 @@ uwp/                C++/WinRT app, LAN API, headless flags, AppxManifest, vcxpro
 training/           Job JSON, host PEFT, datasets
 tests/              doctest (test_*.cpp) plus a few unittest modules
 scripts/            Deploy, bench, validate, crossbuild, coherence
+tools/              Catalogue and frontend embedding helpers (gen-models-tsv, embed-web)
 docs/               SSOT map is docs/README.md
 shaders/            HLSL and generated DXIL for the GPU probes and the d3d12 backend
 bench/              Raw results and comparison policy

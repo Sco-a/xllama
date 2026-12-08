@@ -445,14 +445,11 @@
     <!-- C7 wiring for the Pithos-reuse workstreams (r67 §4). C3's
          startup_progress.h is header-only (c3-ui-contract.md), so only the
          header is listed; C6's prefix_snapshot.cpp is a static_assert-only TU
-         and is safe to compile in every lane. C1's api_auth helper has not
-         landed yet: Exists() keeps this project buildable until it does, and
-         the owning workstream must drop the Condition when it adds the file.
-         C2's request is in Plano/Agentes/OneS-GPU/50-CODE/c2-vcxproj-request.md
-         (outside this repo). -->
+         and is safe to compile in every lane. The C1 api_auth helper has not
+         landed; its conditional entries were dropped because a vcxproj line
+         for a missing file fails the host/UWP source-list coherence check. Add
+         them back, plain, together with the files. -->
     <ClCompile Include="..\src\bridge\prefix_snapshot.cpp" />
-    <ClCompile Include="..\src\bridge\api_auth.cpp" Condition="Exists('..\src\bridge\api_auth.cpp')" />
-    <ClInclude Include="..\include\xllama\api_auth.h" Condition="Exists('..\include\xllama\api_auth.h')" />
     <ClInclude Include="..\include\xllama\startup_progress.h" />
     <ClCompile Include="..\src\bridge\thinking_split.cpp" />
     <ClCompile Include="..\src\bridge\tool_budget.cpp" />
