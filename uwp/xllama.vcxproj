@@ -47,7 +47,10 @@
     <!-- The sources gate on `#ifdef XLLAMA_USE_ORT` / `#ifdef XLLAMA_USE_LLAMA`
          (not #if), so each macro must be ABSENT — not 0 — when its backend is off.
          ort: ORT only. llamacpp: llama only. unified: BOTH (runtime dispatch). -->
-    <XllamaOrtDefine Condition="'$(XllamaBackend)' != 'llamacpp'">XLLAMA_USE_ORT=1;</XllamaOrtDefine>
+    <!-- This fork runs the llama.cpp backend only: the ORT/DML lane is not
+         built even in the unified variant. The sources stay behind
+         #ifdef XLLAMA_USE_ORT, so re-enabling is a one-line change. -->
+    <XllamaOrtDefine></XllamaOrtDefine>
     <XllamaLlamaDefine Condition="'$(XllamaBackend)' == 'llamacpp' or '$(XllamaBackend)' == 'unified'">XLLAMA_USE_LLAMA=1;</XllamaLlamaDefine>
     <!-- Lane B in-process training rides on the llama.cpp backend (ggml-opt). -->
     <XllamaDeviceTrainDefine Condition="'$(XllamaBackend)' == 'llamacpp' or '$(XllamaBackend)' == 'unified'">XLLAMA_DEVICE_TRAIN=1;</XllamaDeviceTrainDefine>
