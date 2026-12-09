@@ -10,9 +10,8 @@
 //   c[6]=nchunk=k_dim/256, c[7]=0.
 // Dispatch(ceil(n/64), ceil(ncols/64), 1).
 //
-// K_TILE=16 with LDS stride 17: two 64x17 f32 matrices are 8704 B total, so
-// three workgroups fit in one GCN2 CU's 32 KB of LDS (the 32-wide tile at
-// 16896 B allowed only one). Stride 17 is coprime with the 32 LDS banks,
+// K_TILE=32 with LDS stride 33: two 64x33 f32 matrices are 16896 B total, so
+// three workgroups fit per CU. Stride 33 is coprime with the 32 LDS banks,
 // avoiding the 16-way conflict of the stride-64/64-wide variant.
 // q4_K sub-block index is sub = (k0 % 256)/32 (0..7): chunk = sub>>1 (NOT
 // sub/4) and the quarter base is 0 for even sub, 2 for odd sub. The scale
@@ -38,8 +37,8 @@ RWByteAddressBuffer X : register(u1);
 RWStructuredBuffer<float> Y : register(u0);
 
 #define TILE 64u
-#define K_TILE 16u
-#define LDS_STRIDE 17u
+#define K_TILE 32u
+#define LDS_STRIDE 33u
 
 groupshared float sW[TILE][LDS_STRIDE];
 groupshared float sX[TILE][LDS_STRIDE];
@@ -84,15 +83,11 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
         const uint sub = (k0 & 255u) >> 5;        // (k0 % 256) / 32, 0..7 = scale index
         const uint chunk = sub >> 1;              // 64-element chunk, 0..3
         const uint high = sub & 1u;               // low or high nibble half
-        // K_TILE=16 covers half of a 32-wide sub-block: its elements are the
-        // low (half16=0) or second (half16=1) 16 bytes of the chunk, in the
-        // sub's nibble half chosen by `high`.
-        const uint half16 = (k0 >> 4) & 1u;
         const uint row_l = tid >> 2;              // 64 rows, 4 threads each
-        const uint qi = tid & 3u;                 // 4 k-values per thread
-        const uint klocal = qi * 4u;
+        const uint qi = tid & 3u;                 // 8 k-values per thread
+        const uint klocal = qi * 8u;
 
-        // --- W tile: 4 dequantized weights for this row/quarter half --------
+        // --- W tile: 8 dequantized weights for this row/quarter half --------
         {
             const uint row = min(row0 + row_l, n - 1u);
             const uint bb = row * w_row_bytes + blk * 144u;
@@ -104,24 +99,25 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
             const float d1 = d * (float)sc;
             const float m1 = dmin * (float)m;
             // Each qs byte holds LOW nibble of l and HIGH nibble of l+32.
-            // This 16-wide tile takes bytes half16*16 + qi*4 .. +3 of the
-            // chunk, four consecutive values in the sub's nibble half.
-            const uint qs_off = 16u + chunk * 32u + half16 * 16u + qi * 4u;
+            // sub indexes one 32-element half: bytes qi*8..qi*8+7 of chunk.
+            const uint qs_off = 16u + chunk * 32u + qi * 8u;
             const uint q0 = W.Load(bb + qs_off);
+            const uint q1 = W.Load(bb + qs_off + 4u);
             [unroll]
-            for (uint i = 0u; i < 4u; ++i) {
-                const uint nib = (q0 >> (i * 8u + (high ? 4u : 0u))) & 0xFu;
+            for (uint i = 0u; i < 8u; ++i) {
+                const uint wd = i < 4u ? q0 : q1;
+                const uint nib = (wd >> ((i & 3u) * 8u + (high ? 4u : 0u))) & 0xFu;
                 sW[row_l][klocal + i] = d1 * (float)nib - m1;
             }
         }
 
-        // --- X tile: 4 raw F32 activations for this column/quarter half -----
+        // --- X tile: 8 raw F32 activations for this column/quarter half -----
         {
             const uint col = min(col0 + row_l, ncols - 1u);
             // k0 already contains sub*32, so do NOT add sub*32 again here.
             const uint xb = col * x_stride + (k0 + klocal) * 4u;
             [unroll]
-            for (uint i = 0u; i < 4u; ++i)
+            for (uint i = 0u; i < 8u; ++i)
                 sX[row_l][klocal + i] = asfloat(X.Load(xb + i * 4u));
         }
 
