@@ -1,5 +1,9 @@
 # External ONNX data on Xbox AppContainer
 
+> **Historical (upstream xllama):** this fork removed the ORT/DML lane,
+> the patched vendor DLLs and the diffusion toolchain. Kept as evidence
+> of the upstream design; not built, shipped or indexed by this fork.
+
 Current operational note for the patched ORT external-data path. The original
 fp16-GPU feasibility campaign is complete; historical experiments remain in Git
 history and `CHANGELOG.md`.
@@ -42,7 +46,7 @@ Track the decision in [vendor-lifecycle-plan.md](vendor-lifecycle-plan.md) and
 check current package versions with:
 
 ```bash
-./scripts/check-vendor-nuget-status.sh
+./check-vendor-nuget-status.sh (upstream)
 ```
 
 Do not reopen the >2 GB fp16-on-GPU campaign without a materially larger measured

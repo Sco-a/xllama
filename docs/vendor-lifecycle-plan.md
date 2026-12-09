@@ -1,5 +1,9 @@
 # Vendor runtime lifecycle
 
+> **Historical (upstream xllama):** this fork removed the ORT/DML lane,
+> the patched vendor DLLs and the diffusion toolchain. Kept as evidence
+> of the upstream design; not built, shipped or indexed by this fork.
+
 Active removal conditions for the two patched runtime DLLs shipped by the
 unified UWP package. Completed release and demo work belongs in `CHANGELOG.md`.
 
@@ -59,7 +63,7 @@ console acceptance, keep the existing DLLs and `SHA256SUMS`.
 ## Refresh procedure
 
 ```bash
-./scripts/check-vendor-nuget-status.sh
+./check-vendor-nuget-status.sh (upstream)
 ```
 
 When a newer package appears:
