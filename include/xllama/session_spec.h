@@ -29,11 +29,13 @@ namespace context_batch {
 
 // Safe defaults when the D3D12 flash-attention path is on: 8k fits 96 MiB of
 // LFM2.5 KV on the device (and another ~96 MiB in host memory), 256 logical
-// columns split into 64-token physical submits. With FA off the caller's
+// columns submitted 256-wide (measured +6% prefill vs 64-wide submits on the
+// Xbox One; the load-time dry-run still admits or refuses). With FA off the
+// caller's
 // current values stand, so no existing configuration regresses.
 inline constexpr int kFaCtxDefault = 8192;
 inline constexpr int kFaBatchDefault = 256;
-inline constexpr int kFaUbatchDefault = 64;
+inline constexpr int kFaUbatchDefault = 256;
 inline constexpr int kMaxChunkFa = 256;
 inline constexpr int kMaxChunkNoFa = 64;
 inline constexpr int kDefaultChunkCpu = 2048;
