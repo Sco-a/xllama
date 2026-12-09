@@ -138,6 +138,26 @@ runs:
         }
         ./scripts/build-uwp.ps1 @buildArgs
 
+    - name: Fail if a model file is bundled in the MSIX
+      shell: pwsh
+      run: |
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $msix = Get-ChildItem -Recurse -Filter *.msix -Path uwp/AppPackages | Select-Object -First 1
+        if (-not $msix) { Write-Error "no .msix produced under uwp/AppPackages"; exit 1 }
+        $zip = [System.IO.Compression.ZipFile]::OpenRead($msix.FullName)
+        try {
+          $bad = $zip.Entries | Where-Object {
+            $_.FullName -match '\.(gguf|onnx)$' -or $_.FullName -match '\.onnx\.data$'
+          }
+          if ($bad) {
+            $bad | ForEach-Object { Write-Error "bundled model file: $($_.FullName)" }
+            exit 1
+          }
+          Write-Host "MSIX $($msix.Name) bundles no model files."
+        } finally {
+          $zip.Dispose()
+        }
+
     - uses: actions/upload-artifact@v7
       with:
         name: ${{ inputs.artifact }}
