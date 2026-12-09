@@ -34,7 +34,7 @@ namespace context_batch {
 inline constexpr int kFaCtxDefault = 8192;
 inline constexpr int kFaBatchDefault = 256;
 inline constexpr int kFaUbatchDefault = 64;
-inline constexpr int kMaxChunkFa = 128;
+inline constexpr int kMaxChunkFa = 256;
 inline constexpr int kMaxChunkNoFa = 64;
 inline constexpr int kDefaultChunkCpu = 2048;
 inline constexpr int kDefaultUbatchCpu = 512;
@@ -76,8 +76,9 @@ struct Resolved {
 
 // A request of 0 inherits |*_fallback|; a non-zero value outside the catalogue
 // also falls back (never silently widens the memory budget). On the D3D12 path
-// the logical batch and the physical ubatch are both capped so no submit ever
-// carries 256 (FA off) or 512 (FA on) tokens; llama.cpp splits the rest.
+// the logical batch and the physical ubatch are both capped (256 FA on, 64 FA
+// off); llama.cpp splits the rest. The FA cap is a submit-size limit, not a
+// memory promise: the session dry-run still admits or refuses the load.
 inline Resolved resolve(int ctx, int batch, int ubatch, int ctx_fallback, int batch_fallback,
                         int ubatch_fallback, bool fa_on, bool gpu_on) {
     Resolved r;
