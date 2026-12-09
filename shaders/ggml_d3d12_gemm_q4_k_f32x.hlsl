@@ -10,8 +10,10 @@
 //   c[6]=nchunk=k_dim/256, c[7]=0.
 // Dispatch(ceil(n/64), ceil(ncols/64), 1).
 //
-// K_TILE=32 with LDS stride 33: two 64x33 f32 matrices are 16896 B total, so
-// three workgroups fit per CU. Stride 33 is coprime with the 32 LDS banks,
+// K_TILE=32 with LDS stride 33: the 64x33 f32 weight tile is 8448 B, so
+// three workgroups fit per CU. Activations are read directly from L1 in
+// the compute loop (no sX staging): each thread loads its four columns
+// per k, redundant across ty lanes but served by L1. Stride 33 is coprime with the 32 LDS banks,
 // avoiding the 16-way conflict of the stride-64/64-wide variant.
 // q4_K sub-block index is sub = (k0 % 256)/32 (0..7): chunk = sub>>1 (NOT
 // sub/4) and the quarter base is 0 for even sub, 2 for odd sub. The scale
@@ -41,7 +43,6 @@ RWStructuredBuffer<float> Y : register(u0);
 #define LDS_STRIDE 33u
 
 groupshared float sW[TILE][LDS_STRIDE];
-groupshared float sX[TILE][LDS_STRIDE];
 
 int sb8(uint v, uint shift) {
     int x = int((v >> shift) & 0xffu);
@@ -111,27 +112,22 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
             }
         }
 
-        // --- X tile: 8 raw F32 activations for this column/quarter half -----
-        {
-            const uint col = min(col0 + row_l, ncols - 1u);
-            // k0 already contains sub*32, so do NOT add sub*32 again here.
-            const uint xb = col * x_stride + (k0 + klocal) * 4u;
-            [unroll]
-            for (uint i = 0u; i < 8u; ++i)
-                sX[row_l][klocal + i] = asfloat(X.Load(xb + i * 4u));
-        }
-
         GroupMemoryBarrierWithGroupSync();
 
         // The lane's four rows/columns are fixed for the whole K loop: hoist
         // them (and drop the clamp, which is identity for TILE=64) so /Od does
         // not recompute eight index expressions per k.
         const uint wr0 = ty * 4u;
-        // Columns are interleaved (tx + 16*lc) instead of contiguous
-        // (tx*4 + lc): with LDS stride 33 the contiguous form maps the 16
-        // threads of a wavefront onto 16 banks with two-way conflicts, the
-        // interleaved form onto 16 distinct banks.
+        // Columns are interleaved (tx + 16*lc), matching the epilogue
+        // store layout. Bases are clamped like the old staging load was,
+        // so padding lanes read the last valid column.
         const uint xc0 = tx;
+        uint xb[4];
+        [unroll]
+        for (uint lc = 0u; lc < 4u; ++lc) {
+            const uint col = min(col0 + xc0 + 16u * lc, ncols - 1u);
+            xb[lc] = col * x_stride + k0 * 4u;
+        }
         [unroll]
         for (uint k = 0u; k < K_TILE; ++k) {
             float wr[4];
@@ -141,7 +137,7 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
                 wr[lr] = sW[wr0 + lr][k];
             [unroll]
             for (uint lc = 0; lc < 4u; ++lc)
-                xc[lc] = sX[xc0 + 16u * lc][k];
+                xc[lc] = asfloat(X.Load(xb[lc] + k * 4u));
             [unroll]
             for (uint ar = 0; ar < 4u; ++ar) {
                 [unroll]
