@@ -1,6 +1,5 @@
 # Not ours to format.
 llama.cpp/
-vendor/
 
 # Generated research tables are checked byte-for-byte by their generator.
 paper/generated/

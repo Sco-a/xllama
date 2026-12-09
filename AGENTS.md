@@ -6,8 +6,9 @@ of copying tables, tok/s figures, or constraint numbers into a second place.
 
 ## Project overview
 
-xllama runs local chat, SD-Turbo diffusion, and on-device training on
-Xbox Series S and Series X (Developer Mode; measured on Series S) and a Linux host CLI.
+This fork serves the Pithos chat frontend (imported in `uwp/web/`) on top of
+part of the xllama D3D12 backend, adapted for Ministral 3 on the Xbox One S
+(Developer Mode), with a Linux host CLI for tests.
 The shared core is C++17 under
 `include/xllama/` (WinRT-free, host-testable) and `src/bridge/`. Two front
 ends call it: `xllama-cli` on Linux, and the C++/WinRT UWP app in `uwp/`.
@@ -95,8 +96,6 @@ Where to put a change:
   ladder in [docs/architecture.md](docs/architecture.md) (host smoke, then
   console bench, then manifest). `n_ctx` and `role` are session knobs, not a
   second backend. No Settings magic for system prompts.
-- Training job JSON goes in `training/jobs/` and must pass
-  `xllama-cli --validate-train-job`.
 
 ## Testing
 
@@ -162,15 +161,6 @@ python3 -m unittest tests/test_cpu_smoke.py tests/test_compare_logits.py tests/t
   tests/test_adr0010_maincoder_declaration.py
 ```
 
-`tests/test_diffusion_export.py` runs its export checks only when
-`diffusion/requirements.txt` is installed; CI runs the contract part.
-
-After the CLI exists, CI validates every `training/jobs/*.json`:
-
-```bash
-./build/linux-test/bin/xllama-cli --validate-train-job training/jobs/<job>.json
-```
-
 New tests: `TEST_CASE` in `tests/test_<header>.cpp`, include the header under
 test, link nothing beyond `xllama` (already on the target). Register the file
 in `tests/CMakeLists.txt`. Prefer a pure helper on Linux over a WinRT-only
@@ -211,7 +201,7 @@ find . -path ./llama.cpp -prune -o -path ./build -prune -o -path ./build-uwp-tes
 
 - Markdown: **prettier 3.9.6**, `.prettierrc` (`proseWrap: preserve`). It
   formats every tracked `*.md` / `*.markdown` except paths in
-  `.prettierignore` (`llama.cpp/`, `vendor/`, `paper/generated/`, build
+  `.prettierignore` (`llama.cpp/`, `paper/generated/`, build
   trees).
 
 ```bash
@@ -235,7 +225,6 @@ src/main.cpp        Linux CLI entry point (argument parsing in src/bridge/cli.cp
 uwp/                C++/WinRT app, LAN API, headless flags, AppxManifest, vcxproj
   models/manifest.json   Catalogue data
   packages.config        NuGet pins
-training/           Job JSON, host PEFT, datasets
 tests/              doctest (test_*.cpp) plus a few unittest modules
 scripts/            Deploy, bench, validate, crossbuild, coherence
 tools/              Catalogue and frontend embedding helpers (gen-models-tsv, embed-web)
@@ -244,10 +233,8 @@ shaders/            HLSL and generated DXIL for the GPU probes and the d3d12 bac
 bench/              Raw results and comparison policy
 demo/               Capture scripts: what the demo video records, reviewable in a PR
 patches/            llama.cpp and vendor patches applied at UWP build time
-diffusion/          SD-Turbo → ONNX host toolchain (not inside the MSIX)
 paper/              Citable research package
 llama.cpp/          Submodule. Do not edit in place.
-vendor/             Patched ORT / GenAI DLL hashes (vendor/*/SHA256SUMS)
 LICENSES/           Upstream licence texts (models-v1 + MSIX runtime notices; SOURCES.md)
 cmake/              CMake helpers
 ```
@@ -337,8 +324,6 @@ source ~/.config/xllama/xbox-env
 
 No model ships in the MSIX. First launch downloads the default chat model:
 `lfm25-350m` in the unified build, `smollm2-360m-cpu-int4` in an ORT-only build.
-Vendor DLL lifecycle: [docs/vendor-lifecycle-plan.md](docs/vendor-lifecycle-plan.md).
-Poll with `scripts/check-vendor-nuget-status.sh`.
 
 `DirectML.dll`, `onnxruntime.dll`, and `onnxruntime-genai.dll` need
 `<DeploymentContent>true</DeploymentContent>` or the MSIX omits them. Merge
@@ -354,7 +339,7 @@ CI stamps the fourth component (revision) to `github.run_number` via
 `build-uwp.ps1 -BuildRevision`, so each CI package is a unique in-place
 update. Local builds leave `.0`.
 
-Current identity is `GianlucaMazza.xllama`. **1.5.0.0** changed the identity
+Current identity is `Pithos.Xbox` (this fork). **1.5.0.0** changed the identity
 name from `VenereLabs.xllama`, so there is no in-place update across that
 boundary (new app, fresh LocalState). `scripts/deploy.sh` keeps
 `APP_ID_LEGACY` for the transition. User-facing steps:
@@ -390,7 +375,6 @@ If you change a contract, update the owning doc in the same PR
 | SSD MoE contribution stage or acceptance evidence | `docs/research/moe-upstream-readiness.md` (evidence), `ROADMAP.md` (summary), #479–#481 (tracking) |
 | Product intent / public positioning               | `docs/positioning.md` and `docs/reuse-in-a-game.md`                                                |
 | Module boundaries, routing, session ownership     | `docs/architecture.md`                                                                             |
-| Training lanes or Phase 11                        | `docs/training-architecture.md` and `training/README.md`                                           |
 | User-facing UI steps                              | `docs/using-the-app.md`                                                                            |
 | LAN routes                                        | `docs/api-endpoint.md`                                                                             |
 | Bench CSV schema or numbers                       | `bench/README.md`, then regenerate `docs/benchmarks.md`                                            |
