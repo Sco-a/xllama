@@ -79,11 +79,11 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
     }
 
     // Outer loop over 256-wide Q4_K blocks: the row header (super-block
-    // scale/min plus the eight sub-block scale/min pairs) is decoded once
+    // scale/min) is loaded once
     // per block and kept in registers for the eight K_TILE tiles inside
-    // it, instead of re-loading and re-unpacking it per tile. The inner
-    // loop is fully unrolled so scale indexing folds to constants; the
-    // K accumulation order is unchanged (bit-identical results).
+    // it, instead of re-loading it per tile (the per-sub scale unpack
+    // stays per tile; fxc refuses to unroll the barriered inner loop).
+    // The K accumulation order is unchanged (bit-identical results).
     for (uint k0 = 0u; k0 < k_dim; k0 += 256u) {
         const uint blk = k0 >> 8;                 // k0 / 256
         const uint row_l = tid >> 2;              // 64 rows, 4 threads each
@@ -94,17 +94,6 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
         const uint4 hdr = W.Load4(bb);
         const float d = f16tof32(hdr.x & 0xffffu);
         const float dmin = f16tof32(hdr.x >> 16);
-        float d1s[8];
-        float m1s[8];
-        [unroll]
-        for (uint s = 0u; s < 8u; ++s) {
-            uint sc, m;
-            get_scale_min_k4_sub(s, hdr, sc, m);
-            d1s[s] = d * (float)sc;
-            m1s[s] = dmin * (float)m;
-        }
-
-        [unroll]
         for (uint sub = 0u; sub < 8u; ++sub) {
             const uint chunk = sub >> 1;          // 64-element chunk, 0..3
             const uint high = sub & 1u;           // low or high nibble half
@@ -112,6 +101,10 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
 
             // --- W tile: 8 dequantized weights for this row/quarter half ---
             {
+                uint sc, m;
+                get_scale_min_k4_sub(sub, hdr, sc, m);
+                const float d1 = d * (float)sc;
+                const float m1 = dmin * (float)m;
                 const uint qs_off = 16u + chunk * 32u + qi * 8u;
                 const uint q0 = W.Load(bb + qs_off);
                 const uint q1 = W.Load(bb + qs_off + 4u);
@@ -119,7 +112,7 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
                 for (uint i = 0u; i < 8u; ++i) {
                     const uint wd = i < 4u ? q0 : q1;
                     const uint nib = (wd >> ((i & 3u) * 8u + (high ? 4u : 0u))) & 0xFu;
-                    sW[row_l][klocal + i] = d1s[sub] * (float)nib - m1s[sub];
+                    sW[row_l][klocal + i] = d1 * (float)nib - m1;
                 }
             }
 
