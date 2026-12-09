@@ -78,83 +78,78 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
             acc[ai][aj] = 0.0f;
     }
 
-    // Outer loop over 256-wide Q4_K blocks: the row header (super-block
-    // scale/min) is loaded once
-    // per block and kept in registers for the eight K_TILE tiles inside
-    // it, instead of re-loading it per tile (the per-sub scale unpack
-    // stays per tile; fxc refuses to unroll the barriered inner loop).
-    // The K accumulation order is unchanged (bit-identical results).
-    for (uint k0 = 0u; k0 < k_dim; k0 += 256u) {
+    for (uint k0 = 0u; k0 < k_dim; k0 += K_TILE) {
         const uint blk = k0 >> 8;                 // k0 / 256
+        const uint sub = (k0 & 255u) >> 5;        // (k0 % 256) / 32, 0..7 = scale index
+        const uint chunk = sub >> 1;              // 64-element chunk, 0..3
+        const uint high = sub & 1u;               // low or high nibble half
         const uint row_l = tid >> 2;              // 64 rows, 4 threads each
         const uint qi = tid & 3u;                 // 8 k-values per thread
         const uint klocal = qi * 8u;
-        const uint row = min(row0 + row_l, n - 1u);
-        const uint bb = row * w_row_bytes + blk * 144u;
-        const uint4 hdr = W.Load4(bb);
-        const float d = f16tof32(hdr.x & 0xffffu);
-        const float dmin = f16tof32(hdr.x >> 16);
-        for (uint sub = 0u; sub < 8u; ++sub) {
-            const uint chunk = sub >> 1;          // 64-element chunk, 0..3
-            const uint high = sub & 1u;           // low or high nibble half
-            const uint kk = k0 + sub * K_TILE;
 
-            // --- W tile: 8 dequantized weights for this row/quarter half ---
-            {
-                uint sc, m;
-                get_scale_min_k4_sub(sub, hdr, sc, m);
-                const float d1 = d * (float)sc;
-                const float m1 = dmin * (float)m;
-                const uint qs_off = 16u + chunk * 32u + qi * 8u;
-                const uint q0 = W.Load(bb + qs_off);
-                const uint q1 = W.Load(bb + qs_off + 4u);
-                [unroll]
-                for (uint i = 0u; i < 8u; ++i) {
-                    const uint wd = i < 4u ? q0 : q1;
-                    const uint nib = (wd >> ((i & 3u) * 8u + (high ? 4u : 0u))) & 0xFu;
-                    sW[row_l][klocal + i] = d1 * (float)nib - m1;
-                }
-            }
-
-            // --- X tile: 8 raw F32 activations for this column/quarter half ---
-            {
-                const uint col = min(col0 + row_l, ncols - 1u);
-                const uint xb = col * x_stride + (kk + klocal) * 4u;
-                [unroll]
-                for (uint i = 0u; i < 8u; ++i)
-                    sX[row_l][klocal + i] = asfloat(X.Load(xb + i * 4u));
-            }
-
-            GroupMemoryBarrierWithGroupSync();
-
-            // The lane's four rows/columns are fixed for the whole K loop: hoist
-            // them (and drop the clamp, which is identity for TILE=64) so /Od does
-            // not recompute eight index expressions per k.
-            const uint wr0 = ty * 4u;
-            // Columns are interleaved (tx + 16*lc) instead of contiguous
-            // (tx*4 + lc): with LDS stride 33 the contiguous form maps the 16
-            // threads of a wavefront onto 16 banks with two-way conflicts, the
-            // interleaved form onto 16 distinct banks.
-            const uint xc0 = tx;
+        // --- W tile: 8 dequantized weights for this row/quarter half --------
+        {
+            const uint row = min(row0 + row_l, n - 1u);
+            const uint bb = row * w_row_bytes + blk * 144u;
+            const uint4 hdr = W.Load4(bb);
+            const float d = f16tof32(hdr.x & 0xffffu);
+            const float dmin = f16tof32(hdr.x >> 16);
+            uint sc, m;
+            get_scale_min_k4_sub(sub, hdr, sc, m);
+            const float d1 = d * (float)sc;
+            const float m1 = dmin * (float)m;
+            // Each qs byte holds LOW nibble of l and HIGH nibble of l+32.
+            // sub indexes one 32-element half: bytes qi*8..qi*8+7 of chunk.
+            const uint qs_off = 16u + chunk * 32u + qi * 8u;
+            const uint q0 = W.Load(bb + qs_off);
+            const uint q1 = W.Load(bb + qs_off + 4u);
             [unroll]
-            for (uint k = 0u; k < K_TILE; ++k) {
-                float wr[4];
-                float xc[4];
-                [unroll]
-                for (uint lr = 0; lr < 4u; ++lr)
-                    wr[lr] = sW[wr0 + lr][k];
-                [unroll]
-                for (uint lc = 0; lc < 4u; ++lc)
-                    xc[lc] = sX[xc0 + 16u * lc][k];
-                [unroll]
-                for (uint ar = 0u; ar < 4u; ++ar) {
-                    [unroll]
-                    for (uint ac = 0u; ac < 4u; ++ac)
-                        acc[ar][ac] += wr[ar] * xc[ac];
-                }
+            for (uint i = 0u; i < 8u; ++i) {
+                const uint wd = i < 4u ? q0 : q1;
+                const uint nib = (wd >> ((i & 3u) * 8u + (high ? 4u : 0u))) & 0xFu;
+                sW[row_l][klocal + i] = d1 * (float)nib - m1;
             }
-            GroupMemoryBarrierWithGroupSync();
         }
+
+        // --- X tile: 8 raw F32 activations for this column/quarter half -----
+        {
+            const uint col = min(col0 + row_l, ncols - 1u);
+            // k0 already contains sub*32, so do NOT add sub*32 again here.
+            const uint xb = col * x_stride + (k0 + klocal) * 4u;
+            [unroll]
+            for (uint i = 0u; i < 8u; ++i)
+                sX[row_l][klocal + i] = asfloat(X.Load(xb + i * 4u));
+        }
+
+        GroupMemoryBarrierWithGroupSync();
+
+        // The lane's four rows/columns are fixed for the whole K loop: hoist
+        // them (and drop the clamp, which is identity for TILE=64) so /Od does
+        // not recompute eight index expressions per k.
+        const uint wr0 = ty * 4u;
+        // Columns are interleaved (tx + 16*lc) instead of contiguous
+        // (tx*4 + lc): with LDS stride 33 the contiguous form maps the 16
+        // threads of a wavefront onto 16 banks with two-way conflicts, the
+        // interleaved form onto 16 distinct banks.
+        const uint xc0 = tx;
+        [unroll]
+        for (uint k = 0u; k < K_TILE; ++k) {
+            float wr[4];
+            float xc[4];
+            [unroll]
+            for (uint lr = 0; lr < 4u; ++lr)
+                wr[lr] = sW[wr0 + lr][k];
+            [unroll]
+            for (uint lc = 0; lc < 4u; ++lc)
+                xc[lc] = sX[xc0 + 16u * lc][k];
+            [unroll]
+            for (uint ar = 0; ar < 4u; ++ar) {
+                [unroll]
+                for (uint ac = 0; ac < 4u; ++ac)
+                    acc[ar][ac] += wr[ar] * xc[ac];
+            }
+        }
+        GroupMemoryBarrierWithGroupSync();
     }
 
     [unroll]
