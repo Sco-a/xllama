@@ -169,6 +169,7 @@ def main() -> int:
 
     # --- code defaults ---
     mp = mainpage_sources()
+    tsv_lines = (ROOT / "models.tsv").read_text(encoding="utf-8").splitlines()
     m = re.search(r"DefaultChatModelId\(\).*?return L\"([^\"]+)\"", mp, re.S)
     if not m:
         err("DefaultChatModelId not found")
