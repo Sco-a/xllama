@@ -2959,78 +2959,21 @@ std::string handle_training_status() {
     return winrt::to_string(root.Stringify());
 }
 
-// POST /v1/images/generations — same guardrails as the Image dialog (steps 1–4).
+// POST /v1/images/generations — image generation is not part of this fork
+// (no diffusion backend, no image model in the catalogue): validate the
+// shape, then fail 501 without writing knobs or releasing the resident model.
 std::string handle_images_locked(const std::string& body, const char*& status) {
     JsonObject root{nullptr};
     if (!JsonObject::TryParse(winrt::to_hstring(body), root) || root == nullptr) {
         status = "400 Bad Request";
         return error_json("invalid JSON body");
     }
-    std::string prompt = winrt::to_string(root.GetNamedString(L"prompt", L""));
-    if (prompt.empty()) {
-        // OpenAI also accepts messages-like bodies; we only support prompt.
+    if (winrt::to_string(root.GetNamedString(L"prompt", L"")).empty()) {
         status = "400 Bad Request";
         return error_json("missing 'prompt'");
     }
-    // Clamped, never rejected, by the contract the Image dialog and the pipeline
-    // share (xllama/diffusion/request.h): steps 1-4, any uint32 seed.
-    namespace diff = ::xllama::diffusion;
-    int steps = diff::kDefaultSteps;
-    if (root.HasKey(L"steps"))
-        steps = diff::interactive_steps(root.GetNamedNumber(L"steps", diff::kDefaultSteps));
-    std::uint32_t seed = diff::kDefaultSeed;
-    if (root.HasKey(L"seed"))
-        seed = diff::request_seed(root.GetNamedNumber(L"seed", diff::kDefaultSeed));
-
-    // Image generation is not part of this fork: fail before writing
-    // knobs or releasing the resident chat model.
     status = "501 Not Implemented";
     return error_json("image generation is not available in this build");
-
-    // Drive the same LocalState knobs as the Image dialog / autopilot.
-    {
-        // A half-written set would run the previous request's prompt or seed.
-        if (!::xllama::write_local_text("prompt.txt", prompt) ||
-            !::xllama::write_local_text("diffuse-steps.txt", std::to_string(steps)) ||
-            !::xllama::write_local_text("diffuse-seed.txt", std::to_string(seed)) ||
-            !::xllama::write_local_text("diffuse-model.txt", "sd-turbo-fp16")) {
-            status = "500 Internal Server Error";
-            return error_json("cannot write the image request to LocalState");
-        }
-        _wremove(
-            ::xllama::utf8_to_wstring(::xllama::resolve_local_path("diffuse-cancel.flag")).c_str());
-    }
-
-    // The caller holds hub.mtx. Free the resident chat model first when the
-    // pipeline would not fit next to it (#548).
-    if (::xllama::diffusion::make_room_for_diffusion_locked(
-            ::xllama::session_hub(), ::xllama::working_set_mb(), ::xllama::app_memory_limit_mb()))
-        ::xllama::log_output(
-            "[xllama] api: released the resident chat model to fit the image pipeline\n");
-    const auto png_size = ::xllama::bridge::run_diffuse();
-
-    const std::string stage = ::xllama::read_local_text("diffuse-progress.txt");
-    if (!png_size) {
-        status = "500 Internal Server Error";
-        return error_json(std::string("image generation failed: stage=") + stage);
-    }
-    const std::string png_path = ::xllama::resolve_local_path("diffuse-out.png");
-    const std::string png = read_file_bytes(png_path);
-    if (png.size() != png_size) {
-        status = "500 Internal Server Error";
-        return error_json("diffuse-out.png incomplete after generation");
-    }
-
-    JsonObject item;
-    item.Insert(L"b64_json", JsonValue::CreateStringValue(winrt::to_hstring(base64_encode(png))));
-    item.Insert(L"path", JsonValue::CreateStringValue(L"diffuse-out.png"));
-    JsonArray data;
-    data.Append(item);
-    JsonObject out;
-    out.Insert(L"created", JsonValue::CreateNumberValue(static_cast<double>(time(nullptr))));
-    out.Insert(L"data", data);
-    status = "200 OK";
-    return winrt::to_string(out.Stringify());
 }
 
 bool same_pull_manifest_entry(const ::xllama::ManifestEntry& a, const ::xllama::ManifestEntry& b) {
