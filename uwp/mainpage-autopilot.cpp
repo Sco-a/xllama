@@ -17,7 +17,7 @@ namespace xllama {
 // app's remote keyboard does not connect to a Dev-Mode console), so the §2
 // routing A/B, §7c TAESD and GGUF-chat validations could only be done by hand.
 // This driver replays a JSON action list against the same controller methods
-// the buttons call (StartInference / NewChat / LoadConversation / StartDiffusion),
+// the buttons call (StartInference / NewChat / LoadConversation),
 // on the UI thread, from a background MTA thread — no UI code is duplicated.
 //
 // Trigger: LocalState\autopilot.flag (consumed). Script: LocalState\autopilot.json.
@@ -154,7 +154,7 @@ void MainPageController::StartAutopilotIfRequested() {
     _wremove(flag.c_str()); // consume before run (same as bench/diffuse flags)
     log_output("[autopilot] flag detected\n");
 
-    auto self = shared_from_this(); // strong: worker-thread pattern (see StartDiffusion)
+    auto self = shared_from_this(); // strong: worker-thread pattern (see StartInference)
     std::thread([self]() {
         winrt::init_apartment(); // MTA (same as the diffuse worker)
         std::string result = "ok";
@@ -397,34 +397,6 @@ void MainPageController::ApRun(std::vector<ApAction> actions, std::chrono::secon
             // writing knobs and dispatching into the stub.
             throw std::runtime_error("action " + std::to_string(i) +
                                      " generate_image: not available in this build");
-            if (!not_running())
-                throw std::runtime_error("action " + std::to_string(i) + " generate_image: busy");
-            auto compute_permit = ::xllama::try_acquire_compute_job();
-            if (!compute_permit)
-                throw std::runtime_error("action " + std::to_string(i) + " generate_image: busy");
-            // No default prompt. Inventing one when the script did not supply
-            // it is the defect class already paid for in the bench (#205): the
-            // run succeeds and produces a real-looking image nobody asked for.
-            // validate_autopilot_script guarantees a non-empty prompt.
-            ::xllama::write_local_text("prompt.txt", ::xllama::wstring_to_utf8(a.arg));
-            ::xllama::write_local_text("diffuse-steps.txt", std::to_string(a.steps));
-            ::xllama::write_local_text("diffuse-seed.txt", std::to_string(a.seed));
-            ::xllama::write_local_text("diffuse-model.txt", "sd-turbo-fp16");
-            ApDispatchSync([this, seed = a.seed, compute_permit]() {
-                m_last_diffuse_seed = seed;
-                StartDiffusion(compute_permit);
-            });
-            auto t = a.timeout.count() > 0 ? a.timeout : std::chrono::seconds{600};
-            if (!ApWaitAtomic(m_diffuse_running, false, t)) {
-                ::xllama::write_local_text("diffuse-cancel.flag", "cancel");
-                ApWaitAtomic(m_diffuse_running, false, kGrace);
-                throw std::runtime_error("action " + std::to_string(i) +
-                                         " generate_image: timeout");
-            }
-            std::string stage = ::xllama::read_local_text("diffuse-progress.txt");
-            if (stage != "done")
-                throw std::runtime_error("action " + std::to_string(i) +
-                                         " generate_image: stage=" + stage);
         } else if (a.op == "gpu_selftest" || a.op == "dump_logits") {
             if (!not_running())
                 throw std::runtime_error("action " + std::to_string(i) + " " + a.op + ": busy");

@@ -153,12 +153,9 @@ class MainPageController : public std::enable_shared_from_this<MainPageControlle
     void StartPersonalizeTrain();
     bool PublishPersonalizedModel(const std::string& merged_gguf_path, std::string* err = nullptr);
     std::string ResolvePersonalizeBase() const; // LocalState-relative path or empty
-    // Image generation UX: shows the last diffuse-out.png and runs SD-Turbo
-    // in-process (plain ORT DML coexists with the XAML compositor).
+    // Image generation UX: currently reports unavailable (no diffusion
+    // backend in this fork); kept as the entry point for a future backend.
     winrt::fire_and_forget ShowImageDialog();
-    void StartDiffusion(::xllama::ComputeJobAdmission::Handle permit);
-    void PollDiffuseProgress();
-    void FinishDiffusion(bool published);
     bool SaveCurrentConversation(bool partial = false);
     // #170b: hand the KV of the conversation we are leaving to disk, off the UI
     // thread. Call BEFORE the switch clears m_kv_valid / m_active_model.
