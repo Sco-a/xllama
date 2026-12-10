@@ -257,7 +257,7 @@ bool MainPageController::StartInference(std::wstring const& prompt_w) {
         // base model. A stale settings.json with routing=1 must not block
         // the turn demanding an ONNX model that will never be used.
         if (base_is_gguf)
-            rs.mode = ::xllama::RoutingMode::Cpu;
+            rs.mode = ::xllama::RoutingMode::CpuOnly;
         rs.cpu_model = ::xllama::wstring_to_utf8(m_model_filename);
         rs.gpu_model = m_gpu_model;
 
