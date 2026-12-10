@@ -101,10 +101,20 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           AL_VER=v1.7.12
+          AL_SHA=8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
           AL_WORKDIR=$(mktemp -d)
-          gh release download "$AL_VER" --repo rhysd/actionlint \
-            --pattern "actionlint_${AL_VER#v}_linux_amd64.tar.gz" \
-            --dir "$AL_WORKDIR" --clobber
+          for attempt in 1 2 3; do
+            if gh release download "$AL_VER" --repo rhysd/actionlint \
+              --pattern "actionlint_${AL_VER#v}_linux_amd64.tar.gz" \
+              --dir "$AL_WORKDIR" --clobber; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "Could not download pinned actionlint"
+              exit 1
+            fi
+          done
+          echo "$AL_SHA  $AL_WORKDIR/actionlint_${AL_VER#v}_linux_amd64.tar.gz" | sha256sum -c -
           tar -xzf "$AL_WORKDIR/actionlint_${AL_VER#v}_linux_amd64.tar.gz" -C "$AL_WORKDIR" actionlint
           "$AL_WORKDIR/actionlint" -version
           "$AL_WORKDIR/actionlint" -shellcheck=

@@ -1,13 +1,11 @@
 # Install a release build on Xbox One S
 
-Install a tagged app release or a specific CI MSVC package on an Xbox in
-Developer Mode. This fork targets the Xbox One S.
+Install a CI MSVC package on an Xbox in Developer Mode. This fork
+targets the Xbox One S.
 This fork does not publish app packages to GitHub Releases. Download the
 `xllama-appx` artifact from the latest successful `build-uwp` workflow run
 on `main` (Actions tab). Research tags (`research-v*`) carry the paper
-package, not an app MSIX. The tagged-release asset layout further below
-is the upstream shape and applies only if a maintainer attaches those
-assets to a tag.
+package, not an app MSIX.
 
 Two install paths: Device Portal in a browser (no repo checkout, no
 credentials file), or the command-line `deploy.sh` path below.

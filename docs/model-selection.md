@@ -80,7 +80,10 @@ and llama.cpp (GGUF, CPU).
    Store results in a campaign-specific CSV under `bench/results/`; do not append
    unrelated models to the historical Phase 1 file.
 
-## Reference: tested models
+## Reference: tested models (upstream EP comparison)
+
+ORT/DirectML-era measurements, historical — this fork ships neither
+backend; the table is retained as the upstream record.
 
 | Model                          | On-disk (merged) | CPU EP                                                                      | DirectML EP                                      | Notes                                                                                                                                 |
 | ------------------------------ | ---------------- | --------------------------------------------------------------------------- | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
