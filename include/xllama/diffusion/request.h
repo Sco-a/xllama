@@ -23,8 +23,7 @@ namespace xllama::diffusion {
 inline constexpr int kStepsMin = 1;
 // SD-Turbo is a 1-4 step model; the interactive surfaces clamp to this.
 inline constexpr int kStepsInteractiveMax = 4;
-// Headless diffuse-steps.txt may ask for more, up to the LCM scheduler's
-// original_inference_steps (lcm_scheduler.h).
+// Headless diffuse-steps.txt may ask for more, up to this cap.
 inline constexpr int kStepsMax = 50;
 inline constexpr int kDefaultSteps = 1;
 inline constexpr std::uint32_t kDefaultSeed = 42;

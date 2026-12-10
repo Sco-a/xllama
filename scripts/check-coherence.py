@@ -182,13 +182,19 @@ def main() -> int:
                 err("MainPage.cpp TAESD overlay must fetch MIT licence before the VAE")
             else:
                 good("TAESD overlay downloads pinned MIT licence")
+    # The shipped catalogue is models.tsv (the MSIX bundles no
+    # manifest.json); the first-launch default must be downloadable from it.
+    tsv_ids = set()
+    for _line in (ROOT / "models.tsv").read_text(encoding="utf-8").splitlines():
+        if _line.strip() and not _line.startswith("#"):
+            tsv_ids.add(_line.split("\t")[0])
     m = re.search(r"DefaultChatModelId\(\).*?return L\"([^\"]+)\"", mp, re.S)
     if not m:
         err("DefaultChatModelId not found")
     else:
         default = m.group(1)
-        if default not in cat:
-            err(f"DefaultChatModelId {default} not in manifest")
+        if default not in tsv_ids:
+            err(f"DefaultChatModelId {default} not in models.tsv")
         else:
             good(f"DefaultChatModelId={default}")
 

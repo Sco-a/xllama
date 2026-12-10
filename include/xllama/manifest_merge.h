@@ -1,3 +1,5 @@
+// Copyright (c) 2024 Gianluca Mazza
+// SPDX-License-Identifier: MIT
 // Per-entry merge of a model-catalogue override onto a base catalogue.
 //
 // The LocalState override (uploadable via Device Portal, no reinstall) is merged
