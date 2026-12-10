@@ -5013,7 +5013,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 if (!ensure_xq(g, g.ring_cur, used + bytes))
                     return false;
                 if (!host_read_ready(g, second))
-                    return GGML_STATUS_FAILED;
+                    return false;
                 std::memcpy(g.ring[g.ring_cur].xq_ptr + used, second->data, bytes);
                 o.b_off = used;
                 o.staged1 = true;
@@ -5535,11 +5535,11 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                     return GGML_STATUS_FAILED;
                 if (!ensure_xq(g, g.ring_cur, used + bytes))
                     return GGML_STATUS_FAILED;
+                if (!host_read_ready(g, a))
+                    return GGML_STATUS_FAILED;
                 for (std::int64_t c = 0; c < a->ne[1]; ++c)
-                    if (!host_read_ready(g, a))
-                        return GGML_STATUS_FAILED;
-                std::memcpy(g.ring[g.ring_cur].xq_ptr + used + c * row,
-                            static_cast<const std::uint8_t*>(a->data) + c * a->nb[1], row);
+                    std::memcpy(g.ring[g.ring_cur].xq_ptr + used + c * row,
+                                static_cast<const std::uint8_t*>(a->data) + c * a->nb[1], row);
                 ops.push_back({node, used, 0, true});
                 used += (bytes + 255) & ~std::size_t(255);
             }
