@@ -7,17 +7,13 @@
 
 namespace xllama {
 
-// First-launch / empty-settings default. Shipping builds are `unified`
-// (XLLAMA_USE_LLAMA): default chat role is `lfm25-350m`. Fastest/lightest
-// floor is `lfm25-230m`. Numbers live in `docs/benchmarks.md`. ORT-only
-// builds keep the classic SmolLM2 CPU int4.
-// Matches bench/configs/settings-modern.json and docs/recommended-config.md.
+// First-launch / empty-settings default: the Ministral 3 3B Reasoning
+// Q4_K_M, the first `validated` row of models.tsv and the model this fork
+// is built around. It must agree with ModelCatalog::default_entry() and
+// with the catalogue order, or first launch downloads a different model
+// than the one the API/UI present as default.
 std::wstring DefaultChatModelId() {
-    #if defined(XLLAMA_USE_LLAMA)
-    return L"lfm25-350m";
-    #else
-    return L"smollm2-360m-cpu-int4";
-    #endif
+    return L"ministral-3-3b-reasoning-2512-q4km";
 }
 
 // ---------------------------------------------------------------------------
