@@ -28,13 +28,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           submodules: recursive
           fetch-depth: 1
           persist-credentials: false
 
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: '3.12'
 
@@ -95,6 +95,19 @@ jobs:
       - name: Verify shell script quality
         run: |
           shellcheck scripts/*.sh scripts/lora-spike/*.sh
+
+      - name: Verify workflow lint (actionlint)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          AL_VER=v1.7.12
+          AL_WORKDIR=$(mktemp -d)
+          gh release download "$AL_VER" --repo rhysd/actionlint \
+            --pattern "actionlint_${AL_VER#v}_linux_amd64.tar.gz" \
+            --dir "$AL_WORKDIR" --clobber
+          tar -xzf "$AL_WORKDIR/actionlint_${AL_VER#v}_linux_amd64.tar.gz" -C "$AL_WORKDIR" actionlint
+          "$AL_WORKDIR/actionlint" -version
+          "$AL_WORKDIR/actionlint" -shellcheck=
 
       - name: Verify logit parity and tensor comparator negative controls
         run: |
@@ -223,10 +236,8 @@ jobs:
       - name: Compare the official Granite Q3_K_S checkpoint on CPU (opt-in)
         if: github.event_name == 'workflow_dispatch' && inputs.granite_full_checkpoint
         timeout-minutes: 35
-        env:
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          echo "runner_os=$RUNNER_OS runner_arch=$RUNNER_ARCH run_id=$GITHUB_RUN_ID attempt=$GITHUB_RUN_ATTEMPT pr_head=$PR_HEAD_SHA"
+          echo "runner_os=$RUNNER_OS runner_arch=$RUNNER_ARCH run_id=$GITHUB_RUN_ID attempt=$GITHUB_RUN_ATTEMPT"
           git show -s --format='tested_commit=%H'
           git submodule status -- llama.cpp
           df -B1 --output=target,avail "$RUNNER_TEMP"
@@ -243,7 +254,7 @@ jobs:
             exit 1
           fi
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: "!cancelled()"
         with:
           name: xllama-cli-linux

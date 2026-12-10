@@ -43,7 +43,7 @@ jobs:
       matrix:
         include: ${{ (github.event_name == 'workflow_dispatch' && inputs.variant == 'llamacpp') && fromJSON('[{"variant":"llamacpp","artifact":"xllama-appx-llamacpp"}]') || (github.event_name == 'workflow_dispatch' && inputs.variant == 'unified') && fromJSON('[{"variant":"unified","artifact":"xllama-appx"}]') || fromJSON('[{"variant":"unified","artifact":"xllama-appx"},{"variant":"llamacpp","artifact":"xllama-appx-llamacpp"}]') }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           submodules: false
           fetch-depth: 1
@@ -63,7 +63,7 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           submodules: false
           fetch-depth: 1
