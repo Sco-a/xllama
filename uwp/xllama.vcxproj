@@ -38,12 +38,13 @@
     <WindowsTargetPlatformMinVersion>10.0.19041.0</WindowsTargetPlatformMinVersion>
   </PropertyGroup>
 
-  <!-- Backend selection: 'ort' (default, ORT GenAI text inference) or 'llamacpp'
-       (ggml/llama CPU backend from the submodule, XLLAMA_USE_ORT=0 — the CPU A/B
-       lane; requires the submodule checked out + scripts/apply-llama-patches.sh).
-       Plain ORT (image spike, diffusion) stays linked in both. -->
+  <!-- Backend selection: 'llamacpp' (default; ggml/llama from the submodule,
+       requires the submodule checked out + scripts/apply-llama-patches.sh) or
+       'unified'. The old 'ort' backend no longer exists in this fork: passing
+       it selects no defines here, and the sources' backend shim then derives
+       llama.cpp anyway. -->
   <PropertyGroup>
-    <XllamaBackend Condition="'$(XllamaBackend)' == ''">ort</XllamaBackend>
+    <XllamaBackend Condition="'$(XllamaBackend)' == ''">llamacpp</XllamaBackend>
     <!-- The sources gate on `#ifdef XLLAMA_USE_ORT` / `#ifdef XLLAMA_USE_LLAMA`
          (not #if), so each macro must be ABSENT — not 0 — when its backend is off.
          ort: ORT only. llamacpp: llama only. unified: BOTH (runtime dispatch). -->
