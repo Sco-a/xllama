@@ -889,7 +889,7 @@ spike|discovery|chat|stream|admission|disconnect|budget|tools|framing|embed|pull
 
 ## Build variants and versioning
 
-CI (`build-uwp.yml`) produces `xllama-appx` (**unified**: ORT + llama.cpp +
+CI (`build-uwp.yml`) produces `xllama-appx` (**unified**: llama.cpp only; no ORT/DirectML) +
 hash-pinned **PatchedGenAI #2280** + **PatchedOrt** extdata DLLs from
 `vendor-dlls-v1`) and `xllama-appx-llamacpp` (llama.cpp only). The MSIX version is
 `Major.Minor.Build` from `uwp/AppxManifest.xml` (bumped per release) with the
@@ -899,7 +899,8 @@ changed the package identity itself** (`VenereLabs.xllama` →
 `GianlucaMazza.xllama`, PR #163) — across that boundary there is no in-place
 update: it installs as a new app and LocalState does not carry over (see
 `install-release.md`). First-launch chat default
-on unified builds is **`lfm25-350m`** (`DefaultChatModelId()` in `MainPage.cpp`).
+on all builds is **`ministral-3-3b-reasoning-2512-q4km`** (`DefaultChatModelId()` in
+`MainPage.cpp`, first `validated` row of `models.tsv`).
 
 ## Training pillar (exploration)
 
@@ -1052,7 +1053,6 @@ not keep a second copy. Headers without a dedicated file are header-only RAII wr
 | `test_inference_progress.cpp`      | `inference_progress.h` cadence, stall policy, watchdog                                                                                                |
 | `test_local_knob.cpp`              | `local_knob.h` LocalState file read/write, CRLF/trim normalisation, strict integer knobs                                                              |
 | `test_device_train.cpp`            | `device_train.h`                                                                                                                                      |
-| `test_diffusion.cpp`               | `diffusion/` (Euler golden vectors, LCM step table, LCM-off = Euler, request contract, residency rule)                                                |
 | `test_diskbw.cpp`                  | `diskbw.h`                                                                                                                                            |
 | `test_embedding.cpp`               | `embedding.h`                                                                                                                                         |
 | `test_ggml_d3d12.cpp`              | `ggml_d3d12.h`, `src/bridge/llama_gpu.h`; optional MMV fallback; IQ3 55 GB/s measured decode floor; others 100                                        |

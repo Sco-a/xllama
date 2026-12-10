@@ -230,7 +230,7 @@ def main() -> int:
             (ROOT / "uwp/packages.config").read_text(encoding="utf-8"),
         )
     )
-    expect_pins = {}
+    expect_pins = {"Microsoft.Windows.CppWinRT": "2.0.240405.15"}
     for k, v in expect_pins.items():
         if pins.get(k) != v:
             err(f"packages.config {k}={pins.get(k)} expected {v}")
@@ -893,7 +893,7 @@ def main() -> int:
             "docs/model-selection.md",
             ["~219 MB", "~696 MB", "~1.56 GB", "~533 MB", "~421 MB"],
         ),
-        ("docs/using-the-app.md", ["~219 MB", "~421 MB"]),
+        ("docs/using-the-app.md", ["~2.15 GB"]),
         ("README.md", ["~2.15 GB"]),
     ]:
         text = (ROOT / path).read_text(encoding="utf-8")
@@ -902,16 +902,21 @@ def main() -> int:
                 err(f"{path} missing {n}")
     good("catalogue size headlines match the catalogue (±1 MB rounding)")
 
-    # size vs manifest numerical closeness for LFM/Qwen
+    # size vs models.tsv numerical closeness for the documented models
+    tsv_sizes = {}
+    for _line in (ROOT / "models.tsv").read_text(encoding="utf-8").splitlines():
+        if _line.strip() and not _line.startswith("#"):
+            _f = _line.split("\t")
+            tsv_sizes[_f[0]] = int(_f[2])
     for name, claimed_mb in [
+        ("ministral-3-3b-reasoning-2512-q4km", 2146),
         ("lfm25-350m", 219),
         ("lfm25-1.2b-instruct", 696),
         ("qwen35-0.8b", 533),
-        ("smollm2-360m-cpu-int4", 421),
     ]:
-        actual = sizes[name] / 1e6
+        actual = tsv_sizes[name] / 1e6
         if abs(actual - claimed_mb) > 1.0:
-            err(f"manifest {name}={actual:.1f} MB vs claimed ~{claimed_mb}")
+            err(f"models.tsv {name}={actual:.1f} MB vs claimed ~{claimed_mb}")
 
     # --- evidence files ---
     p10 = json.loads(

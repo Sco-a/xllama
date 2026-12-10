@@ -23,10 +23,9 @@ param(
     [string]$Configuration  = "Release",
     [string]$Platform       = "x64",
     [switch]$ForceNewCert   = $false,
-    # llama.cpp is the only backend in this fork ('ort' accepted for
-    # compatibility but selects nothing). 'llamacpp'/'unified' require the
-    # submodule + scripts/apply-llama-patches.sh.
-    [ValidateSet("ort", "llamacpp", "unified")]
+    # llama.cpp is the only backend in this fork. 'llamacpp'/'unified' require
+    # the submodule + scripts/apply-llama-patches.sh.
+    [ValidateSet("llamacpp", "unified")]
     [string]$Backend        = "llamacpp",
     # MSIX version Revision (the 4th component). Each CI build passes a unique,
     # monotonic value (the workflow run number) so every package gets a distinct,

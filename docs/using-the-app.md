@@ -1,4 +1,4 @@
-# Using xllama on Xbox Series S consoles
+# Using Pithos.Xbox on Xbox One S
 
 Gamepad UI for the on-console **demo shell**. Supported on Series S and Series X. The project measures on Series S; the Series X runs come from an independent tester. The product is the local
 inference stack (games and assistants), not this chat surface — see
@@ -9,11 +9,10 @@ inference stack (games and assistants), not this chat surface — see
 
 ## First launch — model download
 
-The MSIX ships no model (~19 MB). On first launch the app downloads the default
-chat model (**LFM2.5-350M** QAD Q4_0, ~219 MB download, on unified shipping
-builds; ORT-only builds still use SmolLM2-360M-Instruct INT4, ~421 MB) from the
-allowlisted catalogue (`uwp/models/manifest.json`; LiquidAI Hugging Face for the
-default LFM) with a progress bar, writes it to `LocalState\models\`, and opens
+The MSIX ships no model (~5 MB). On first launch the app downloads the default
+chat model (**Ministral 3B Reasoning 2512 Q4_K_M**, ~2.15 GB) from the runtime
+catalogue (`models.tsv`) with a progress bar, writes it to
+`LocalState\models\`, and opens
 the chat.
 
 The console needs internet access for this step. After that, the app only
@@ -228,40 +227,8 @@ range falls back to its default and is noted in `xllama.log`. Exception: changin
 it is Ready (the session pre-loads in the background), so the first send after
 a model switch pays only prompt reading + generation.
 
-## Image generation (`[*]`)
+## Image generation
 
-Image generation uses SD-Turbo. **Powered by Stability AI.** The Image dialog
-also shows that line as plain text at the bottom of its settings, above
-**Generate**, whenever the image model is Stability-licensed (today the only
-image model, `sd-turbo-fp16`).
-
-The dialog shows the last generated image and seed (if any), a prompt box, a
-**Steps** slider (1–4; SD-Turbo needs 1), a **Seed** field (`0` = random), and an
-optional **TAESD fast VAE** toggle
-(~5 MB download, targets ~4.5 s total vs ~5–7 s with the full VAE). Pressing
-**Generate**:
-
-1. validates and persists the seed preference, then writes the concrete
-   prompt/steps/seed to `LocalState`,
-2. runs SD-Turbo fp16 on the GPU **in-process** (~5–7 s for 512×512; progress
-   appears in the status bar),
-3. on completion, reopen `[*] Image` to view `diffuse-out.png`.
-
-Plain ORT DirectML (diffusion) coexists with the XAML compositor. The D3D12
-device conflict (`887A0036`, `uwp-constraints.md §7`) applies only to ORT
-**GenAI** chat DML, not to this pipeline. Press **Cancel** during generation to
-abort between UNet steps.
-
-An operator can select the LCM scheduler by writing `1` to
-`LocalState\diffuse-lcm.txt`. Absent, image generation keeps the Euler schedule
-SD-Turbo was validated with.
-
-The `sd-turbo-fp16` model (2.4 GB: text encoder, UNet, VAE decoder + CLIP
-tokenizer) is **downloaded automatically on the first Generate** from the
-model catalogue (the Developer Mode disk budget is 90 GB after raising it via Dev
-Home — see [uwp-constraints.md §9](uwp-constraints.md); free space if you have
-not raised it); Device Portal provisioning remains available as an
-alternative (`diffusion/README.md` in the upstream tree). Each
-generation writes
-`diffuse-out.png`, `diffuse-result.csv` (per-stage timings) and a live
-`diffuse-progress.txt`; no cleanup is needed between runs.
+Not available in this build: the fork ships no diffusion backend and no
+image model in `models.tsv`. The Image dialog says so and downloads
+nothing; `/v1/images/generations` returns 501.

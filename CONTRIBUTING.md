@@ -70,9 +70,8 @@ logic when the behaviour is not WinRT-specific.
 
 - **UWP code compiles only on the Windows CI** (`build-uwp`) — you usually can't
   build `uwp/` locally on Linux. Say so in the PR if you couldn't.
-- **Inference backends**: the shipping Xbox artifact is unified (ORT GenAI +
-  llama.cpp); Linux uses llama.cpp. UWP ORT code remains under
-  `#ifdef XLLAMA_USE_ORT`; keep both unified dispatch and Linux builds working.
+- **Inference backend**: llama.cpp only, on Linux and UWP alike (the ORT
+  lane was removed). Keep both UWP variants and the Linux build working.
 - **Adding a model**: usually just a `uwp/models/manifest.json` entry — check the
   size/RAM/per-file limits in [`docs/model-selection.md`](docs/model-selection.md)
   and the design limits below.

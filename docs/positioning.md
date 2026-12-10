@@ -8,7 +8,7 @@ Release status in [release-readiness.md](release-readiness.md); LAN protocol in
 
 ## Thesis
 
-xllama is a local inference stack that runs on Xbox Series X|S consoles in
+xllama is a local inference stack that runs on the Xbox One S in
 Developer Mode. Supported on Series S and Series X. The project measures on
 Series S; the Series X runs come from an independent tester. It has four
 parts, described in [architecture.md](architecture.md): the C++ core library,
@@ -33,17 +33,17 @@ exercised without a game runtime. It is not the product thesis.
 
 ## What exists today
 
-- Dual-backend inference: `*.gguf` through llama.cpp; everything else through
-  ONNX Runtime GenAI + DirectML. One resident session
+- Single-backend inference: GGUF models through llama.cpp on D3D12. One
+  resident session
   (`SessionHub` — never 2× model in RAM).
 - Opt-in OpenAI-compatible and native Ollama **LAN endpoint** (`/api/chat`,
   `/api/generate`, `/api/ps`, `/api/catalog`, per-request reasoning control)
   — the current integration probe for a PC or tool on the same network. Default OFF. Developer Mode / LAN research
   only. Not a public inbound service.
 - Headless benches (tok/s, memory, disk, GPU probes).
-- SD-Turbo diffusion on the console. Experimental training lanes: on-device
-  last-block fine-tune and host PEFT on a workstation; the in-app flow is not
-  walked end to end on a console.
+- Chat and vision on the console; image generation is not part of this fork.
+  Experimental training lanes exist in the bridge but are not exposed in the
+  fork's UI.
 
 ## Series X
 

@@ -2,7 +2,7 @@
 
 Install a tagged app release or a specific CI MSVC package on an Xbox in
 Developer Mode. Supported on Series S and Series X. The project measures on Series S; the Series X runs come from an independent tester.
-On the [releases page](https://github.com/gianlucamazza/xllama/releases),
+On the [releases page](https://github.com/Sco-a/xllama/releases),
 look for the newest app tag (`v*`). Its notes identify the exact CI package
 and validation results. Research tags (`research-v*`) do not contain an app MSIX.
 
@@ -18,7 +18,7 @@ activation and Device Portal basics see
 
 These Device Portal steps follow Microsoft's documentation and have not yet
 been walked end to end on a console. If something does not match, please
-[open an issue](https://github.com/gianlucamazza/xllama/issues).
+[open an issue](https://github.com/Sco-a/xllama/issues).
 
 This path uses the console's Device Portal in a browser and the assets on the
 repo's latest **app** GitHub Release. It does not need a clone of this
@@ -64,7 +64,7 @@ settings**.
 
 ### 3. Download the release assets
 
-Open the newest app tag on the [releases page](https://github.com/gianlucamazza/xllama/releases)
+Open the newest app tag on the [releases page](https://github.com/Sco-a/xllama/releases)
 and download:
 
 - `xllama_*_x64.msix` (the exact name is on the release)
@@ -87,7 +87,7 @@ sha256sum -c SHA256SUMS
 On macOS use `shasum -a 256 -c SHA256SUMS`.
 
 From v1.11.0.0 on (the attestation workflow landed in
-[#637](https://github.com/gianlucamazza/xllama/pull/637)), also verify the downloaded MSIX with a GitHub CLI that supports
+[#637](https://github.com/Sco-a/xllama/pull/637)), also verify the downloaded MSIX with a GitHub CLI that supports
 `gh attestation verify`. Read the full `source_sha` from the **package-bound
 console receipt** for that release and select its exact MSIX. The app tag
 can point to a later commit that adds the receipts.
@@ -259,7 +259,7 @@ free by default, **expandable to 90 GB** via Dev Home → Manage Dev Storage; se
 Known issues:
 
 - **No MSIX on the release you opened.** `research-v*` tags are research
-  packages. Select an app tag (`v*`) on the [releases page](https://github.com/gianlucamazza/xllama/releases).
+  packages. Select an app tag (`v*`) on the [releases page](https://github.com/Sco-a/xllama/releases).
 - **Browser warns about the Device Portal certificate.** Expected. The
   console presents a self-signed TLS certificate; accept it on first visit
   ([device-portal.md](./device-portal.md)).
@@ -292,7 +292,7 @@ Known issues:
     `lfm25-350m` the drop starts about ten seconds after launch (about
     61 tok/s) and settles at about 38 tok/s after 20 seconds, against about
     100 tok/s with Game
-    ([#457](https://github.com/gianlucamazza/xllama/issues/457)). A quick
+    ([#457](https://github.com/Sco-a/xllama/issues/457)). A quick
     test right after launch therefore does not show the problem.
   - A lower thread count does not help in that state; it is slower at every
     step down from six (#457).

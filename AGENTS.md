@@ -215,7 +215,7 @@ hand-edit that file or `docs/benchmarks-charts.html`.
 
 ```
 include/xllama/     WinRT-free headers. One concern per header.
-  diffusion/        CLIP tokenizer, Euler scheduler, PNG writer (host-testable)
+  diffusion/        Image request contract (image surface disabled in this fork)
 src/bridge/         Shared .cpp for Linux and UWP (inference, session, training, probes)
 src/main.cpp        Linux CLI entry point (argument parsing in src/bridge/cli.cpp)
 uwp/                C++/WinRT app, LAN API, headless flags, AppxManifest, vcxproj
@@ -253,7 +253,7 @@ Load-bearing headers agents usually touch:
 | `debug_dashboard.h`                  | Optional debug dashboard snapshot (real readings)                                            |
 | `inference_params.h` / `inference.h` | Params, result, `run_inference`                                                              |
 | `inference_progress.h`               | Prefill/decode progress logs and stall watchdog                                              |
-| `routing_policy.h`                   | ORT CPU-vs-DML routing and prompt budget                                                     |
+| `routing_policy.h`                   | Prompt budget and token estimation (no DML backend in this fork)                             |
 | `model_file_plan.h`                  | Per-file catalogue fetch plan; `files[].role`; GPU marker heal                               |
 | `prompt_budget.h`                    | `fit_prompt` and `fit_tool_transcript`                                                       |
 | `memory_admission.h`                 | Pre-load GGUF memory admission (weights + KV + compute)                                      |
@@ -277,9 +277,8 @@ Load-bearing headers agents usually touch:
 | `stability_attribution.h`            | Image-dialog Stability §IV.a credit predicate                                                |
 | `catalog_trust.h`                    | UWP-only catalogue signature types                                                           |
 
-Sampler chains are not headers under `include/`: `src/bridge/sampler_chain.h`
-(llama.cpp) and `src/bridge/ort_sampling.h` (ORT). Decode loops are
-`src/bridge/decode_loop.h` and `decode_loop_ort.h`.
+The sampler chain is not a header under `include/`: `src/bridge/sampler_chain.h`
+(llama.cpp). The decode loop is `src/bridge/decode_loop.h`.
 
 ## Build and deployment
 
@@ -420,8 +419,8 @@ Break these and both front ends drift:
 - **One budget home.** `prompt_budget.h` decides in tokens: `fit_prompt` for
   plain chat, `fit_tool_transcript` for a tool proposal. A chars-per-token
   estimate may bound work; it must not decide what the user receives.
-- **One sampler chain per backend.** CLI, bench, GUI, and API share
-  `sampler_chain.h` or `ort_sampling.h`.
+- **One sampler chain.** CLI, bench, GUI, and API share
+  `sampler_chain.h` (llama.cpp).
 - **Single home.** A decision both surfaces make lives in one
   `include/xllama/` header.
 - **Measured is not shipped.** Host smoke, then a console bench, then a
