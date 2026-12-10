@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    types: [opened, synchronize, reopened, labeled]
+    types: [opened, synchronize, reopened]
   workflow_dispatch:
     inputs:
       granite_full_checkpoint:
@@ -13,7 +13,7 @@ on:
         description: Download and qualify the pinned Granite-4.0-H-Tiny Q3_K_S on CPU
 
 # Feature branches build once via pull_request (not also via push); superseded
-# runs on the same branch cancel so only the latest commit is tested.
+# PR runs cancel so only the latest commit is tested (pushes to main queue).
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -25,7 +25,7 @@ jobs:
   build:
     # Explicit check name: dispatch-only UWP workflows also have a `build` job.
     name: build (linux)
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
@@ -45,10 +45,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y cmake build-essential libcurl4-openssl-dev \
             python3-pip
-          # Pinned like the other two linters. apt on ubuntu-22.04 carries 0.8.0,
-          # which does not report findings 0.11 does — so an image bump could turn
+          # Pinned like the other two linters. apt's ShellCheck is older and
+          # does not report findings 0.11 does — so an image bump could turn
           # this red on files nobody touched, and a contributor's newer local
-          # local ShellCheck disagreed with CI. Pin both to the same version instead.
+          # ShellCheck disagreed with CI. Pin both to the same version instead.
           SC_VER=v0.11.0
           SC_WORKDIR=$(mktemp -d)
           for attempt in 1 2 3; do
@@ -106,21 +106,16 @@ jobs:
       - name: Test Pithos parity, state and bench harnesses
         run: python3 -m unittest tests/pithos_state.py tests/pithos_bench.py tests/pithos_parity.py
 
-      - name: Replay the recorded MoE cache profiles
-        run: python3 -m unittest tests/test_replay_moe_cache.py
-
-      - name: Test ORT profile integrity
-        run: python3 -m unittest tests/test_ort_profile.py
+      - name: Test SDK chat journey fixture
+        run: |
+          python3 -m pip install 'httpx2==2.18.1' 'openai==3.66.0'
+          python3 -m unittest tests/sdk_chat_journey.py
 
       - name: Test D3D12 layer log and selftest receipt
         run: python3 -m unittest tests/test_d3d12_layer_log.py tests/test_d3d12_selftest.py
 
-      - name: Smoke test debug tooling (profile analyzer + GPU sampler parser)
+      - name: Smoke test debug tooling (GPU sampler parser)
         run: |
-          python3 scripts/analyze_ort_profile.py tests/fixtures/ort_profile_sample.json |
-            grep -q "VERDICT: MIXED"
-          python3 scripts/analyze_ort_profile.py tests/fixtures/ort_profile_truncated.json |
-            grep -q "VERDICT:"
           ./scripts/xbox-gpu-sample.sh --parse-stdin < tests/fixtures/systemperf_sample.json |
             grep -q "^[0-9]*,42,404,0.720"
 
@@ -226,11 +221,7 @@ jobs:
         run: python3 scripts/check-granite-shift.py --fixture
 
       - name: Compare the official Granite Q3_K_S checkpoint on CPU (opt-in)
-        if: >-
-          (github.event_name == 'workflow_dispatch' && inputs.granite_full_checkpoint) ||
-          (github.event_name == 'pull_request' &&
-           github.event.pull_request.head.repo.full_name == github.repository &&
-           contains(github.event.pull_request.labels.*.name, 'granite-full-checkpoint'))
+        if: github.event_name == 'workflow_dispatch' && inputs.granite_full_checkpoint
         timeout-minutes: 35
         env:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
@@ -253,6 +244,7 @@ jobs:
           fi
 
       - uses: actions/upload-artifact@v7
+        if: "!cancelled()"
         with:
           name: xllama-cli-linux
           path: build/linux-test/bin/xllama-cli

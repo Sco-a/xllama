@@ -48,7 +48,6 @@ jobs:
         with:
           submodules: recursive
           persist-credentials: false
-          persist-credentials: false
 
       - uses: actions/setup-python@v7
         with:

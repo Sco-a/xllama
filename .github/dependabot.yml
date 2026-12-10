@@ -12,8 +12,8 @@ updates:
         patterns: ["*"]
 
   # Vendored llama.cpp submodule. Version bumps are ignored (pinned by
-  # owner decision below); security updates still surface. Review any bump
-  # carefully: it can shift GGUF loader behaviour.
+  # owner decision below). Review any bump carefully: it can shift GGUF
+  # loader behaviour.
   - package-ecosystem: gitsubmodule
     directory: /
     schedule:
