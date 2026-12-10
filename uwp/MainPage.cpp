@@ -718,8 +718,8 @@ winrt::fire_and_forget MainPageController::ShowDisclaimerIfNeeded() {
 
     winrt::Windows::UI::Xaml::Controls::TextBlock body;
     body.TextWrapping(winrt::Windows::UI::Xaml::TextWrapping::Wrap);
-    body.Text(L"xllama runs language and image models entirely on this device. "
-              L"Generated text and images can be inaccurate, biased, or inappropriate. "
+    body.Text(L"Pithos runs language models entirely on this device. "
+              L"Generated text can be inaccurate, biased, or inappropriate. "
               L"Nothing leaves the console except model downloads you start. "
               L"This project is not affiliated with Microsoft. "
               L"Report inappropriate generated content from Settings.");

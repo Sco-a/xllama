@@ -152,6 +152,13 @@ winrt::fire_and_forget MainPageController::ShowImageDialog() {
     self->m_diffuse_taesd = taesdToggle.IsOn();
     self->SaveSettings();
 
+    // Image generation is not part of this fork (no diffusion model in the
+    // catalogue, no ORT backend): fail before downloading anything or
+    // releasing the resident chat model. The flow below is unreachable
+    // until a diffusion backend returns.
+    self->SetStatus(L"Image generation is not available in this build.", StatusKind::Error);
+    co_return;
+
     // Ensure the diffusion model is present; download it from the catalogue if
     // missing (kind "diffusion" entries never reach the chat picker).
     constexpr const wchar_t* kTaesdVaeRemote = L"sd-turbo-fp16_taesd_vae_decoder_model.onnx";

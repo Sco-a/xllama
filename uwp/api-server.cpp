@@ -2982,6 +2982,11 @@ std::string handle_images_locked(const std::string& body, const char*& status) {
     if (root.HasKey(L"seed"))
         seed = diff::request_seed(root.GetNamedNumber(L"seed", diff::kDefaultSeed));
 
+    // Image generation is not part of this fork: fail before writing
+    // knobs or releasing the resident chat model.
+    status = "501 Not Implemented";
+    return error_json("image generation is not available in this build");
+
     // Drive the same LocalState knobs as the Image dialog / autopilot.
     {
         // A half-written set would run the previous request's prompt or seed.

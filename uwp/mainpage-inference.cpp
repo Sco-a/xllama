@@ -253,6 +253,11 @@ bool MainPageController::StartInference(std::wstring const& prompt_w) {
             expected_verified ? true : ::xllama::IsModelProvisioned(gpu_name);
         ::xllama::RoutingSettings rs;
         rs.mode = static_cast<::xllama::RoutingMode>(m_routing);
+        // This fork ships no DML backend: EP routing cannot apply to a GGUF
+        // base model. A stale settings.json with routing=1 must not block
+        // the turn demanding an ONNX model that will never be used.
+        if (base_is_gguf)
+            rs.mode = ::xllama::RoutingMode::Cpu;
         rs.cpu_model = ::xllama::wstring_to_utf8(m_model_filename);
         rs.gpu_model = m_gpu_model;
 
@@ -288,7 +293,7 @@ bool MainPageController::StartInference(std::wstring const& prompt_w) {
             (m_routing == 1 || (m_routing == 2 && !base_is_gguf && n_tok > rs.token_threshold))) {
             ::xllama::log_output(::xllama::gpu_route_fallback_log(gpu_state));
         }
-        if (m_routing == 1 && warn_gpu_missing) {
+        if (m_routing == 1 && warn_gpu_missing && !base_is_gguf) {
             SetStatus(L"GPU model '" + ::xllama::utf8_to_wstring(m_gpu_model) +
                           L"' is not on this console.\n"
                           L"Upload it to LocalState\\models\\" +
