@@ -157,28 +157,12 @@ chat`. On a coding session that ceiling is 4096 tokens, roughly 13 KB of dense
   drop `debug-dashboard.flag` into `LocalState` (same persistence idea as
   `api.flag`). Original idea by
   [@maxmorrison74](https://github.com/maxmorrison74).
-- **EP routing (per conversation)** — where inference runs. Routing requires a
-  parity-validated DML text asset as `gpu_model` (`dml_text_model_ok`,
-  #91 postmortem: the broken DML RMSNorm kernel is worked around by the
-  `smollm2-360m-dml-fp16-v2` decomposed graph). With any other `gpu_model`
-  every mode resolves to the CPU model, it is not auto-downloaded (#95), and a
-  missing `gpu_model` never blocks a turn (#100). Diffusion (plain ORT) stays
-  on GPU. Semantics (subject to `gpu_available` = provisioned `gpu_model`):
-  - **CPU only (default)** — best decode throughput at 360M scale (ORT int4;
-    see [benchmarks.md](./benchmarks.md)).
-  - **GPU only (DML)** — prefers DirectML when `gpu_model` is provisioned (e.g.
-    `smollm2-360m-dml-fp16-v2` in LocalState); if `gpu_available` is false, falls
-    back to the CPU model.
-  - **Auto (long first prompt → GPU)** — a long first prompt routes to GPU fp16
-    when `gpu_available` is true and it exceeds the token threshold. What the GPU
-    buys there is a faster **first token** on long prompts (GPU sessions warm up
-    at load, so the turn runs at the warm prefill regime — §5e); it
-    does **not** make the conversation faster overall — the GPU cannot reuse a KV
-    cache, so from the second turn the CPU wins, and the routing choice is sticky
-    per conversation (decided once, on turn 1). Short chats, or any turn with a
-    missing GPU model, stay on CPU. The threshold (1550) is a product call, not
-    a physical constant: the re-derivation concluded no single prompt-length
-    crossover exists — see [docs/uwp-constraints.md §5d](./uwp-constraints.md).
+- **EP routing (per conversation)** — retained upstream setting, inert
+  in this fork. There is no DirectML text asset (`gpu_model`) in the
+  catalogue and none is downloaded, so every routing mode resolves
+  to the CPU GGUF model (llama.cpp on D3D12). The upstream DML
+  routing measurements in [benchmarks.md](./benchmarks.md) do not
+  apply to this build.
 - **LAN API** — enables or stops the OpenAI-compatible and native Ollama
   endpoint (`/api/chat`, `/api/generate`, `/api/ps`) immediately,
   without restarting the app. The port must be 1025–49151 except 11443. The

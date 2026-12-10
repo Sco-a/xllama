@@ -102,8 +102,7 @@ Where to put a change:
 Host suite is one doctest binary, `xllama-tests` (doctest v2.4.11, fetched by
 CMake). Which file covers what is the Unit test map in
 [docs/architecture.md](docs/architecture.md); register a new `test_*.cpp`
-there too. No doc keeps a case count: CI prints the case and assertion totals
-and does not pin them.
+there too. No doc keeps a case count, and CI does not pin one.
 
 ```bash
 ctest --test-dir build/linux-test --output-on-failure
@@ -142,13 +141,13 @@ python3 -m unittest tests/test_validate_benchmark.py tests/test_benchmark_sideca
   tests/test_catalog_licenses.py tests/test_package_notices.py \
   tests/test_redact_recorded_path.py tests/test_phase16_coding.py \
   tests/test_dependency_monitoring.py \
-  tests/test_d3d12_layer_log.py tests/test_d3d12_selftest.py tests/test_ort_profile.py \
-  tests/test_replay_moe_cache.py \
-  tests/test_bench_kv_driver.py tests/test_eval_standard.py tests/test_hellaswag_token_mean.py \
+  tests/test_d3d12_layer_log.py tests/test_d3d12_selftest.py tests/test_bench_kv_driver.py tests/test_eval_standard.py tests/test_hellaswag_token_mean.py \
   tests/test_eval_standard_generative.py tests/test_benchmark_summary_standard.py tests/test_models_tsv.py \
   tests/test_apply_llama_patches.py tests/test_distributed_inference_model.py
-  # The Pithos parity/state/bench harnesses and the ASan/UBSan suite
-  # run as separate CI steps (build-linux.yml, sanitizers.yml).
+# Pithos parity/state/bench harnesses (separate CI step in build-linux.yml):
+python3 -m unittest tests/pithos_state.py tests/pithos_bench.py tests/pithos_parity.py
+# ASan/UBSan audit (sanitizers.yml):
+python3 -m unittest tests/test_check_sanitizer_build.py
 ```
 
 The numerical comparator tests need numpy (and `pyyaml` for gguf-py in `test_make_moe_fixture.py`), which CI installs for them:

@@ -50,9 +50,6 @@ class ModelsTsv(unittest.TestCase):
         # The first validated row is also the UI first-launch default
         # (DefaultChatModelId); pinning it here keeps the two in lockstep.
         self.assertEqual(validated[0], 'ministral-3-3b-reasoning-2512-q4km')
-        # The first validated row is also the UI first-launch default
-        # (DefaultChatModelId); pinning it here keeps the two in lockstep.
-        self.assertEqual(validated[0], 'ministral-3-3b-reasoning-2512-q4km')
 
     def test_companions_follow_their_base(self):
         seen = set()

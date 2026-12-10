@@ -42,6 +42,11 @@ def main() -> int:
         errors.append(".zenodo.json repository relation mismatch")
     if "<!-- XLLAMA_DOI_START -->" not in readme or "<!-- XLLAMA_DOI_END -->" not in readme:
         errors.append("README DOI marker missing")
+    concept = str(release.get("concept_doi", ""))
+    if concept and f"badge/DOI/{concept}.svg" not in readme:
+        errors.append("README DOI badge does not carry the concept DOI")
+    if concept and f"doi.org/{concept}" not in readme:
+        errors.append("README DOI link does not carry the concept DOI")
 
     version_doi = str(release.get("version_doi", ""))
     concept_doi = str(release.get("concept_doi", ""))

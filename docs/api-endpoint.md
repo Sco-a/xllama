@@ -189,24 +189,24 @@ failed` line with the cause. `malformed request body` (400) means only that a
 
 ## Protocol (v1)
 
-| Method    | Path                     | Behaviour                                                                                                                                                                           |
-| --------- | ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET`     | `/` or `/health`         | `200 {"status":"ok","service":"xllama",…}` plus build `version`, contract `api` and route `capabilities` ([Discovery](#discovery-health-and-v1models)).                             |
-| `GET`     | `/v1/models`             | OpenAI model discovery: every servable on-device model, with `active`, `kind`, `role`, `n_ctx` and `capabilities` ([Discovery](#discovery-health-and-v1models)).                    |
-| `GET`     | `/api/tags`              | Ollama model discovery — same list, Ollama shape.                                                                                                                                   |
-| `POST`    | `/api/chat`              | Native Ollama chat and tool proposals on GGUF models; NDJSON, or JSON with `stream: false` ([Native Ollama](#native-ollama-generation-apichat-apigenerate)).                        |
-| `POST`    | `/api/generate`          | Native Ollama prompt completion through the model's chat template; NDJSON or JSON as `/api/chat`.                                                                                   |
-| `GET`     | `/api/ps`                | Ollama resident-model discovery: zero or one model, its loaded context, who holds it, and the lease expiry ([Model residency](#model-residency-keep_alive-apips)).                  |
-| `GET`     | `/api/catalog`           | The downloadable catalogue: every trusted entry `/api/pull` may fetch, installed or not, with `size_bytes`, `installed` and `pullable` ([Catalogue](#catalogue-apicatalog)).        |
-| `POST`    | `/api/pull`              | Download a trusted chat or embedding model from the built-in model list (Ollama-style NDJSON progress), then load it.                                                               |
-| `POST`    | `/v1/chat/completions`   | OpenAI-compatible chat completion; one JSON body, or **SSE** chunk events when `stream: true`.                                                                                      |
-| `POST`    | `/api/embed`             | Ollama-style embeddings for one string or a batch, catalogue embedding GGUF/llama.cpp only.                                                                                         |
-| `POST`    | `/api/embeddings`        | Deprecated Ollama single-prompt embeddings adapter.                                                                                                                                 |
-| `POST`    | `/v1/embeddings`         | OpenAI embeddings shape; `encoding_format` accepts `float` or `base64`.                                                                                                             |
-| `POST`    | `/v1/preferences`        | Append a preference sample (`label` + `messages[]`) to `training/samples.jsonl` — same contract as the UI rate op (#118).                                                           |
-| `GET`     | `/v1/training/status`    | `result.done` / `progress.json` / last personalized `result.json` + usable sample count (#118).                                                                                     |
-| `POST`    | `/v1/images/generations` | SD-Turbo image gen (`prompt`, `steps` 1–4, `seed`); returns OpenAI-ish `{data:[{b64_json,path}]}` (#118). Shares process-wide compute admission with chat, embeddings and training. |
-| `OPTIONS` | _any_                    | CORS preflight (`204` + `Allow-Methods/Headers`) for browser clients.                                                                                                               |
+| Method    | Path                     | Behaviour                                                                                                                                                                    |
+| --------- | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET`     | `/` or `/health`         | `200 {"status":"ok","service":"xllama",…}` plus build `version`, contract `api` and route `capabilities` ([Discovery](#discovery-health-and-v1models)).                      |
+| `GET`     | `/v1/models`             | OpenAI model discovery: every servable on-device model, with `active`, `kind`, `role`, `n_ctx` and `capabilities` ([Discovery](#discovery-health-and-v1models)).             |
+| `GET`     | `/api/tags`              | Ollama model discovery — same list, Ollama shape.                                                                                                                            |
+| `POST`    | `/api/chat`              | Native Ollama chat and tool proposals on GGUF models; NDJSON, or JSON with `stream: false` ([Native Ollama](#native-ollama-generation-apichat-apigenerate)).                 |
+| `POST`    | `/api/generate`          | Native Ollama prompt completion through the model's chat template; NDJSON or JSON as `/api/chat`.                                                                            |
+| `GET`     | `/api/ps`                | Ollama resident-model discovery: zero or one model, its loaded context, who holds it, and the lease expiry ([Model residency](#model-residency-keep_alive-apips)).           |
+| `GET`     | `/api/catalog`           | The downloadable catalogue: every trusted entry `/api/pull` may fetch, installed or not, with `size_bytes`, `installed` and `pullable` ([Catalogue](#catalogue-apicatalog)). |
+| `POST`    | `/api/pull`              | Download a trusted chat or embedding model from the built-in model list (Ollama-style NDJSON progress), then load it.                                                        |
+| `POST`    | `/v1/chat/completions`   | OpenAI-compatible chat completion; one JSON body, or **SSE** chunk events when `stream: true`.                                                                               |
+| `POST`    | `/api/embed`             | Ollama-style embeddings for one string or a batch, catalogue embedding GGUF/llama.cpp only.                                                                                  |
+| `POST`    | `/api/embeddings`        | Deprecated Ollama single-prompt embeddings adapter.                                                                                                                          |
+| `POST`    | `/v1/embeddings`         | OpenAI embeddings shape; `encoding_format` accepts `float` or `base64`.                                                                                                      |
+| `POST`    | `/v1/preferences`        | Append a preference sample (`label` + `messages[]`) to `training/samples.jsonl` — same contract as the UI rate op (#118).                                                    |
+| `GET`     | `/v1/training/status`    | `result.done` / `progress.json` / last personalized `result.json` + usable sample count (#118).                                                                              |
+| `POST`    | `/v1/images/generations` | Image generation: not available in this build. The body is validated, then the endpoint answers `501`.                                                                       |
+| `OPTIONS` | _any_                    | CORS preflight (`204` + `Allow-Methods/Headers`) for browser clients.                                                                                                        |
 
 ### Discovery (`/health` and `/v1/models`)
 
@@ -223,7 +223,7 @@ to branch on (`include/xllama/api_discovery.h`):
     "tools": true,
     "tools_stream": true,
     "embeddings": true,
-    "images": true,
+    "images": false,
     "vision": true,
     "pull": true,
     "preferences": true,
@@ -1075,21 +1075,13 @@ job — use Settings / autopilot `start_train` for that.
 
 ### Images (`POST /v1/images/generations`)
 
-In-process SD-Turbo with the same contract as the Image dialog
-(`include/xllama/diffusion/request.h`): `steps` clamped to 1–4, `seed` any
-uint32 (above it clamps; a negative seed keeps 42). The same seed reproduces the
-same image from the dialog, the API and autopilot.
-Shares process-wide compute admission with chat → `503` when busy.
-
-```bash
-curl -s http://<ip-xbox>:11434/v1/images/generations \
-  -H 'Content-Type: application/json' \
-  -d '{"prompt":"a red sports car on a mountain road","steps":1,"seed":42}'
-# → {"created":…,"data":[{"b64_json":"…","path":"diffuse-out.png"}]}
-```
-
-Requires `sd-turbo-fp16` provisioned (auto-download on first UI Generate still
-applies when the user opens Image; the API does not download the model for you).
+Not available in this build: there is no diffusion backend and no
+image model in `models.tsv`. The handler validates the body
+(`400` on invalid JSON or a missing `prompt`), then answers
+`501 Not Implemented` with `image generation is not available in
+this build`. It writes no knobs, downloads nothing, and does not
+release the resident chat model. Discovery reports
+`capabilities.images: false`.
 
 ## Concurrency
 

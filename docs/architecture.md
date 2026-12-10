@@ -108,17 +108,12 @@ Header modules (`include/xllama/`), all WinRT-free so they are host-testable:
 | `capture_probe.h`                  | GraphicsCapture availability probe (metadata only; never starts a capture)                                                                                                                            |
 | `catalog_trust.h`                  | Catalogue signature types used by the UWP downloader                                                                                                                                                  |
 | `llama_raii.h`                     | RAII `unique_ptr` for `llama_*` types (llama.cpp, Linux + UWP)                                                                                                                                        |
-| `diffusion/png_writer.h`           | PNG writer for diffusion output                                                                                                                                                                       |
-| `diffusion/half.h`                 | Half-precision float utilities                                                                                                                                                                        |
-| `diffusion/euler_scheduler.h`      | Euler scheduler (header-only, golden-vector unit-tested)                                                                                                                                              |
-| `diffusion/lcm_scheduler.h`        | Opt-in LCM scheduler (header-only; unused until `diffuse-lcm.txt` = 1)                                                                                                                                |
-| `diffusion/clip_tokenizer.h`       | CLIP BPE tokenizer for diffusion                                                                                                                                                                      |
 | `diffusion/request.h`              | Image request contract (steps, seed) shared by the dialog, the LAN API, autopilot and the pipeline                                                                                                    |
 | `diffusion/residency.h`            | Whether SD-Turbo can run next to the resident chat model (#548)                                                                                                                                       |
 
 Bridge sources of note under `src/bridge/`: `session.cpp`, `inference.cpp`,
 `training.cpp`, `device_train.cpp`, `personalize.cpp`, `preference_capture.cpp`,
-`sampler_chain.h` / `ort_sampling.h` (one sampler chain per backend),
+`sampler_chain.h` (one sampler chain),
 `decode_loop.h` (one prefill and one generation loop, shared by
 `run_inference_llama` and `LlamaSession::generate`; prefill/decode progress
 and the stall watchdog live in `inference_progress.h`),
@@ -833,17 +828,12 @@ retained to limit fusion. Qualification and known failed variants are described
 in diffusion/README.md (upstream); no profile is promoted from a
 CPU pass alone.
 
-A from-scratch C++ pipeline (`uwp/diffuse.cpp`, `diffusion/`): CLIP BPE tokenizer
-(`diffusion/clip_tokenizer.h`) + Euler scheduler (header-only, golden-vector
-unit-tested, `diffusion/euler_scheduler.h`) driving **three sequential** ORT
-DirectML sessions (text encoder → UNet → VAE decoder), created→run→destroyed per
-stage to fit the console GPU budget (`uwp-constraints.md` §5/§7). Plain ORT
-DirectML coexists with the XAML compositor in-process (unlike ORT GenAI's DML
-init — §7). Optional TAESD tiny VAE shortens the decode stage. PNG output via
-`diffusion/png_writer.h`; half-precision floats via `diffusion/half.h`. Triggered
-from the Image dialog or the headless `diffuse.flag`. `LocalState\diffuse-lcm.txt`
-set to `1` swaps in the LCM scheduler (`diffusion/lcm_scheduler.h`); absent, the
-Euler path is unchanged.
+Image generation is not part of this fork. `uwp/diffuse.cpp` is a stub:
+the headless `diffuse.flag` / `diffuse-inproc.flag` entries log
+`image generation is not part of this fork` and write
+`unavailable` to `diffuse-progress.txt`. The Image dialog and the
+LAN images endpoint fail the same way (limits in
+[uwp-constraints.md](./uwp-constraints.md)).
 
 ## LAN HTTP endpoint (OpenAI-compat)
 
@@ -880,8 +870,7 @@ spike|discovery|chat|stream|admission|disconnect|budget|tools|framing|embed|pull
 
 ## Build variants and versioning
 
-CI (`build-uwp.yml`) produces `xllama-appx` (**unified**: llama.cpp only; no ORT/DirectML) +
-) and `xllama-appx-llamacpp` (llama.cpp only). The MSIX version is
+CI (`build-uwp.yml`) produces `xllama-appx` (**unified**: llama.cpp only; no ORT/DirectML) and `xllama-appx-llamacpp` (llama.cpp only). The MSIX version is
 `Major.Minor.Build` from `uwp/AppxManifest.xml` (bumped per release) with the
 **Revision auto-stamped from the CI run number** (`build-uwp.ps1 -BuildRevision`),
 so in-place console updates never collide on identity. Exception: **1.5.0.0
@@ -1005,9 +994,7 @@ host Release smoke (quality + peak)
 
 ## Unit test map (host suite)
 
-One doctest binary, `xllama-tests`, built from `tests/test_*.cpp`. CI prints
-the case and assertion totals (`Verify the test-suite size`); this page does
-not keep a second copy. Headers without a dedicated file are header-only RAII wrappers or UWP-only types
+One doctest binary, `xllama-tests`, built from `tests/test_*.cpp`. CI does not pin case counts; this page does not keep a second copy. Headers without a dedicated file are header-only RAII wrappers or UWP-only types
 
 | Test file                          | Under test                                                                                                                                            |
 | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -1094,26 +1081,26 @@ not keep a second copy. Headers without a dedicated file are header-only RAII wr
 or XAML compositor, giving D3D12-clean hosts for DirectML work. The following
 flags are supported:
 
-| Flag                   | Entry point              | Purpose                                                             |
-| ---------------------- | ------------------------ | ------------------------------------------------------------------- |
-| `bench.flag`           | `main_loop`              | Model benchmark (tok/s, peak, latency)                              |
-| `diffuse.flag`         | `run_diffuse`            | SD-Turbo diffusion pipeline (headless)                              |
-| `diffuse-inproc.flag`  | `run_diffuse` in-process | Diffusion on background MTA thread inside XAML process              |
-| `membw.flag`           | `run_membw`              | CPU STREAM bandwidth probe                                          |
-| `diskbw.flag`          | `run_diskbw`             | NVMe sequential + random read probe                                 |
-| `gpubw.flag`           | `run_gpubw`              | GPU STREAM probe (D3D12 compute shader)                             |
-| `gpugemv.flag`         | `run_gpugemv`            | Q4_K GEMV density probe (D3D12 compute shader)                      |
-| `gpustep.flag`         | `run_gpustep(false)`     | GGUF GPU decode probe D1 ([gguf-gpu-decode.md](gguf-gpu-decode.md)) |
-| `gpustep-inproc.flag`  | `run_gpustep(true)`      | D1d: the same probe inside the XAML process                         |
-| `d3d12be.flag`         | `run_d3d12_selftest`     | d3d12 backend selftest vs the CPU (MUL_MAT, GET_ROWS, ADD, ROPE)    |
-| `ramceil.flag`         | `run_ramceil`            | Heap ceiling probe (commit in steps)                                |
-| `mic.flag`             | `run_mic_probe`          | Microphone / AudioGraph probe                                       |
-| `native-capture.flag`  | capture probe            | GraphicsCapture availability probe (`capture_probe.h`)              |
-| `logits.flag`          | `run_logits`             | Logit-parity dump (float32 + JSON sidecar)                          |
-| `oprepro.flag`         | `run_oprepro`            | Single-op CPU-vs-DML diagnostic (`repro.onnx`)                      |
-| `train.flag`           | `run_train`              | On-device training (Lane B partial FT)                              |
-| `api.flag`             | `run_server`             | LAN API server (persistence via `LocalState\api.flag`)              |
-| `debug-dashboard.flag` | MainPage (persistence)   | Optional debug dashboard panel; default off; does not replace chat  |
+| Flag                   | Entry point              | Purpose                                                                |
+| ---------------------- | ------------------------ | ---------------------------------------------------------------------- |
+| `bench.flag`           | `main_loop`              | Model benchmark (tok/s, peak, latency)                                 |
+| `diffuse.flag`         | `run_diffuse`            | Image stub: logs unavailable, writes `unavailable` progress (headless) |
+| `diffuse-inproc.flag`  | `run_diffuse` in-process | Same image stub, in-process entry                                      |
+| `membw.flag`           | `run_membw`              | CPU STREAM bandwidth probe                                             |
+| `diskbw.flag`          | `run_diskbw`             | NVMe sequential + random read probe                                    |
+| `gpubw.flag`           | `run_gpubw`              | GPU STREAM probe (D3D12 compute shader)                                |
+| `gpugemv.flag`         | `run_gpugemv`            | Q4_K GEMV density probe (D3D12 compute shader)                         |
+| `gpustep.flag`         | `run_gpustep(false)`     | GGUF GPU decode probe D1 ([gguf-gpu-decode.md](gguf-gpu-decode.md))    |
+| `gpustep-inproc.flag`  | `run_gpustep(true)`      | D1d: the same probe inside the XAML process                            |
+| `d3d12be.flag`         | `run_d3d12_selftest`     | d3d12 backend selftest vs the CPU (MUL_MAT, GET_ROWS, ADD, ROPE)       |
+| `ramceil.flag`         | `run_ramceil`            | Heap ceiling probe (commit in steps)                                   |
+| `mic.flag`             | `run_mic_probe`          | Microphone / AudioGraph probe                                          |
+| `native-capture.flag`  | capture probe            | GraphicsCapture availability probe (`capture_probe.h`)                 |
+| `logits.flag`          | `run_logits`             | Logit-parity dump (float32 + JSON sidecar)                             |
+| `oprepro.flag`         | `run_oprepro`            | Single-op CPU-vs-DML diagnostic (`repro.onnx`)                         |
+| `train.flag`           | `run_train`              | On-device training (Lane B partial FT)                                 |
+| `api.flag`             | `run_server`             | LAN API server (persistence via `LocalState\api.flag`)                 |
+| `debug-dashboard.flag` | MainPage (persistence)   | Optional debug dashboard panel; default off; does not replace chat     |
 
 ## UWP front-end summary
 
@@ -1272,8 +1259,7 @@ are the detail; this list is the contract:
 - **One budget home** — `prompt_budget.h` decides in tokens (`fit_prompt`,
   `fit_tool_transcript`). A chars-per-token estimate may bound work; it must
   not decide what the user receives.
-- **One sampler chain per backend** — CLI, bench, GUI, and API share
-  `sampler_chain.h` or `ort_sampling.h`.
+- **One sampler chain** — CLI, bench, GUI, and API share `sampler_chain.h`.
 - **Single home** — a decision both surfaces make lives in one
   `include/xllama/` header.
 

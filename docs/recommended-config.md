@@ -1,16 +1,17 @@
-# Recommended configurations (Xbox Series S, 2026)
+# Recommended configurations (Xbox One S, this fork)
 
-Operational reference for correct, modern xllama settings on Xbox Series S
-consoles. Supported on Series S and Series X. The project measures on Series S; the Series X runs come from an independent tester.
+Fork settings for the Xbox One S: Ministral 3 3B is the default model and
+inference is llama.cpp only (no ORT/DirectML package). Upstream Series
+S measurements quoted below are historical where they conflict with this.
 Every workload verdict is **measured** unless marked "host-only" or
 "pending console". See
 [technical-report.md](./technical-report.md) for the full story.
 
 ## Runtime pins (do not drift)
 
-| Package            | Version    | File                  |
-| ------------------ | ---------- | --------------------- |
-| ORT GenAI DirectML | **0.14.1** | `uwp/packages.config` |
+| Package      | Version     | File                                  |
+| ------------ | ----------- | ------------------------------------- |
+| ORT/DirectML | not shipped | `uwp/packages.config` (CppWinRT only) |
 
 Chat GPU inside XAML historically required the **#2280** patched
 `onnxruntime-genai.dll`. This fork ships no ORT/DirectML runtime at all:
@@ -112,23 +113,25 @@ Models must be **self-contained** `model.onnx` (< 2 GB merged) — run
 
 ## App settings (`LocalState/settings.json`)
 
-Copy [`bench/configs/settings-modern.json`](../bench/configs/settings-modern.json) via Device Portal, or use the UI.
+Defaults live in code (`DefaultChatModelId` = first validated `models.tsv`
+row); `bench/configs/settings-modern.json` is an upstream Series S config
+and does not apply to this fork.
 
-| Key                    | Recommended                       | Notes                                                                    |
-| ---------------------- | --------------------------------- | ------------------------------------------------------------------------ |
-| `model`                | `lfm25-350m`                      | First-launch default on **unified** shipping                             |
-| `kv_reuse`             | `true`                            | 4.87× ORT; 4.07–20.02× GGUF turn-2 prefill depending on model (measured) |
-| `routing`              | `2` (Auto) on unified             | GPU above 1550 tok with the `-v2` asset provisioned; GGUF skips          |
-| `gpu_model`            | `smollm2-360m-dml-fp16-v2`        | parity-validated asset (#91 lifted); auto-download when routing ≠ 0      |
-| `diffuse_taesd_vae`    | `true` after asset on `models-v1` | ~4.5 s/image target                                                      |
-| `sampling.temperature` | `0.8`                             | UI default                                                               |
-| `sampling.n_predict`   | `512`                             | UI default                                                               |
+| Key                    | Recommended                          | Notes                                                         |
+| ---------------------- | ------------------------------------ | ------------------------------------------------------------- |
+| `model`                | `ministral-3-3b-reasoning-2512-q4km` | First-launch default (first validated `models.tsv` row)       |
+| `kv_reuse`             | `true`                               | GGUF turn-2 prefill reuse (upstream GGUF measured)            |
+| `routing`              | `0` (CPU)                            | No DML text asset in this fork; chat always runs the CPU GGUF |
+| `gpu_model`            | `(unused)`                           | No DirectML asset ships or downloads in this fork             |
+| `sampling.temperature` | `0.8`                                | UI default                                                    |
+| `sampling.n_predict`   | `512`                                | UI default                                                    |
 
-Factory defaults match [`settings-modern.json`](../bench/configs/settings-modern.json)
-on unified builds (`DefaultChatModelId()` → `lfm25-350m`). ORT-only builds still
-default to `smollm2-360m-cpu-int4`.
+Factory defaults are in code: `DefaultChatModelId()` returns the first
+validated `models.tsv` row (`ministral-3-3b-reasoning-2512-q4km`). The
+upstream `settings-modern.json` defaults (`lfm25-350m`, ORT assets) do
+not apply to this fork.
 
-Routing Auto uses **1550 tokens** (real tokenizer count), sticky per conversation
+Upstream Routing Auto used **1550 tokens** (real tokenizer count), sticky per conversation
 — the `dml_text_model_ok` allowlist (#91 postmortem) precedes the threshold: a
 non-validated `gpu_model` resolves every text turn to the CPU model regardless
 of length.

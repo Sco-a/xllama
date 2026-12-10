@@ -1,7 +1,8 @@
 # Model Selection Checklist
 
 > **SSOT for the model catalogue and backend selection.** The catalogue data
-> lives in [`uwp/models/manifest.json`](../uwp/models/manifest.json); this file
+> lives in [`models.tsv`](../models.tsv), the shipped catalogue;
+> `uwp/models/manifest.json` is a legacy fallback the build does not deploy; this file
 > is the narrative source of truth for limits, licensing, backend routing, and
 > "add your own model". Performance numbers live in [`benchmarks.md`](benchmarks.md).
 
@@ -229,7 +230,7 @@ the existing GGUF/`Session`/`ChatFormat` path with optional catalogue knobs.
 
 1. Host **Release** smoke (`xllama-cli --chat --greedy`) — coherent output, peak RSS.
 2. Console headless (`bench-xbox-ort.sh`, set `--ctx` if non-default) → `bench/results/`.
-3. Only then: `manifest.json` entry + inventory line in [model-matrix.md](./model-matrix.md).
+3. Only then: a `models.tsv` row + inventory line in [model-matrix.md](./model-matrix.md).
 4. Numbers go only through `benchmark-summary.json` → `generate-benchmark-summary.py`.
 5. Prefer 0.5–3B Q3/Q4 on Series S; reject 7B+ interactive for BW reasons (Phase 7).
 
@@ -303,8 +304,7 @@ Runbook, in order:
 4. **Upload**: `gh release upload models-v1 <files>` — publish fixed graphs
    under a **new catalogue name** (e.g. the `-v2` suffix) instead of
    `--clobber`: stale local copies of the old name survive in LocalState and
-   the routing allowlist is keyed on the name. Then update `approx_bytes` in
-   `uwp/models/manifest.json` with the **exact** byte sizes (a mismatch
+   the routing allowlist is keyed on the name. Then update the `bytes` pins in `models.tsv` with the **exact** byte sizes (a mismatch
    re-triggers the download loop fixed in #90).
 
 `tests/test_logit_parity.cpp` runs the golden regression in CI when

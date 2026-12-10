@@ -2,8 +2,7 @@
 """Cross-check product SSOT: code, catalogue, pins, docs, generated benchmarks.
 
 Exit 0 if coherent; non-zero with a report on failure. Safe to run without a
-console. Requires nothing beyond the repo tree; optional xllama-cli validates
-training jobs when present under build/.
+console. Requires nothing beyond the repo tree.
 
 Usage (from repo root):
   python3 scripts/check-coherence.py
@@ -240,10 +239,10 @@ def main() -> int:
         # it: a pinned literal here goes stale at the next release and the
         # warning it emits is about itself, not about the docs.
         roadmap_head = (ROOT / "ROADMAP.md").read_text(encoding="utf-8")[:2000]
-        if f"**{ver.group(1)}.0**" not in roadmap_head:
+        if not re.search(rf"\*\*{re.escape(ver.group(1))}\.(?:x|0)\*\*", roadmap_head):
             warn(f"Appx semantic {ver.group(1)} not in the ROADMAP head (bump it)")
         else:
-            good(f"ROADMAP states the shipping version {ver.group(1)}.0")
+            good(f"ROADMAP states the shipping version {ver.group(1)}")
 
         # --- the published demo is what the capture actually produced ---
         #

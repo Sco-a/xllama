@@ -26,7 +26,9 @@ LocalState, and after that it works offline.
   under Microsoft's Developer Mode terms. Switch back to Retail Mode to play
   retail games and apps.
 - The package is signed with a test certificate. Sideload only builds from
-  this repository's Releases and verify the SHA-256 sums.
+  a successful `build-uwp` workflow run: this fork does not publish app
+  packages to GitHub Releases, so there is no release `SHA256SUMS` to
+  verify against. Check the artifact you downloaded before installing.
 - **The LAN API is off by default and has no authentication.** Enable it only
   on a network you trust. See [docs/api-endpoint.md](docs/api-endpoint.md).
 - Models come from third parties under their own licences and are downloaded
@@ -38,9 +40,9 @@ Full notes: [docs/before-you-sideload.md](docs/before-you-sideload.md).
 
 1. Put the console in Developer Mode and enable Device Portal with a username
    and password ([Microsoft's steps](https://learn.microsoft.com/en-us/windows/uwp/xbox-apps/devkit-activation)).
-2. From the [latest release](https://github.com/Sco-a/xllama/releases/latest),
-   download the MSIX, the test certificate, the VCLibs package and
-   `SHA256SUMS`. Verify them with `sha256sum -c SHA256SUMS`.
+2. From the latest successful [`build-uwp`](https://github.com/Sco-a/xllama/actions/workflows/build-uwp.yml)
+   workflow run on `main`, download the `xllama-appx` artifact (MSIX and
+   test certificate). No GitHub Release publishes these packages.
 3. In Device Portal under My games & apps, sideload the MSIX with the VCLibs
    package as its dependency.
 4. Launch Pithos. The first launch downloads the default model (about
@@ -107,6 +109,7 @@ Linux (host tests and CLI):
 ```bash
 git submodule update --init --recursive
 ./scripts/apply-llama-patches.sh
+sudo apt-get install -y cmake build-essential libcurl4-openssl-dev
 cmake --preset linux-test
 cmake --build build/linux-test -j"$(nproc)"
 ctest --test-dir build/linux-test --output-on-failure

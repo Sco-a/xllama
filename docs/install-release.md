@@ -2,9 +2,12 @@
 
 Install a tagged app release or a specific CI MSVC package on an Xbox in
 Developer Mode. This fork targets the Xbox One S.
-On the [releases page](https://github.com/Sco-a/xllama/releases),
-look for the newest app tag (`v*`). Its notes identify the exact CI package
-and validation results. Research tags (`research-v*`) do not contain an app MSIX.
+This fork does not publish app packages to GitHub Releases. Download the
+`xllama-appx` artifact from the latest successful `build-uwp` workflow run
+on `main` (Actions tab). Research tags (`research-v*`) carry the paper
+package, not an app MSIX. The tagged-release asset layout further below
+is the upstream shape and applies only if a maintainer attaches those
+assets to a tag.
 
 Two install paths: Device Portal in a browser (no repo checkout, no
 credentials file), or the command-line `deploy.sh` path below.
