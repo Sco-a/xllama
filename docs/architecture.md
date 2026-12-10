@@ -108,8 +108,8 @@ Header modules (`include/xllama/`), all WinRT-free so they are host-testable:
 | `capture_probe.h`                  | GraphicsCapture availability probe (metadata only; never starts a capture)                                                                                                                            |
 | `catalog_trust.h`                  | Catalogue signature types used by the UWP downloader                                                                                                                                                  |
 | `llama_raii.h`                     | RAII `unique_ptr` for `llama_*` types (llama.cpp, Linux + UWP)                                                                                                                                        |
-| `diffusion/request.h`              | Image request contract (steps, seed) shared by the dialog, the LAN API, autopilot and the pipeline                                                                                                    |
-| `diffusion/residency.h`            | Whether SD-Turbo can run next to the resident chat model (#548)                                                                                                                                       |
+| `diffusion/request.h`              | Image request contract (steps, seed); retained header — no pipeline consumes it in this fork (dialog/API/autopilot fail fast)                                                                         |
+| `diffusion/residency.h`            | Upstream residency predicate (#548) retained with the contract; unused in this fork (no diffusion pipeline)                                                                                           |
 
 Bridge sources of note under `src/bridge/`: `session.cpp`, `inference.cpp`,
 `training.cpp`, `device_train.cpp`, `personalize.cpp`, `preference_capture.cpp`,
@@ -887,7 +887,7 @@ on all builds is **`ministral-3-3b-reasoning-2512-q4km`** (`DefaultChatModelId()
 First-class subsystem for **learning adapters and producing loadable weights**.
 **SSOT (RE inventory, capability matrix, hybrid loop):**
 [training-architecture.md](training-architecture.md). Platform facts:
-[uwp-constraints.md](uwp-constraints.md) §13. Ops: `training/README.md` (upstream).
+[uwp-constraints.md](uwp-constraints.md) §13.
 
 ```
 ┌─────────────────────────┐     artefacts      ┌──────────────────────────┐
@@ -1301,6 +1301,5 @@ Agent-oriented layout, including load-bearing headers:
 - LAN protocol → [api-endpoint.md](api-endpoint.md)
 - v1.0 narrative snapshot → [technical-report.md](technical-report.md)
 - **Training SSOT** → [training-architecture.md](training-architecture.md)
-- Training ops → training/README.md (upstream)
 - FloppyLM (not an engine in this repo) → [floppylm.md](floppylm.md)
 - Upstream PRs and closed issues → [upstream.md](upstream.md)

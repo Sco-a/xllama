@@ -230,7 +230,7 @@ docs/               SSOT map is docs/README.md
 shaders/            HLSL and generated DXIL for the GPU probes and the d3d12 backend
 bench/              Raw results and comparison policy
 demo/               Capture scripts: what the demo video records, reviewable in a PR
-patches/            llama.cpp and vendor patches applied at UWP build time
+patches/            llama.cpp patches applied by scripts/apply-llama-patches.sh
 paper/              Citable research package
 llama.cpp/          Submodule. Do not edit in place.
 LICENSES/           Upstream licence texts (models-v1 + MSIX runtime notices; SOURCES.md)

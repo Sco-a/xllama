@@ -107,7 +107,7 @@ shipping).
 | ------------------- | ------------------------------------------------------------------------ | ------------------------------------------- |
 | CPU STREAM          | `membw.flag` / `xllama-cli --membw` / `include/xllama/membw.h`           | Decode BW ceiling                           |
 | RAM ceiling         | `ramceil.flag`                                                           | Heap upper bound                            |
-| DML profile         | `profile-dml-run.sh (upstream)`, `analyze_ort_profile.py`                | EP / fused node                             |
+| DML profile         | `profile-dml-run.sh (upstream)`                                          | EP / fused node                             |
 | GPU util sample     | `scripts/xbox-gpu-sample.sh`                                             | WDP systemperf                              |
 | Spec pregate        | `scripts/bench-spec-pregate.sh`, `analyze-spec-pregate.py`               | H3 host prediction                          |
 | Spec W2 host A/B    | `scripts/bench-spec-w2.sh`                                               | TDD / acceptance rates (not product tok/s)  |

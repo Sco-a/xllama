@@ -1196,7 +1196,7 @@ percentiles from the raw timestamps.
 python3 -m unittest tests.test_measure_api_ttfb.MeasureApiTtfbTests.test_request_quantiles_include_only_completions_and_failures_count_towards_error_rate
 ```
 
-Images are not in `all` (need SD-Turbo on device; use the curl example above). Chat round-trip:
+Images are not in `all`: the endpoint answers `501` in this build. Chat round-trip:
 
 ```bash
 curl -s http://<ip-xbox>:11434/v1/chat/completions \

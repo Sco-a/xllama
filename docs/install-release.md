@@ -17,29 +17,26 @@ For building from source see
 activation and Device Portal basics see
 [device-portal.md](./device-portal.md).
 
-## Install from a release in the browser
+## Install from a workflow artifact in the browser
 
 These Device Portal steps follow Microsoft's documentation and have not yet
 been walked end to end on a console. If something does not match, please
 [open an issue](https://github.com/Sco-a/xllama/issues).
 
-This path uses the console's Device Portal in a browser and the assets on the
-repo's latest **app** GitHub Release. It does not need a clone of this
-repository or `~/.config/xllama/xbox-env`.
+This path uses the console's Device Portal in a browser and the
+`xllama-appx` artifact from a successful `build-uwp` workflow run.
+It does not need a clone of this repository or
+`~/.config/xllama/xbox-env`.
 
-The latest app release attaches these files:
+The artifact contains these files:
 
 | Asset                             | What it is                                                                                                                                               |
 | --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `xllama_*_x64.msix`               | The app package (about 20 MB, no model inside). The last part of the version number is the CI run stamp and changes with each release.                   |
+| `xllama_*_x64.msix`               | The app package (about 5 MB, no model inside). The last part of the version number is the CI run stamp and changes with each run.                        |
 | `xllama-test.cer`                 | The test signing certificate. The command-line path installs it before the MSIX; whether the browser install needs it has not been checked on a console. |
-| `Microsoft.VCLibs.x64.14.00.appx` | Visual C++ runtime. **Required** — the MSIX declares `PackageDependency` `Microsoft.VCLibs.140.00`.                                                      |
-| `SHA256SUMS`                      | SHA-256 of the files above (and of `release-validation.json`).                                                                                           |
-| `release-validation.json`         | Validation record for that tag. Not needed to install; download it so the `SHA256SUMS` check passes.                                                     |
+| `Microsoft.VCLibs.x64.14.00.appx` | Visual C++ runtime. **Required** — the MSIX declares `PackageDependency` `Microsoft.VCLibs.140.00`. Ships in the same artifact.                          |
 
-Read the real MSIX name off the release you download. Later app tags may
-attach different files; check the names on the release you open. Skip
-`research-v*` tags: they have no app MSIX.
+Read the real MSIX name off the artifact you downloaded.
 
 ### 1. Enable Developer Mode
 
@@ -65,35 +62,33 @@ certificate on first visit, then sign in with those Device Portal credentials.
 The IP is on the Dev Home screen, or under **Settings → Network → Advanced
 settings**.
 
-### 3. Download the release assets
+### 3. Download the workflow artifact
 
-Open the newest app tag on the [releases page](https://github.com/Sco-a/xllama/releases)
-and download:
-
-- `xllama_*_x64.msix` (the exact name is on the release)
-- `xllama-test.cer`
-- `Microsoft.VCLibs.x64.14.00.appx`
-- `SHA256SUMS`
-- `release-validation.json` (listed in `SHA256SUMS`, so the check below needs it)
-
-### 4. Verify SHA-256
-
-This is the one step that uses a terminal.
-
-Each line of `SHA256SUMS` is `<hash>  <filename>`. Check all four
-downloaded files against it before installing; every line must print `OK`:
+On the [build-uwp workflow page](https://github.com/Sco-a/xllama/actions/workflows/build-uwp.yml),
+open the latest successful run on `main` and download its `xllama-appx`
+artifact (Actions UI), or with the GitHub CLI:
 
 ```bash
-sha256sum -c SHA256SUMS
+gh run download --repo Sco-a/xllama --name xllama-appx --dir ./xllama-build
 ```
 
-On macOS use `shasum -a 256 -c SHA256SUMS`.
+Inside the download, the MSIX sits under
+`AppPackages\<package>\..._Test\`; take the `.msix`, the sibling
+`xllama-test.cer`, and the VCLibs `.appx` from the artifact when present.
 
-From v1.11.0.0 on (the attestation workflow landed in
-[#637](https://github.com/Sco-a/xllama/pull/637)), also verify the downloaded MSIX with a GitHub CLI that supports
-`gh attestation verify`. Read the full `source_sha` from the **package-bound
-console receipt** for that release and select its exact MSIX. The app tag
-can point to a later commit that adds the receipts.
+### 4. Verify the package
+
+This is the one step that uses a terminal. Workflow artifacts carry no
+published `SHA256SUMS` in this fork; record the digest of what you
+downloaded so a later copy can be compared:
+
+```bash
+sha256sum xllama_*_x64.msix   # shasum -a 256 on macOS
+```
+
+For the `xllama-appx` artifact of a `main` run, the workflow also records a
+build attestation. Verify the MSIX against the run's commit
+(`--source-digest` is the run's `headSha`):
 
 ```bash
 gh attestation verify "$msix" --repo Sco-a/xllama \
@@ -103,12 +98,11 @@ gh attestation verify "$msix" --repo Sco-a/xllama \
 
 Set `msix` to the local package path and `source_sha` to that full commit
 before running the command. This verifies the build identity and package
-digest. A missing attestation leaves build provenance unverified. Existing
-releases retain their checksums and hardware receipts. The attestation only
-covers the unified MSIX, and only the exact bytes that main run uploaded: a
-package rebuilt or re-signed elsewhere does not verify. Each push to
-`main` has its own build and attestation run, so another push cannot
-supersede it.
+digest. A missing attestation (dev-branch builds have none) leaves build
+provenance unverified. The attestation only covers the unified MSIX and
+only the exact bytes that main run uploaded: a package rebuilt or
+re-signed elsewhere does not verify. Each push to `main` has its own build
+and attestation run, so another push cannot supersede it.
 
 ### 5. Install via Device Portal
 
@@ -163,16 +157,16 @@ assume the **Game** designation (`uwp-constraints.md §5`).
 
 - Internet access on the console (first launch downloads the default model).
 
-### 1. Download the release assets
+### 1. Download the workflow artifact
 
-From the GitHub Release page (or `gh release download vX.Y.Z`):
+From the latest successful `build-uwp` run on `main` (see "Use a specific CI
+MSVC package" below for pinning a run):
 
-- `xllama_X.Y.Z.REV_x64.msix` — the app (about 20 MB, no model inside). The fourth
-  component `REV` is the CI run stamp and differs per release; local builds keep
-  `.0`. Read the real name off the release page, or let the shell below derive
-  it from the file you downloaded.
+- `xllama_X.Y.Z.REV_x64.msix` — the app (about 5 MB, no model inside). The
+  fourth component `REV` is the CI run stamp and differs per run; local
+  builds keep `.0`. Read the real name off the artifact you downloaded.
 - `xllama-test.cer` — the signing test certificate
-- `Microsoft.VCLibs.x64.14.00.appx` — runtime dependency
+- `Microsoft.VCLibs.x64.14.00.appx` — runtime dependency, in the same artifact
 
 #### Use a specific CI MSVC package
 
@@ -292,7 +286,7 @@ Known issues:
     `lfm25-350m` the drop starts about ten seconds after launch (about
     61 tok/s) and settles at about 38 tok/s after 20 seconds, against about
     100 tok/s with Game
-    ([#457](https://github.com/Sco-a/xllama/issues/457)). A quick
+    ([#457](https://github.com/gianlucamazza/xllama/issues/457)). A quick
     test right after launch therefore does not show the problem.
   - A lower thread count does not help in that state; it is slower at every
     step down from six (#457).
