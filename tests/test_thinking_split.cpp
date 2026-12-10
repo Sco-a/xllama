@@ -91,7 +91,7 @@ TEST_CASE("ThinkingStreamSplitter matches split_thinking for any piece size") {
             CAPTURE(text);
             CAPTURE(piece);
             CHECK(trim(s.content) == batch.content);
-            CHECK(trim(s.reasoning).find(batch.reasoning) != std::string::npos);
+            CHECK(trim(s.reasoning) == batch.reasoning);
             CHECK(s.content.find("<think>") == std::string::npos);
             CHECK(s.content.find("</think>") == std::string::npos);
         }

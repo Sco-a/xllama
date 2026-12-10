@@ -1156,21 +1156,30 @@ std::vector<ManifestEntry> LoadModelManifest(ManifestTrust* trust, bool include_
     }
     if (!entries.empty())
         return entries;
-    // 3. Built-in fallback — the historical hardcoded catalogue, so the app
-    // never starts with an empty model list even on a broken deployment.
-    log_output("[manifest] WARNING: no manifest.json found, using built-in fallback\n");
+    // 3. Built-in fallback — a hardcoded copy of the default catalogue row,
+    // so the app never starts with an empty model list even on a broken
+    // deployment. Keep it in lockstep with models.tsv's first validated row
+    // (the old SmolLM2 ONNX entry named a backend this fork does not build).
+    log_output("[manifest] WARNING: no catalogue found, using built-in fallback\n");
     ManifestEntry e;
-    e.name = L"smollm2-360m-cpu-int4";
-    e.display = L"SmolLM2 360M (CPU int4)";
-    e.hf_base_url = L"https://github.com/gianlucamazza/xllama/"
-                    L"releases/download/models-v1";
-    // NOTE: no special_tokens_map.json — the HF repo does not have one (the old
-    // hardcoded list requested it and got HTTP 404, breaking every download).
+    e.name = L"ministral-3-3b-reasoning-2512-q4km";
+    e.display = L"Ministral 3 3B Reasoning 2512 (Q4_K_M GGUF D3D12)";
+    e.kind = L"gguf";
+    e.hf_base_url =
+        L"https://huggingface.co/unsloth/Ministral-3-3B-Reasoning-2512-GGUF/resolve/main";
+    e.gpu_layers = 99;
+    e.n_ctx = 2048;
+    e.sampling.temperature = 0.15f;
+    e.sampling.top_p = 0.95f;
+    e.mmproj = L"mmproj\\mmproj-Q8_0.gguf";
     e.files = {
-        {L"genai_config.json", L"", 2'000},
-        {L"tokenizer.json", L"", 3'600'000},
-        {L"tokenizer_config.json", L"", 1'000},
-        {L"model.onnx", L"", 417'404'408},
+        {L"Ministral-3-3B-Reasoning-2512-Q4_K_M.gguf", L"", 2'146'496'256,
+         L"a2648395d533b6d1408667d00e0b778f3823f3f3179ba371f89355f2e957e42e", L""},
+        {L"mmproj\\mmproj-Q8_0.gguf",
+         L"https://huggingface.co/ggml-org/Ministral-3-3B-Reasoning-2512-GGUF/resolve/main/"
+         L"mmproj-Ministral-3-3B-Reasoning-2512-Q8_0.gguf",
+         448'285'088, L"f0e34ffcc888dfe1d05d6615426d6a5674b27d2e55a4043a1ec3964febaae0f7",
+         L"mmproj"},
     };
     return {e};
 }
