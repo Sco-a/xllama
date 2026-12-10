@@ -135,6 +135,7 @@ echo "==> Uninstalling current version (if any) ..."
 CSRF=$(curl "${CURL_AUTH[@]}" "https://${XBOX_IP}:11443/" \
 	-o /dev/null -D - 2>/dev/null |
 	sed -n 's/.*[Cc][Ss][Rr][Ff]-[Tt]oken=\([^;[:space:]]*\).*/\1/p' | tr -d '\r' | head -1)
+wdp_set_csrf_header "$CSRF"
 CURRENT_PFN=$(curl "${CURL_AUTH[@]}" \
 	"https://${XBOX_IP}:11443/api/app/packagemanager/packages" |
 	python3 -c 'import json,sys,os; d=json.load(sys.stdin); [print(p["PackageFullName"]) for p in d.get("InstalledPackages",[]) if any(a in p.get("PackageRelativeId","") for a in ("GianlucaMazza.xllama","VenereLabs.xllama"))]' 2>/dev/null || true)
@@ -147,7 +148,7 @@ if [[ -n "$CURRENT_PFN" ]]; then
 		# failed DELETE would print "Uninstalled" and leave the old identity
 		# registered while the install continues.
 		if ! curl "${CURL_AUTH[@]}" --fail \
-			-H "X-CSRF-Token:${CSRF}" -X DELETE \
+			-X DELETE \
 			"https://${XBOX_IP}:11443/api/app/packagemanager/package?package=${pfn}" >/dev/null; then
 			echo "ERROR: failed to uninstall ${pfn}; aborting before install" >&2
 			exit 1

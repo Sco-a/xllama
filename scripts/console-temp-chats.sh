@@ -15,9 +15,6 @@ register_temp_chat() {
 _chat_request() {
 	local method="$1" name="$2" out="$3"
 	local args=(--connect-timeout 5 --max-time 20 -X "$method" -o "$out" -w "%{http_code}")
-	if [[ "$method" != GET ]]; then
-		args+=(-H "X-CSRF-Token:${CSRF_TOKEN}")
-	fi
 	if [[ "$method" == POST ]]; then
 		args+=(-F "file=@${4};filename=${name};type=application/octet-stream")
 	fi

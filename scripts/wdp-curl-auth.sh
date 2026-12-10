@@ -92,3 +92,18 @@ wdp_setup_curl_auth() {
 
 	eval "$xtrace_restore"
 }
+
+wdp_set_csrf_header() {
+	# $1 = CSRF token. Stores it as a header line in the same 0600 curl
+	# config as the password, so mutating requests carry it via -K instead
+	# of argv (visible in ps). An empty token removes any previous header.
+	local esc tmp
+	[[ -n "${WDP_CURL_CONFIG:-}" && -f "$WDP_CURL_CONFIG" ]] || return 0
+	tmp="${WDP_CURL_CONFIG}.csrf-tmp"
+	grep -v '^header = "X-CSRF-Token:' "$WDP_CURL_CONFIG" >"$tmp" || true
+	mv "$tmp" "$WDP_CURL_CONFIG"
+	chmod 600 "$WDP_CURL_CONFIG"
+	[[ -n "${1:-}" ]] || return 0
+	esc=$(wdp_curl_config_escape "$1")
+	printf 'header = "X-CSRF-Token: %s"\n' "$esc" >>"$WDP_CURL_CONFIG"
+}

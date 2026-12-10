@@ -92,7 +92,7 @@ Tooling: `uwp/op-repro.cpp` (`oprepro.flag` headless plain-ORT runner, CPU
 session vs DML session on the same payload, optimization level from
 `repro-opt.txt`), `make-op-repro.py (upstream)` (single-op models, `--scale`),
 `scripts/make-chain-repro.py` (decoder-shaped 25-node stack),
-`scripts/validate-op-repro.sh` (per-variant driver).
+`validate-op-repro.sh (upstream)` (per-variant driver).
 
 **Every plain-ORT probe MATCHES on the Series S driver** (CPU-vs-DML NMSE
 ≤ 2e-06 in all cases):

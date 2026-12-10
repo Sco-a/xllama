@@ -57,6 +57,7 @@ wdp_setup_curl_auth
 CSRF_TOKEN=$(curl "${CURL_AUTH[@]}" "${BASE_URL}/" -o /dev/null -D - 2>/dev/null |
 	sed -n 's/.*[Cc][Ss][Rr][Ff]-[Tt]oken=\([^;[:space:]]*\).*/\1/p' |
 	tr -d '\r' | head -n1)
+wdp_set_csrf_header "$CSRF_TOKEN"
 [[ -z "$CSRF_TOKEN" ]] && echo "Warning: no CSRF token — POST/DELETE may fail" >&2
 
 PFN=$("${DEPLOY}" pfn 2>/dev/null)
@@ -238,7 +239,7 @@ delete_file() {
 	local remote_name="$1" remote_dir="${2:-}"
 	local path_param="%5CLocalState"
 	[[ -n "$remote_dir" ]] && path_param="%5CLocalState%5C${remote_dir//\\/%5C}"
-	curl "${CURL_AUTH[@]}" -H "X-CSRF-Token:${CSRF_TOKEN}" -X DELETE \
+	curl "${CURL_AUTH[@]}" -X DELETE \
 		"${BASE_URL}/api/filesystem/apps/file?knownfolderid=LocalAppData&packagefullname=${PFN}&path=${path_param}&filename=${remote_name}" \
 		>/dev/null 2>&1 || true
 }
@@ -254,7 +255,7 @@ start_app() {
 	# shellcheck disable=SC2001
 	pfamily=$(echo "$PFN" | sed 's/_[0-9][0-9.]*_[^_]*__/_/')
 	aumid=$(printf '%s!xllama' "$pfamily" | base64 | tr -d '\n')
-	curl "${CURL_AUTH[@]}" -H "X-CSRF-Token:${CSRF_TOKEN}" -X POST -d "" \
+	curl "${CURL_AUTH[@]}" -X POST -d "" \
 		"${BASE_URL}/api/taskmanager/app?appid=${aumid}" >/dev/null 2>&1 || true
 }
 

@@ -53,6 +53,7 @@ SAMPLE_S="${XLLAMA_COEXIST_WS_SAMPLE_S:-2}"
 
 CSRF_TOKEN=$(curl "${CURL_AUTH[@]}" "${BASE_URL}/" -o /dev/null -D - 2>/dev/null |
 	sed -n 's/.*[Cc][Ss][Rr][Ff]-[Tt]oken=\([^;[:space:]]*\).*/\1/p' | tr -d '\r' | head -n1)
+wdp_set_csrf_header "$CSRF_TOKEN"
 PFN=$("${DEPLOY}" pfn 2>/dev/null)
 [[ -n "$PFN" ]] || {
 	echo "Error: xllama not installed" >&2
@@ -83,7 +84,7 @@ fetch_file() { # <remote> <dest>
 		2>/dev/null || true
 }
 delete_file() {
-	curl "${CURL_AUTH[@]}" -H "X-CSRF-Token:${CSRF_TOKEN}" -X DELETE \
+	curl "${CURL_AUTH[@]}" -X DELETE \
 		"${BASE_URL}/api/filesystem/apps/file?knownfolderid=LocalAppData&packagefullname=${PFN}&path=%5CLocalState&filename=$1" \
 		>/dev/null 2>&1 || true
 }
@@ -92,14 +93,14 @@ put_text() { # <remote-name> <content>
 	upload_file "${TMP}/$1"
 }
 stop_app() {
-	curl "${CURL_AUTH[@]}" -H "X-CSRF-Token:${CSRF_TOKEN}" -X DELETE \
+	curl "${CURL_AUTH[@]}" -X DELETE \
 		"${BASE_URL}/api/taskmanager/app?package=${PFN}" >/dev/null 2>&1 || true
 	sleep 3
 }
 start_app() {
 	local aumid
 	aumid=$(printf '%s!xllama' "$PACKAGE_FAMILY" | base64 | tr -d '\n')
-	curl "${CURL_AUTH[@]}" -H "X-CSRF-Token:${CSRF_TOKEN}" -X POST -d "" \
+	curl "${CURL_AUTH[@]}" -X POST -d "" \
 		"${BASE_URL}/api/taskmanager/app?appid=${aumid}" >/dev/null 2>&1 || true
 }
 log_lines() { "${DEPLOY}" get-log "$PFN" 2>/dev/null | wc -l; }

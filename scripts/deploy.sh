@@ -61,6 +61,7 @@ fi
 CSRF_TOKEN=$(printf '%s' "$CSRF_HEADERS" |
 	sed -n 's/.*[Cc][Ss][Rr][Ff]-[Tt]oken=\([^;[:space:]]*\).*/\1/p' |
 	tr -d '\r' | head -n 1)
+wdp_set_csrf_header "$CSRF_TOKEN"
 if [[ -z "$CSRF_TOKEN" ]]; then
 	echo "Warning: reached ${BASE_URL} but found no CSRF token —" \
 		"POST/DELETE will fail with 403" >&2
@@ -165,7 +166,7 @@ delete_file() {
 		path="\\LocalState\\${subdir}"
 	fi
 	curl "${CURL_AUTH[@]}" --fail \
-		-H "X-CSRF-Token:${CSRF_TOKEN}" \
+		\
 		-X DELETE \
 		"${BASE_URL}/api/filesystem/apps/file?knownfolderid=LocalAppData&packagefullname=${pfn}&path=${path}&filename=${name}" >/dev/null
 	echo "Deleted ${name}."
@@ -192,7 +193,7 @@ mkdir_localstate() {
 		[[ -z "$part" ]] && continue
 		echo "Creating remote dir LocalState\\${accumulated:+${accumulated}\\}${part} ..."
 		RESP=$(curl "${CURL_AUTH[@]}" \
-			-H "X-CSRF-Token:${CSRF_TOKEN}" \
+			\
 			-X POST \
 			-d "" \
 			"${BASE_URL}/api/filesystem/apps/folder?knownfolderid=LocalAppData&packagefullname=${pfn}&path=${parent_param}&newfoldername=${part}" 2>/dev/null || echo "")
@@ -247,7 +248,7 @@ start_app() {
 	# package that is not installed. Same defect stop_app had; report the truth.
 	local body code
 	body="$(curl "${CURL_AUTH[@]}" \
-		-H "X-CSRF-Token:${CSRF_TOKEN}" \
+		\
 		-X POST \
 		-d "" -w '\n%{http_code}' \
 		"${BASE_URL}/api/taskmanager/app?appid=${aumid}")"
@@ -283,7 +284,7 @@ stop_app() {
 	local pkg64 body code
 	pkg64="$(printf '%s' "$pfn" | base64 | tr -d '\n')"
 	body="$(curl "${CURL_AUTH[@]}" \
-		-H "X-CSRF-Token:${CSRF_TOKEN}" \
+		\
 		-X DELETE -w '\n%{http_code}' \
 		"${BASE_URL}/api/taskmanager/app?package=${pkg64}")"
 	code="${body##*$'\n'}"
@@ -406,7 +407,7 @@ if [[ "${1:-}" == "install-cert" ]]; then
 	fi
 	echo "Installing certificate $(basename "$CER") on Xbox at ${XBOX_IP} ..."
 	RESP=$(curl "${CURL_AUTH[@]}" \
-		-H "X-CSRF-Token:${CSRF_TOKEN}" \
+		\
 		-X POST \
 		-F "file=@${CER};type=application/octet-stream" \
 		"${BASE_URL}/api/app/packagemanager/certificate?package=$(basename "$CER")")
@@ -600,7 +601,7 @@ echo "Deploying ${APPX_NAME} to Xbox at ${XBOX_IP} ..."
 
 # NOTE: Xbox Device Portal requires ?package=<filename> query parameter.
 RESPONSE=$(curl "${CURL_AUTH[@]}" \
-	-H "X-CSRF-Token:${CSRF_TOKEN}" \
+	\
 	-X POST \
 	-F "file=@${APPX};type=application/octet-stream" \
 	"${DEPS[@]}" \
