@@ -5,7 +5,7 @@ name: build-uwp-package
 description: Restore deps, run build-uwp.ps1, upload MSIX
 inputs:
   variant:
-    description: "ort | llamacpp | unified"
+    description: "llamacpp | unified"
     required: true
   store_sku:
     description: "XLLAMA_STORE_SKU / AppxManifest.store.xml (true/false)"
@@ -114,7 +114,7 @@ runs:
       uses: actions/cache@v4
       with:
         path: shaders/generated
-        key: dxil-${{ runner.os }}-${{ hashFiles('shaders/**/*.hlsl', 'shaders/**/*.hlsli', 'scripts/compile-gpugemv-fxc.ps1') }}
+        key: dxil-${{ runner.os }}-${{ hashFiles('shaders/**/*.hlsl', 'shaders/**/*.hlsli', 'scripts/compile-gpugemv-fxc.ps1', 'scripts/build-uwp.ps1') }}
 
     - name: Build UWP package
       shell: pwsh

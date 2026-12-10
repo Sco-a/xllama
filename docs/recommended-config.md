@@ -24,7 +24,7 @@ Upstream: [microsoft/onnxruntime-genai#2280](https://github.com/microsoft/onnxru
 
 | Variant                                 | CI artifact / command              | When to use                                                      |
 | --------------------------------------- | ---------------------------------- | ---------------------------------------------------------------- |
-| **unified+#2280+PatchedOrt** (shipping) | `xllama-appx` from `build-uwp.yml` | GGUF + ORT, external-data ORT (GPU text routing via `-v2` asset) |
+| **unified** (shipping) | `xllama-appx` from `build-uwp.yml` | GGUF via llama.cpp on D3D12 (no ORT in this fork) |
 | **llamacpp**                            | `xllama-appx-llamacpp`             | Bench A/B only — not for end users                               |
 
 Both UWP lanes compile ggml with `GGML_USE_CPU_REPACK` since PR #155 (the
@@ -193,7 +193,7 @@ ctest --test-dir build/linux-test --output-on-failure
 
 ## Validation checklist
 
-1. Deploy the default **`xllama-appx`** CI artifact (unified + PatchedGenAI #2280; version is `Major.Minor.Build` from `uwp/AppxManifest.xml` with the **Revision** auto-stamped from the CI run number — see `CHANGELOG.md`).
+1. Deploy the default **`xllama-appx`** CI artifact (unified, llama.cpp only; version is `Major.Minor.Build` from `uwp/AppxManifest.xml` with the **Revision** auto-stamped from the CI run number — see `CHANGELOG.md`).
    ⚠️ **Coming from ≤1.4.x**: 1.5.0.0 changed the package identity
    (`VenereLabs.xllama` → `GianlucaMazza.xllama`) — it installs as a NEW app,
    LocalState does not carry over, and the old app should be uninstalled

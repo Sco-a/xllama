@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
     inputs:
       granite_full_checkpoint:
@@ -15,7 +16,7 @@ on:
 # runs on the same branch cancel so only the latest commit is tested.
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -93,7 +94,7 @@ jobs:
 
       - name: Verify shell script quality
         run: |
-          shellcheck scripts/*.sh
+          shellcheck scripts/*.sh scripts/lora-spike/*.sh
 
       - name: Verify logit parity and tensor comparator negative controls
         run: |
@@ -218,17 +219,6 @@ jobs:
           test -s "$XLLAMA_TEST_DECODE_FAULT_MODEL"
           ctest --test-dir build/linux-test --output-on-failure --no-tests=error
 
-      - name: Verify the test-suite size
-        run: |
-          out=$(./build/linux-test/tests/xllama-tests | tail -3)
-          cases=$(sed -n 's/.*test cases: *\([0-9]*\) .*/\1/p' <<<"$out")
-          asserts=$(sed -n 's/.*assertions: *\([0-9]*\) .*/\1/p' <<<"$out")
-          [ -n "$cases" ] && [ -n "$asserts" ] || {
-            echo "could not parse doctest output:"; echo "$out"; exit 1; }
-          echo "Suite: ${cases} cases / ${asserts} assertions"
-          # The suite size is a citable fact (cited in CHANGELOG, ROADMAP, etc.).
-          # If it changes, update the docs that cite it.
-
       - name: Smoke test
         run: ./build/linux-test/bin/xllama-cli --help
 
@@ -263,7 +253,6 @@ jobs:
           fi
 
       - uses: actions/upload-artifact@v7
-        if: success()
         with:
           name: xllama-cli-linux
           path: build/linux-test/bin/xllama-cli

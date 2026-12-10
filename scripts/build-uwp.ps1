@@ -170,18 +170,17 @@ if ($StoreSku) {
     Write-Host "Store SKU: XLLAMA_STORE_SKU=1, manifest=$ManifestName"
 }
 
-if ($Backend -ne "ort") {
-    # Native fxc: Wine's fxc miscompiles the optimized DXBC bytecode.
-    # CI restores shaders/generated from the shader-hash cache and sets
-    # XLLAMA_DXIL_CACHED=1; fxc is then skipped. A missing probe file forces a
-    # regeneration, so a partial cache cannot ship without DXBC.
-    $GeneratedProbe = Join-Path $RepoRoot "shaders\generated\ggml_d3d12_silu_f32_dxil.h"
-    if ($env:XLLAMA_DXIL_CACHED -eq "1" -and (Test-Path $GeneratedProbe)) {
-        Write-Host "Using cached D3D12 shader headers (XLLAMA_DXIL_CACHED=1)"
-    } else {
-        & (Join-Path $RepoRoot "scripts\compile-gpugemv-fxc.ps1")
-    }
+# Native fxc: Wine's fxc miscompiles the optimized DXBC bytecode.
+# CI restores shaders/generated from the shader-hash cache and sets
+# XLLAMA_DXIL_CACHED=1; fxc is then skipped. A missing probe file forces a
+# regeneration, so a partial cache cannot ship without DXBC.
+$GeneratedProbe = Join-Path $RepoRoot "shaders\generated\ggml_d3d12_silu_f32_dxil.h"
+if ($env:XLLAMA_DXIL_CACHED -eq "1" -and (Test-Path $GeneratedProbe)) {
+    Write-Host "Using cached D3D12 shader headers (XLLAMA_DXIL_CACHED=1)"
+} else {
+    & (Join-Path $RepoRoot "scripts\compile-gpugemv-fxc.ps1")
 }
+
 
 # ---------------------------------------------------------------------------
 # Build + sign
@@ -218,30 +217,29 @@ if ($env:XLLAMA_CCACHE_CL_DIR) {
 if ($StoreSku) {
     $MsBuildArgs += "/p:XllamaStoreSku=true"
 }
-if ($Backend -ne "ort") {
-    Write-Host "Backend: $Backend (links the static ggml/llama lib)"
-    $MsBuildArgs += "/p:XllamaBackend=$Backend"
-    # Pre-build the static ggml/llama lib explicitly: the solution maps it
-    # ActiveCfg-only (no Build.0 — the ORT variants must not compile it, the
-    # submodule may be absent there), so the solution build resolves the
-    # ProjectReference path but does not build the lib itself (LNK1181).
-    $GgmlProj = Join-Path $RepoRoot "uwp/ggml-uwp.vcxproj"
-    Write-Host "Pre-building ggml-uwp.vcxproj ($Configuration|$Platform) ..."
-    & $MsBuild $GgmlProj "/p:Configuration=$Configuration" "/p:Platform=$Platform" "/m" "/nologo" @CacheArgs
-    if ($LASTEXITCODE -ne 0) {
-        Write-Error "ggml-uwp build failed ($LASTEXITCODE)"
-        exit $LASTEXITCODE
-    }
-    # Same mapping for the static llama-common lib (common/chat for tool
-    # proposals, ADR 0004): ActiveCfg-only in the solution, so build it here.
-    $CommonProj = Join-Path $RepoRoot "uwp/llama-common-uwp.vcxproj"
-    Write-Host "Pre-building llama-common-uwp.vcxproj ($Configuration|$Platform) ..."
-    & $MsBuild $CommonProj "/p:Configuration=$Configuration" "/p:Platform=$Platform" "/m" "/nologo" @CacheArgs
-    if ($LASTEXITCODE -ne 0) {
-        Write-Error "llama-common-uwp build failed ($LASTEXITCODE)"
-        exit $LASTEXITCODE
-    }
+Write-Host "Backend: $Backend (links the static ggml/llama lib)"
+$MsBuildArgs += "/p:XllamaBackend=$Backend"
+# Pre-build the static ggml/llama lib explicitly: the solution maps it
+# ActiveCfg-only (no Build.0 — the ORT variants must not compile it, the
+# submodule may be absent there), so the solution build resolves the
+# ProjectReference path but does not build the lib itself (LNK1181).
+$GgmlProj = Join-Path $RepoRoot "uwp/ggml-uwp.vcxproj"
+Write-Host "Pre-building ggml-uwp.vcxproj ($Configuration|$Platform) ..."
+& $MsBuild $GgmlProj "/p:Configuration=$Configuration" "/p:Platform=$Platform" "/m" "/nologo" @CacheArgs
+if ($LASTEXITCODE -ne 0) {
+    Write-Error "ggml-uwp build failed ($LASTEXITCODE)"
+    exit $LASTEXITCODE
 }
+# Same mapping for the static llama-common lib (common/chat for tool
+# proposals, ADR 0004): ActiveCfg-only in the solution, so build it here.
+$CommonProj = Join-Path $RepoRoot "uwp/llama-common-uwp.vcxproj"
+Write-Host "Pre-building llama-common-uwp.vcxproj ($Configuration|$Platform) ..."
+& $MsBuild $CommonProj "/p:Configuration=$Configuration" "/p:Platform=$Platform" "/m" "/nologo" @CacheArgs
+if ($LASTEXITCODE -ne 0) {
+    Write-Error "llama-common-uwp build failed ($LASTEXITCODE)"
+    exit $LASTEXITCODE
+}
+
 
 $buildExitCode = 0
 try {
