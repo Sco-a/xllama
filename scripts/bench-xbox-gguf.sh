@@ -64,7 +64,7 @@
 #   --decode-progress-ms MS
 #                    Decode progress log every T milliseconds (0 disables).
 #
-# Required hardware: --hardware xbox-series-s|xbox-series-x (or XLLAMA_BENCH_HARDWARE).
+# Required hardware: --hardware xbox-one-s|xbox-series-s|xbox-series-x (or XLLAMA_BENCH_HARDWARE).
 # This records an operator declaration, not automatic model detection.
 # Required env: XBOX_IP, XBOX_USER, XBOX_PASS
 #
@@ -199,8 +199,8 @@ done
 
 # Explicit declaration is mandatory. It does not establish observed hardware.
 case "$HARDWARE" in
-xbox-series-s|xbox-series-x) ;;
-*) echo "unsupported benchmark hardware: '${HARDWARE}' (use --hardware xbox-series-s|xbox-series-x or XLLAMA_BENCH_HARDWARE)" >&2; exit 2 ;;
+xbox-one-s|xbox-series-s|xbox-series-x) ;;
+*) echo "unsupported benchmark hardware: '${HARDWARE}' (use --hardware xbox-one-s|xbox-series-s|xbox-series-x or XLLAMA_BENCH_HARDWARE)" >&2; exit 2 ;;
 esac
 
 : "${XBOX_IP:?XBOX_IP not set — run: source ~/.config/xllama/xbox-env}"
