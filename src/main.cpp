@@ -172,13 +172,21 @@ int main(int argc, char** argv) {
         }
 #endif
         const char* runner = std::getenv("XLLAMA_TRAIN_RUNNER");
-        std::string cmd;
-        if (runner && runner[0] != '\0') {
-            cmd = std::string(runner) + " " + params.train_job_path;
-        } else {
-            // Default: repo-relative host runner (cwd expected = repo root).
-            cmd = std::string("training/host/run_job.sh ") + params.train_job_path;
+        if (!runner || runner[0] == '\0') {
+            std::fprintf(stderr, "train-job: no host runner available (training/host/run_job.sh "
+                                 "was removed with\nthe training tree); set XLLAMA_TRAIN_RUNNER "
+                                 "to a runner script.\n");
+            return 1;
         }
+        // Quote the job path for the shell: it arrives via argv.
+        std::string quoted;
+        for (char c : params.train_job_path) {
+            if (c == '\'')
+                quoted += "'\\''";
+            else
+                quoted += c;
+        }
+        std::string cmd = std::string(runner) + " '" + quoted + "'";
         std::fprintf(stderr, "train-job: %s\n", xllama::format_training_job_summary(job).c_str());
         std::fprintf(stderr, "train-job: exec %s\n", cmd.c_str());
         const int rc = std::system(cmd.c_str());

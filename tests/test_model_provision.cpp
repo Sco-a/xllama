@@ -136,3 +136,10 @@ TEST_CASE("uncatalogued ORT USB imports require a graph beside the config") {
     CHECK_FALSE(xllama::missing_usb_model_file({L"genai_config.json"}, {}).empty());
     CHECK(xllama::missing_usb_model_file({L"genai_config.json", L"decoder.ONNX"}, {}).empty());
 }
+
+TEST_CASE("catalogued GGUF USB imports need no ORT config") {
+    const std::vector<std::wstring> expected{L"Ministral-3-3B-Reasoning-2512-Q4_K_M.gguf"};
+    CHECK(xllama::missing_usb_model_file(expected, expected).empty());
+    CHECK(xllama::missing_usb_model_file({}, expected) ==
+          L"Ministral-3-3B-Reasoning-2512-Q4_K_M.gguf");
+}

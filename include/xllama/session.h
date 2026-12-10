@@ -23,11 +23,10 @@
 
 namespace xllama {
 
-// Which inference backend a session uses. Auto inspects the model identifier
-// (suffix or resolved on-disk layout: *.gguf -> LlamaCpp, else OrtGenAI).
-// Explicit values are honored when a build links both backends; single-backend
-// builds ignore this field.
-enum class Backend { Auto, OrtGenAI, LlamaCpp };
+// Which inference backend a session uses. This fork builds llama.cpp only,
+// so Auto resolves to LlamaCpp; the explicit value exists for call-site
+// clarity (CLI/API params), not for backend selection.
+enum class Backend { Auto, LlamaCpp };
 
 struct SessionParams {
     std::string model_path;   // same semantics as InferenceParams::model_path

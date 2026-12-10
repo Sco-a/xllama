@@ -66,13 +66,21 @@ inline bool dir_satisfies_expected_files(const std::vector<std::wstring>& presen
     return !expected.empty() && missing_expected_file(present, expected).empty();
 }
 
-// Even without catalogue pins, verify the ORT config and graph in the inventory
-// that will be copied. The drive may have changed since discovery.
+// Catalogue-pinned inventories are complete once every expected file is
+// present. Uncatalogued inventories (and legacy ORT layouts) additionally
+// verify the ORT config and graph that will be copied. The drive may have
+// changed since discovery.
 inline std::wstring missing_usb_model_file(const std::vector<std::wstring>& present,
                                            const std::vector<std::wstring>& expected) {
     const auto missing = missing_expected_file(present, expected);
     if (!missing.empty())
         return missing;
+    // GGUF inventories need no ORT config/graph beside the weights.
+    for (const auto& file : expected) {
+        const auto name = normalize_model_path(file);
+        if (name.size() > 5 && name.compare(name.size() - 5, 5, L".gguf") == 0)
+            return {};
+    }
     if (!missing_expected_file(present, {L"genai_config.json"}).empty())
         return L"genai_config.json";
     for (const auto& file : present) {

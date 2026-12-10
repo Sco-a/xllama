@@ -121,21 +121,19 @@ void write_bench_csv(const InferenceParams& params, const InferenceResult& res,
     // is capped by the context window (prompt + new <= n_ctx) and can stop early
     // on EOG, so n_gen_tok is NOT the requested n_predict. Measured 2026-07-21: a
     // 1574-token prompt at n_ctx 2048 caps new tokens at 474 and generated 277.
-    // Placed before `host` so the positional parsing in bench-xbox-ort.sh
+    // Placed before `host` so the positional parsing in older bench consumers
     // ($3 backend, $7 decode_tok_s) keeps working.
-    // max_length: #130. On DirectML this is what actually governs prefill
-    // throughput — the same 1289-token prompt runs at 130 tok/s with max_length
-    // 1801 and 611 tok/s with 2048. n_ctx does not capture it (a control run at
-    // n_ctx 3072 holding max_length at 1801 reproduced the slow figure), and
-    // neither do n_prompt_tok and n_gen_tok, since generation can stop early on
-    // EOG well below the cap. Appended before `host` for the same reason as the
-    // token counts: bench-xbox-ort.sh parses $3 and $7 positionally.
-    // run_index (W1.1/#F1) is appended LAST, after date: every earlier column is
-    // parsed positionally somewhere (bench-xbox-ort.sh reads $3 backend, $7
+    // max_length: the effective generation cap, min(n_ctx, prompt + predict)
+    // (resolve_max_length). n_ctx alone does not capture it: generation stops
+    // at the cap, and n_gen_tok can fall below it on EOG. Kept before `host`
+    // for positional compatibility with older consumers; the summary
+    // generator reads columns by name.
+    // run_index (W1.1/#F1) is appended LAST, after date: every earlier column
+    // is parsed positionally somewhere (shell consumers read $3 backend, $7
     // decode_tok_s, $14 max_length), so a new field can only go on the end
-    // without shifting them. 0 = single-run / legacy; a repeated bench writes the
-    // repetition number so the summary generator can report a spread instead of a
-    // pre-averaged point.
+    // without shifting them. 0 = single-run / legacy; a repeated bench writes
+    // the repetition number so the summary generator can report a spread
+    // instead of a pre-averaged point.
     const char* header = "model,quant,backend,n_ctx,n_threads,"
                          "prompt_tok_s,decode_tok_s,peak_ws_mb,load_ms,"
                          "gpu_mem_mb,gpu_budget_mb,n_prompt_tok,n_gen_tok,max_length,host,date,"
@@ -191,6 +189,8 @@ void write_bench_csv(const InferenceParams& params, const InferenceResult& res,
     const int used_threads = params.n_threads > 0
                                  ? params.n_threads
                                  : (is_llama ? detect_threads_llama() : detect_threads());
+    res.max_length = resolve_max_length(params.n_ctx, static_cast<int>(res.n_p_eval),
+                                        params.n_predict, params.max_length_override);
     fprintf(fp, "%s,%s,%s,%d,%d,%.2f,%.2f,%zu,%.0f,%zu,%zu,%d,%d,%d,%s,%s,%d,%.1f,%.1f\n",
             model_name.c_str(), quant.c_str(), backend, params.n_ctx, used_threads, prompt_tok_s,
             decode_tok_s, res.peak_ws_mb, res.t_load_ms, res.gpu_mem_mb, res.gpu_budget_mb,
