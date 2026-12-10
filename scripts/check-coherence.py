@@ -184,17 +184,24 @@ def main() -> int:
                 good("TAESD overlay downloads pinned MIT licence")
     # The shipped catalogue is models.tsv (the MSIX bundles no
     # manifest.json); the first-launch default must be downloadable from it.
-    tsv_ids = set()
-    for _line in (ROOT / "models.tsv").read_text(encoding="utf-8").splitlines():
-        if _line.strip() and not _line.startswith("#"):
-            tsv_ids.add(_line.split("\t")[0])
+    tsv_lines = (ROOT / "models.tsv").read_text(encoding="utf-8").splitlines()
+    tsv_ids = {
+        row.split("\t")[0] for row in tsv_lines if row.strip() and not row.startswith("#")
+    }
     m = re.search(r"DefaultChatModelId\(\).*?return L\"([^\"]+)\"", mp, re.S)
     if not m:
         err("DefaultChatModelId not found")
     else:
         default = m.group(1)
-        if default not in tsv_ids:
-            err(f"DefaultChatModelId {default} not in models.tsv")
+        first_validated = next(
+            (row.split("\t")[0] for row in tsv_lines if row.split("\t")[4:5] == ["validated"]),
+            None,
+        )
+        if default != first_validated:
+            err(
+                f"DefaultChatModelId {default} != first validated models.tsv row "
+                f"{first_validated}"
+            )
         else:
             good(f"DefaultChatModelId={default}")
 

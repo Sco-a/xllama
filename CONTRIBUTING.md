@@ -1,7 +1,7 @@
 # Contributing to xllama
 
-Thanks for helping. This is a research project targeting **Xbox Series S
-consoles (Developer Mode)**. Supported on Series S and Series X. The project measures on Series S; the Series X runs come from an independent tester. Most constraints come from the UWP/AppContainer sandbox, so read
+Thanks for helping. This is a fork targeting **Xbox One S consoles
+(Developer Mode)**. Most constraints come from the UWP/AppContainer sandbox, so read
 [`AGENTS.md`](AGENTS.md) (conventions + repo map) and
 [`docs/uwp-constraints.md`](docs/uwp-constraints.md) first.
 
@@ -72,16 +72,13 @@ logic when the behaviour is not WinRT-specific.
   build `uwp/` locally on Linux. Say so in the PR if you couldn't.
 - **Inference backend**: llama.cpp only, on Linux and UWP alike (the ORT
   lane was removed). Keep both UWP variants and the Linux build working.
-- **Adding a model**: usually just a `uwp/models/manifest.json` entry — check the
-  size/RAM/per-file limits in [`docs/model-selection.md`](docs/model-selection.md)
-  and the design limits below.
-- **Publishing ORT model assets**: every asset must pass the logit-parity gate
-  before `gh release upload` — runbook in
-  [`docs/model-selection.md`](docs/model-selection.md#publishing-ort-model-assets-models-v1--logit-parity-gate).
+- **Adding a model**: usually just a `models.tsv` row (regenerate with
+  `tools/gen-models-tsv.py`) — check the size/RAM/per-file limits in
+  [`docs/model-selection.md`](docs/model-selection.md) and the design limits below.
 
 ## Model catalogue design limits
 
-The in-app model list (`uwp/models/manifest.json`) is a curated allowlist of
+The in-app model list (`models.tsv`) is a curated allowlist of
 **model weights**, not a store, shop, or marketplace.
 
 - **Weights only (data).** Catalogue entries are model weights. Never add

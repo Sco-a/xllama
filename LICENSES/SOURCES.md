@@ -135,17 +135,6 @@ verified by downloading the six release assets; no mismatch):
   `Qwen3.5-0.8B-Q4_K_M.gguf` re-hosted unchanged
   (`LICENSES/Qwen-Qwen3.5-0.8B-NOTICE` → `qwen35-0.8b_NOTICE`).
 
-## TAESD — MIT
-
-The Hugging Face model card `madebyollin/taesd` declares `license: mit` and
-ships no `LICENSE` file. The copyright line is taken from the project's GitHub
-licence.
-
-- **Local file:** `LICENSES/madebyollin-taesd-LICENSE`
-- **Licence text source:** https://raw.githubusercontent.com/madebyollin/taesd/main/LICENSE
-- **Licence-file commit:** `f38b7ed32dd0aa17cb8ead2f830ec5f9ecf3475b` (2023-04-16)
-- **HF model-card revision:** `614f76814bbe30edbe2e627ace1c2234c81a2c0e` (2024-11-07)
-
 ## llama.cpp — MIT
 
 Statically linked into the shipping unified UWP binary (and the llama.cpp

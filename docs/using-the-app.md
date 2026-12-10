@@ -68,9 +68,9 @@ once; the choice is stored with the conversation and appended to
 The catalogue is not one model in several sizes. Three kinds behave differently
 in ways you will notice, and the picker does not explain them:
 
-- **Chat** (the default, LFM2.5-350M, the larger LFM2.5-1.2B / LFM2-2.6B, and
-  heavier peers such as Llama-3.2-3B or Phi-4-mini, a ~2.5 GB download) — a
-  2048-token context (Phi-4-mini: 4096). This is what a first launch gives you.
+- **Chat** (the default, Ministral 3B Reasoning 2512 Q4_K_M, ~2.15 GB) — an
+  8192-token context. This is what a first launch gives you. Other catalogue
+  models (coding tiers, embeddings, smaller GGUFs) are in `models.tsv`.
 - **Coding** (`qwen25-coder-1.5b`, with `qwen25-coder-0.5b` as the fast tier)
   — the same UI, but the session opens a **4096-token** context, because the
   point of the tier is pasting real source. That is the only difference you
@@ -119,7 +119,7 @@ chat`. On a coding session that ceiling is 4096 tokens, roughly 13 KB of dense
 ## Settings (`[S]`)
 
 - **Model** — ComboBox populated from the model catalogue
-  (`uwp/models/manifest.json`; overridable, see
+  (`models.tsv` at the repository root; see
   [model-selection.md](./model-selection.md)). Selecting an entry with a
   download URL fetches it on the spot; entries without one expect USB or
   Device Portal provisioning. After a successful on-device personalize train

@@ -414,12 +414,7 @@ SD-Turbo: This Stability AI Model is licensed under the Stability AI Community
 License, Copyright © Stability AI Ltd. All Rights Reserved. Powered by Stability
 AI.
 
-### TAESD — a faster diffusion VAE decoder
+### TAESD (upstream, not in this fork)
 
-`madebyollin/taesd` (MIT) is a **4.9 MB** tiny autoencoder that drop-in replaces
-SD-Turbo's 94 MB VAE decoder (same `latent_sample [1,4,64,64] → sample
-[1,3,512,512]` contract). On console the VAE stage is 2.6 s of the 6.9 s total,
-so TAESD targets **~4.5 s/image** and frees ~90 MB of GPU. Export with
-`diffusion/export_taesd.py` (the diffusers `AutoencoderTiny` decoder already
-emits SD `[-1,1]` — the [0,1]→remap assumption was falsified); validate the swap
-with `validate_pipeline.py <sd_dir> out.png "<prompt>" 1 42 <taesd_dir>`.
+TAESD/SD-Turbo are not in this fork's catalogue (`models.tsv`); the
+upstream export/validation flow was removed with the diffusion tree.

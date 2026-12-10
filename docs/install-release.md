@@ -93,8 +93,8 @@ console receipt** for that release and select its exact MSIX. The app tag
 can point to a later commit that adds the receipts.
 
 ```bash
-gh attestation verify "$msix" --repo gianlucamazza/xllama \
-  --signer-workflow gianlucamazza/xllama/.github/workflows/build-uwp.yml \
+gh attestation verify "$msix" --repo Sco-a/xllama \
+  --signer-workflow Sco-a/xllama/.github/workflows/build-uwp.yml \
   --source-ref refs/heads/main --source-digest "$source_sha"
 ```
 
@@ -179,8 +179,8 @@ the selected run's exact `headSha` and successful status before downloading:
 ```bash
 # Example: verified 2026-09-28 run; choose the run for your target commit.
 XLLAMA_RUN_ID=36422945110
-gh run view "$XLLAMA_RUN_ID" --repo gianlucamazza/xllama --json headSha,conclusion
-gh run download "$XLLAMA_RUN_ID" --repo gianlucamazza/xllama \
+gh run view "$XLLAMA_RUN_ID" --repo Sco-a/xllama --json headSha,conclusion
+gh run download "$XLLAMA_RUN_ID" --repo Sco-a/xllama \
   --name xllama-appx --dir "/tmp/xllama-ci-${XLLAMA_RUN_ID}"
 # Locate the one MSIX under AppPackages, then use deploy.sh as in §2.
 ```

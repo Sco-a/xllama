@@ -9,8 +9,8 @@ Release status in [release-readiness.md](release-readiness.md); LAN protocol in
 ## Thesis
 
 xllama is a local inference stack that runs on the Xbox One S in
-Developer Mode. Supported on Series S and Series X. The project measures on
-Series S; the Series X runs come from an independent tester. It has four
+Developer Mode. This fork targets the One S; upstream Series S/X figures
+are historical context. It has four
 parts, described in [architecture.md](architecture.md): the C++ core library,
 the LAN server, the Developer Mode app, and the research report.
 

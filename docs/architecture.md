@@ -890,15 +890,15 @@ spike|discovery|chat|stream|admission|disconnect|budget|tools|framing|embed|pull
 ## Build variants and versioning
 
 CI (`build-uwp.yml`) produces `xllama-appx` (**unified**: llama.cpp only; no ORT/DirectML) +
-hash-pinned **PatchedGenAI #2280** + **PatchedOrt** extdata DLLs from
-`vendor-dlls-v1`) and `xllama-appx-llamacpp` (llama.cpp only). The MSIX version is
+) and `xllama-appx-llamacpp` (llama.cpp only). The MSIX version is
 `Major.Minor.Build` from `uwp/AppxManifest.xml` (bumped per release) with the
 **Revision auto-stamped from the CI run number** (`build-uwp.ps1 -BuildRevision`),
 so in-place console updates never collide on identity. Exception: **1.5.0.0
 changed the package identity itself** (`VenereLabs.xllama` →
 `GianlucaMazza.xllama`, PR #163) — across that boundary there is no in-place
 update: it installs as a new app and LocalState does not carry over (see
-`install-release.md`). First-launch chat default
+`install-release.md`); this fork's identity is `Pithos.Xbox`. First-launch
+chat default
 on all builds is **`ministral-3-3b-reasoning-2512-q4km`** (`DefaultChatModelId()` in
 `MainPage.cpp`, first `validated` row of `models.tsv`).
 

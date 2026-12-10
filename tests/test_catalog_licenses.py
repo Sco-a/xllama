@@ -147,22 +147,5 @@ class CatalogLicensePairingTests(unittest.TestCase):
             self.assertNotIn("models-v1", entry.get("hf_base_url", ""))
             self.assertIsNone(_file_by_name(entry, "LICENSE"))
 
-    def test_taesd_overlay_downloads_mit_licence(self) -> None:
-        text = "\n".join(p.read_text(encoding="utf-8") for p in MAINPAGE_SOURCES)
-        digest = _sha256(LICENSES / "madebyollin-taesd-LICENSE")
-        self.assertIn("sd-turbo-fp16_taesd_LICENSE", text)
-        self.assertIn(digest, text)
-        self.assertIn("TAESD_LICENSE", text)
-        # Pin is a named constant above the ModelFile list (LFM-style sha256).
-        self.assertIn("kTaesdLicenseSha256", text)
-        init = text.find("taesd_vae{")
-        self.assertGreater(init, 0)
-        self.assertLess(
-            text.find("TAESD_LICENSE", init),
-            text.find("vae_decoder/model.onnx", init),
-            "TAESD MIT licence must download before the VAE overlay",
-        )
-
-
 if __name__ == "__main__":
     unittest.main()

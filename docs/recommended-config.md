@@ -22,10 +22,10 @@ Upstream: [microsoft/onnxruntime-genai#2280](https://github.com/microsoft/onnxru
 
 ## UWP build variants
 
-| Variant                                 | CI artifact / command              | When to use                                                      |
-| --------------------------------------- | ---------------------------------- | ---------------------------------------------------------------- |
+| Variant                | CI artifact / command              | When to use                                       |
+| ---------------------- | ---------------------------------- | ------------------------------------------------- |
 | **unified** (shipping) | `xllama-appx` from `build-uwp.yml` | GGUF via llama.cpp on D3D12 (no ORT in this fork) |
-| **llamacpp**                            | `xllama-appx-llamacpp`             | Bench A/B only — not for end users                               |
+| **llamacpp**           | `xllama-appx-llamacpp`             | Bench A/B only — not for end users                |
 
 Both UWP lanes compile ggml with `GGML_USE_CPU_REPACK` since PR #155 (the
 repacked-weight GEMM path was silently dead code before — enabling it raised
