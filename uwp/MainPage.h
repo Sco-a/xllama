@@ -255,12 +255,6 @@ class MainPageController : public std::enable_shared_from_this<MainPageControlle
     mutable std::vector<::xllama::ManifestEntry> m_manifest_cache;
     mutable bool m_manifest_cached{false};
 
-    // Image generation: TAESD tiny VAE replaces the full VAE decoder in-place
-    // under models\sd-turbo-fp16\vae_decoder\ (same UNet/text_encoder).
-    bool m_diffuse_taesd{false};
-    uint32_t m_diffuse_seed{0};      // persisted UI value; 0 = choose a random seed
-    uint32_t m_last_diffuse_seed{0}; // concrete seed used by the active/last run
-
     // Serialize detached API lifecycle workers and discard stale requests so
     // rapid Settings changes cannot apply out of order.
     std::mutex m_api_settings_mutex;

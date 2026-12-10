@@ -356,10 +356,10 @@ void MainPageController::ApRun(std::vector<ApAction> actions, std::chrono::secon
                 SaveSettings();
             });
         } else if (a.op == "set_taesd") {
-            ApDispatchSync([this, on = a.enabled]() {
-                m_diffuse_taesd = on;
-                SaveSettings();
-            });
+            // No diffusion backend in this fork: fail fast instead of
+            // persisting a knob nothing reads.
+            throw std::runtime_error("action " + std::to_string(i) +
+                                     " set_taesd: not available in this build");
         } else if (a.op == "set_system_prompt") {
             ApDispatchSync([this, text = ::xllama::wstring_to_utf8(a.arg)]() {
                 m_system_prompt = text;

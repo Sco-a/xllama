@@ -22,8 +22,6 @@ xllama::AppSettings MainPageController::CurrentSettings() const {
     s.debug_dashboard = m_debug_dashboard;
     s.routing = m_routing;
     s.gpu_model = m_gpu_model;
-    s.diffuse_taesd_vae = m_diffuse_taesd;
-    s.diffuse_seed = m_diffuse_seed;
     s.sampling = m_sampling;
     s.n_predict = m_n_predict;
     return s;
@@ -44,8 +42,6 @@ void MainPageController::LoadSettings() {
         m_debug_dashboard = s.debug_dashboard;
         m_routing = s.routing;
         m_gpu_model = s.gpu_model;
-        m_diffuse_taesd = s.diffuse_taesd_vae;
-        m_diffuse_seed = s.diffuse_seed;
         m_sampling = s.sampling;
         m_n_predict = s.n_predict;
     }
