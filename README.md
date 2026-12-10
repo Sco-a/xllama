@@ -11,6 +11,11 @@ package.
 [![build-uwp](https://github.com/Sco-a/xllama/actions/workflows/build-uwp.yml/badge.svg)](https://github.com/Sco-a/xllama/actions/workflows/build-uwp.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
+<!-- XLLAMA_DOI_START -->
+
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.22118437.svg)](https://doi.org/10.5281/zenodo.22118437)
+<!-- XLLAMA_DOI_END -->
+
 Inference runs entirely on the console. The package is about 5 MB and ships no
 model: on first launch it downloads the default model (~2.15 GB) into
 LocalState, and after that it works offline.
