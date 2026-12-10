@@ -4291,7 +4291,9 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
     // Same op, after the fence: compare the product the shader wrote with the
     // staged inputs it was supposed to read. A zero bad count is the kernel;
     // a full bad count with y == a means the dispatch never wrote y.
-    if (g.xq_ptr) {
+    // Debug-only: gated by vision_oplog so the compares (and their reads of
+    // staged scratch) stay out of the hot path.
+    if (g.vision_oplog && g.xq_ptr) {
         for (const Op& op : ops) {
             if (op.elem != 16 || op.bcast_tok || !op.staged || op.total > 4096 || !op.node->data)
                 continue;
@@ -5151,7 +5153,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             // norm weight (y aliases a in gallocr) and is the only broadcast op
             // whose staged inputs differ by mask bit 16. Prove what was copied
             // into the scratch before the dispatch runs.
-            if (o.elem == 16 && !o.bcast_tok && o.staged && o.total <= 4096 &&
+            if (g.vision_oplog && o.elem == 16 && !o.bcast_tok && o.staged && o.total <= 4096 &&
                 (std::strcmp(node->name, "result_norm") == 0 ||
                  std::strcmp(node->name, "bcast_test") == 0)) {
                 const auto* src_a = static_cast<const std::uint8_t*>(a->data);
@@ -5199,7 +5201,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                               ggml_op_name(node->op), o.elem, o.eps_bits, o.sc_d, o.sc_e, o.total);
                 log_output(msg);
             }
-            if (o.elem == 16 && g.bcast_seen.size() < 16) {
+            if (g.vision_oplog && o.elem == 16 && g.bcast_seen.size() < 16) {
                 const auto buft_name = [](const ggml_tensor* t) -> const char* {
                     if (!t || !t->buffer)
                         return "none";
