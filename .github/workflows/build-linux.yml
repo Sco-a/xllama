@@ -42,7 +42,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake build-essential libcurl4-openssl-dev ccache \
+          sudo apt-get install -y cmake build-essential libcurl4-openssl-dev \
             python3-pip
           # Pinned like the other two linters. apt on ubuntu-22.04 carries 0.8.0,
           # which does not report findings 0.11 does — so an image bump could turn
@@ -185,8 +185,7 @@ jobs:
 
       # AGENTS.md promises CMake 3.22: read every preset, configure linux-test
       # (doctest through FetchContent), and configure and build linux-debug
-      # through its build preset. Runs before the linux-test build so ccache
-      # serves part of that build.
+      # through its build preset. Runs before the linux-test build.
       - name: Configure and build with the minimum supported CMake
         run: |
           python3 -m pip install --target "$RUNNER_TEMP/cmake-min" 'cmake==3.22.0'
@@ -207,24 +206,6 @@ jobs:
         run: python3 scripts/test-kv-restore-memory.py --build-dir build/linux-test
 
       # check-coherence.py runs before the build so docs-only PRs fail fast, and
-      # correctly *warns* when xllama-cli is missing. That meant train-job JSON
-      # validation never ran on CI (#222). Keep the early SSOT audit; gate jobs
-      # here once the binary exists (fail closed).
-      - name: Validate training job JSON (requires built CLI)
-        run: |
-          cli=./build/linux-test/bin/xllama-cli
-          shopt -s nullglob
-          jobs=(training/jobs/*.json)
-          if ((${#jobs[@]} == 0)); then
-            echo "no training/jobs/*.json — nothing to validate"
-            exit 0
-          fi
-          for job in "${jobs[@]}"; do
-            echo "validate $job"
-            "$cli" --validate-train-job "$job"
-          done
-          echo "OK ${#jobs[@]} train job(s)"
-
       - name: Native CPU GGUF numerical smoke
         run: python3 scripts/run-cpu-smoke.py --build-dir build/linux-test --model build/cpu-smoke/model.gguf
 

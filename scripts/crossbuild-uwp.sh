@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
-# crossbuild-uwp.sh — Linux → AppContainer layout matching the CI dual-CRT product.
+# crossbuild-uwp.sh — Linux → AppContainer layout matching the CI package.
 #
-#   crossbuild-uwp.sh [--out DIR] [--backend unified|llamacpp|ort]
+#   crossbuild-uwp.sh [--out DIR] [--backend unified|llamacpp]
 #
 # 1) apply UWP patches on llama.cpp; generate ggml-version.h and build-info.cpp
 # 2) build-project with store /MD (UWP_STORE_CRT=1) when possible
 # 3) pe-import-audit runs inside uwp-crossbuild ≥ 0.5.0 after link
-# 4) stage app-local desktop CRT for ORT (stage-ort-desktop-crt.sh)
 #
 # Requires: uwp-crossbuild ≥ 0.5.4 on PATH (or UWP_CROSSBUILD_ROOT): one SDK
 # version with its own UCRT, and per-source ClCompile metadata.
@@ -85,18 +84,6 @@ echo "==> build-project ($backend) → $out"
 		--out "$out" \
 		--property "XllamaBackend=$backend"
 )
-
-echo "==> stage desktop CRT for ORT (dual-CRT package contract)"
-"$here/stage-ort-desktop-crt.sh" --layout "$out"
-
-if [[ -f "$out/onnxruntime.dll" ]]; then
-	for d in MSVCP140.dll MSVCP140_1.dll VCRUNTIME140.dll VCRUNTIME140_1.dll; do
-		[[ -f "$out/$d" ]] || {
-			echo "error: layout has onnxruntime.dll but missing $d" >&2
-			exit 1
-		}
-	done
-fi
 
 echo "==> layout ready: $out"
 ls -la "$out"
