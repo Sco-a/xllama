@@ -438,10 +438,6 @@ def main() -> int:
     else:
         good(f"{len(script_refs)} script refs resolve")
 
-            else:
-                good(f"job OK {job.name}")
-    else:
-        warn("xllama-cli not built — skip job validation")
 
     # --- the two build systems list the same bridge sources ---
     #
