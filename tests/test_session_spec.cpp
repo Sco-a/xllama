@@ -157,3 +157,52 @@ TEST_CASE("SessionHub reuses only the same load (opt-in: XLLAMA_TEST_MODEL)") {
     hub.invalidate_locked("m"); // this model's files changed: stale even if equal
     CHECK(hub.session == nullptr);
 }
+
+TEST_CASE("context_batch::resolve: FA defaults and caps") {
+    using namespace xllama::context_batch;
+    // Zero request inherits the FA defaults wholesale (8k ctx, 256-wide submits).
+    const Resolved d =
+        resolve(0, 0, 0, kFaCtxDefault, kFaBatchDefault, kFaUbatchDefault, true, true);
+    CHECK(d.fa);
+    CHECK(d.n_ctx == kFaCtxDefault);
+    CHECK(d.n_batch == kFaBatchDefault);
+    CHECK(d.n_ubatch == kFaUbatchDefault);
+    CHECK(d.chunk == kMaxChunkFa);
+
+    // Explicit catalogued choices are honored under the cap.
+    const Resolved e =
+        resolve(2048, 128, 128, kFaCtxDefault, kFaBatchDefault, kFaUbatchDefault, true, true);
+    CHECK(e.n_ctx == 2048);
+    CHECK(e.n_batch == 128);
+    CHECK(e.n_ubatch == 128);
+    CHECK(e.chunk == 128);
+
+    // 512 is a catalogued choice but the FA submit cap is 256.
+    const Resolved c =
+        resolve(8192, 512, 512, kFaCtxDefault, kFaBatchDefault, kFaUbatchDefault, true, true);
+    CHECK(c.n_batch == 512);
+    CHECK(c.n_ubatch == kMaxChunkFa);
+    CHECK(c.chunk == kMaxChunkFa);
+}
+
+TEST_CASE("context_batch::resolve: non-FA GPU and CPU fallbacks") {
+    using namespace xllama::context_batch;
+    // GPU without FA: the tighter 64-wide cap applies and fa reports false.
+    const Resolved g = resolve(4096, 256, 256, 2048, 256, 64, false, true);
+    CHECK_FALSE(g.fa);
+    CHECK(g.n_ubatch == kMaxChunkNoFa);
+    CHECK(g.chunk == kMaxChunkNoFa);
+
+    // CPU: ubatch 0 with a 0 fallback takes the CPU default; chunk follows batch.
+    const Resolved c = resolve(0, 0, 0, 2048, 512, 0, false, false);
+    CHECK_FALSE(c.fa);
+    CHECK(c.n_ctx == 2048);
+    CHECK(c.n_ubatch == kDefaultUbatchCpu);
+    CHECK(c.chunk == 512);
+
+    // Out-of-catalogue requests fall back rather than widening the budget.
+    const Resolved x = resolve(12345, 999, 999, 4096, 256, 128, true, true);
+    CHECK(x.n_ctx == 4096);
+    CHECK(x.n_batch == 256);
+    CHECK(x.n_ubatch == 128);
+}

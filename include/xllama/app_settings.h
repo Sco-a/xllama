@@ -63,7 +63,7 @@ inline constexpr int kBatchChoices[] = {64, 128, 256, 512};
 } // namespace settings_limits
 
 inline constexpr int kDefaultNPredict = 512;
-inline constexpr const char kDefaultGpuModel[] = "smollm2-360m-dml-fp16-v2";
+inline constexpr const char kDefaultGpuModel[] = "";
 inline constexpr const char kSettingsFileName[] = "settings.json";
 // Written as "schema"; 2 = sampling holds only the user's own values,
 // 3 = adds the context (n_ctx/n_batch/n_ubatch) object.
