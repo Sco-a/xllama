@@ -1,7 +1,7 @@
-# Install a release build on Xbox Series S and Series X consoles
+# Install a release build on Xbox One S
 
 Install a tagged app release or a specific CI MSVC package on an Xbox in
-Developer Mode. Supported on Series S and Series X. The project measures on Series S; the Series X runs come from an independent tester.
+Developer Mode. This fork targets the Xbox One S.
 On the [releases page](https://github.com/Sco-a/xllama/releases),
 look for the newest app tag (`v*`). Its notes identify the exact CI package
 and validation results. Research tags (`research-v*`) do not contain an app MSIX.
@@ -243,16 +243,13 @@ Notes:
 
 Launch xllama from Dev Home (or `./scripts/deploy.sh start-app`). The app
 downloads the default chat model with a progress bar, then opens the chat.
-On **unified** shipping builds (v1.1.8+) that default is
-**LFM2.5-350M** (~219 MB catalogue download); older releases used SmolLM2-360M
-INT4 (~421 MB). See
+On all builds that default is
+**Ministral 3B Reasoning 2512 Q4_K_M** (~2.15 GB catalogue download). See
 [using-the-app.md](./using-the-app.md) from here.
 
-For image generation, the SD-Turbo model (2.4 GB) is downloaded from the
-catalogue on the first **Generate** — mind the Developer Mode disk budget (~2.2–2.5 GB
-free by default, **expandable to 90 GB** via Dev Home → Manage Dev Storage; see
-[uwp-constraints.md §9](uwp-constraints.md)). Device Portal provisioning remains available
-(`../diffusion/README.md` (upstream), runbook §7).
+For image generation: not available in this build (no diffusion backend,
+no image model in `models.tsv`); the Image dialog says so and downloads
+nothing.
 
 ## Troubleshooting
 

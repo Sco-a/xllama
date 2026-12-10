@@ -91,9 +91,10 @@ Where to put a change:
   `tests/test_*.cpp` registered in `tests/CMakeLists.txt`.
 - UWP-only UI, LAN server, or headless flags: `uwp/`. You cannot compile
   that tree with the Linux preset. Say so in the PR.
-- A new catalogue model is a `uwp/models/manifest.json` entry after the
+- A new catalogue model is a `models.tsv` row (regenerate with
+  `tools/gen-models-tsv.py` after editing the catalogue source) after the
   ladder in [docs/architecture.md](docs/architecture.md) (host smoke, then
-  console bench, then manifest). `n_ctx` and `role` are session knobs, not a
+  console bench, then catalogue). `n_ctx` and `role` are session knobs, not a
   second backend. No Settings magic for system prompts.
 
 ## Testing
@@ -146,6 +147,8 @@ python3 -m unittest tests/test_validate_benchmark.py tests/test_benchmark_sideca
   tests/test_bench_kv_driver.py tests/test_eval_standard.py tests/test_hellaswag_token_mean.py \
   tests/test_eval_standard_generative.py tests/test_benchmark_summary_standard.py tests/test_models_tsv.py \
   tests/test_apply_llama_patches.py tests/test_distributed_inference_model.py
+  # The Pithos parity/state/bench harnesses and the ASan/UBSan suite
+  # run as separate CI steps (build-linux.yml, sanitizers.yml).
 ```
 
 The numerical comparator tests need numpy (and `pyyaml` for gguf-py in `test_make_moe_fixture.py`), which CI installs for them:
@@ -219,7 +222,7 @@ include/xllama/     WinRT-free headers. One concern per header.
 src/bridge/         Shared .cpp for Linux and UWP (inference, session, training, probes)
 src/main.cpp        Linux CLI entry point (argument parsing in src/bridge/cli.cpp)
 uwp/                C++/WinRT app, LAN API, headless flags, AppxManifest, vcxproj
-  models/manifest.json   Catalogue data
+  ../models.tsv          Catalogue data (runtime downloads)
   packages.config        NuGet pins
 tests/              doctest (test_*.cpp) plus a few unittest modules
 scripts/            Deploy, bench, validate, crossbuild, coherence
@@ -284,8 +287,7 @@ The sampler chain is not a header under `include/`: `src/bridge/sampler_chain.h`
 
 Linux CI is `.github/workflows/build-linux.yml` on every pull request and on
 pushes to `main` (feature-branch pushes do not build). It formats, shellchecks, runs the
-Python gates above, configures `linux-test`, builds, validates training jobs,
-and runs ctest.
+Python gates above, configures `linux-test`, builds, and runs ctest.
 
 UWP CI is `.github/workflows/build-uwp.yml` on `windows-2022`:
 

@@ -19,10 +19,9 @@ assistants, in Developer Mode.
 
 Two roles:
 
-1. **In-house inference on the console.** Chat, LAN API generation, and image
-   generation run on the console. Fine-tuning is experimental: host PEFT runs
-   on a workstation, and the in-app training flow is not walked end to end on
-   a console.
+1. **In-house inference on the console.** Chat, vision, and LAN API generation
+   run on the console. Image generation and the training flows are not part
+   of this fork (the bridge retains device-train code for the CLI).
 2. **MIT-licensed inference code** a studio could reuse in its own published
    game. xllama is MIT-licensed, so a studio could reuse its inference code in
    its own game. That path isn't built or tested: today xllama runs on the

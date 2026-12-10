@@ -169,25 +169,6 @@ def main() -> int:
 
     # --- code defaults ---
     mp = mainpage_sources()
-    taesd_license = license_dir / "madebyollin-taesd-LICENSE"
-    if taesd_license.is_file():
-        taesd_sha = hashlib.sha256(taesd_license.read_bytes()).hexdigest()
-        if "sd-turbo-fp16_taesd_LICENSE" not in mp or taesd_sha not in mp:
-            err("MainPage.cpp TAESD overlay missing pinned MIT licence download")
-        else:
-            taesd_init = mp.find("taesd_vae{")
-            lic_pos = mp.find("TAESD_LICENSE", taesd_init)
-            vae_pos = mp.find("vae_decoder/model.onnx", taesd_init)
-            if taesd_init < 0 or lic_pos < 0 or vae_pos < 0 or lic_pos > vae_pos:
-                err("MainPage.cpp TAESD overlay must fetch MIT licence before the VAE")
-            else:
-                good("TAESD overlay downloads pinned MIT licence")
-    # The shipped catalogue is models.tsv (the MSIX bundles no
-    # manifest.json); the first-launch default must be downloadable from it.
-    tsv_lines = (ROOT / "models.tsv").read_text(encoding="utf-8").splitlines()
-    tsv_ids = {
-        row.split("\t")[0] for row in tsv_lines if row.strip() and not row.startswith("#")
-    }
     m = re.search(r"DefaultChatModelId\(\).*?return L\"([^\"]+)\"", mp, re.S)
     if not m:
         err("DefaultChatModelId not found")
@@ -442,7 +423,6 @@ def main() -> int:
     for path in list((ROOT / "docs").glob("*.md")) + [
         ROOT / "README.md",
         ROOT / "AGENTS.md",
-        ROOT / "training/README.md",
         ROOT / "bench/README.md",
     ]:
         if not path.exists():
@@ -458,30 +438,6 @@ def main() -> int:
     else:
         good(f"{len(script_refs)} script refs resolve")
 
-    # --- training jobs (optional CLI) ---
-    cli = next(
-        (
-            p
-            for p in (
-                ROOT / "build/linux-test/bin/xllama-cli",
-                ROOT / "build/linux-release/bin/xllama-cli",
-            )
-            if p.exists()
-        ),
-        None,
-    )
-    if cli:
-        # training/jobs/ holds only TrainingJob JSON (manifest overrides live
-        # under training/manifest-overrides/ — not validated as jobs).
-        for job in sorted((ROOT / "training/jobs").glob("*.json")):
-            r = subprocess.run(
-                [str(cli), "--validate-train-job", str(job)],
-                capture_output=True,
-                text=True,
-                cwd=ROOT,
-            )
-            if r.returncode != 0:
-                err(f"invalid job {job.name}: {(r.stderr or r.stdout)[:160]}")
             else:
                 good(f"job OK {job.name}")
     else:

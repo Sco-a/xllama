@@ -107,7 +107,6 @@ Header modules (`include/xllama/`), all WinRT-free so they are host-testable:
 | `api_policy.h`                     | `classify_api_tools` — a tool proposal is text in the response; the process does not execute tools. Also `response_format` support, numeric and token-limit checks, and `options.num_ctx` bounds      |
 | `capture_probe.h`                  | GraphicsCapture availability probe (metadata only; never starts a capture)                                                                                                                            |
 | `catalog_trust.h`                  | Catalogue signature types used by the UWP downloader                                                                                                                                                  |
-| `ort_raii.h`                       | RAII `unique_ptr` for `Oga*` types (ORT GenAI C API, UWP path)                                                                                                                                        |
 | `llama_raii.h`                     | RAII `unique_ptr` for `llama_*` types (llama.cpp, Linux + UWP)                                                                                                                                        |
 | `diffusion/png_writer.h`           | PNG writer for diffusion output                                                                                                                                                                       |
 | `diffusion/half.h`                 | Half-precision float utilities                                                                                                                                                                        |
@@ -126,10 +125,6 @@ and the stall watchdog live in `inference_progress.h`),
 `llama_gpu.h` (the one place an `n_gpu_layers` request becomes llama.cpp
 params for the d3d12 backend, plus persistent CPU threadpools for split graphs;
 used by both of the above),
-`decode_loop_ort.h` (consolidated ORT GenAI decode loop — replaces duplicated
-loops in `run_inference_ort` and `OrtSession::run_decode`; stop sequences now
-applied to the stateless path),
-`ort_common.h` (shared ORT setup: SEH translator + `OgaSetLogCallback`),
 `chat_prompt.cpp` (`ChatFormat`, `chat_format_for`, `apply_stop_sequences`),
 `bench.cpp` (bench CSV writer with `run_index` for per-run variance),
 `embedding.cpp` (pooling-aware trim, vector normalization and base64),
@@ -412,16 +407,12 @@ only when Auto would have picked the GPU (or GpuOnly). Tunable prefill batching 
 `SessionParams.n_batch` / `n_ubatch` (`xllama-cli --batch/--ubatch`) — see
 `benchmarks.md` for the (flat) sweep.
 
-Sampling has one code path per backend, both fed by `SamplingConfig` and its
-defaults in `sampling.h`. The **llama.cpp** chain is assembled in exactly one
-place, `src/bridge/sampler_chain.h` (`add_sampler_stages`, #125); the **ORT
-GenAI** search params in one place, `src/bridge/ort_sampling.h`
-(`apply_ort_sampling`, #141) — including the greedy guard (temperature 0 pins the
-argmax and skips the repetition penalty). #125 unified only the llama.cpp side;
-the ORT params stayed hand-duplicated across `run_inference_ort` and
-`OrtSession::make_params` and drifted on that guard until #141 gave them a shared
-builder too. Now neither backend's two surfaces (CLI/bench vs GUI/API) can diverge
-by construction.
+Sampling has one code path, fed by `SamplingConfig` and its defaults in
+`sampling.h`. The chain is assembled in exactly one place,
+`src/bridge/sampler_chain.h` (`add_sampler_stages`, #125), so the CLI/bench
+and GUI/API surfaces cannot diverge by construction. (The former ORT GenAI
+chain was removed with the lane; greedy temperature 0 pins the argmax and
+skips the repetition penalty.)
 
 **Which values** that config holds has one home too, `model_sampling.h`
 (`resolve_sampling`). The layers apply in one order on every surface:
@@ -1017,7 +1008,6 @@ host Release smoke (quality + peak)
 One doctest binary, `xllama-tests`, built from `tests/test_*.cpp`. CI prints
 the case and assertion totals (`Verify the test-suite size`); this page does
 not keep a second copy. Headers without a dedicated file are header-only RAII wrappers or UWP-only types
-(`llama_raii.h`, `ort_raii.h`, `d3d12_dyn.h`, `catalog_trust.h`).
 
 | Test file                          | Under test                                                                                                                                            |
 | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
