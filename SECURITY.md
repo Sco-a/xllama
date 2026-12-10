@@ -12,7 +12,7 @@ xllama moves fast and only the latest tagged release receives security fixes.
 ## Reporting a vulnerability
 
 Use GitHub's **private vulnerability reporting**:
-<https://github.com/gianlucamazza/xllama/security/advisories/new>
+<https://github.com/Sco-a/xllama/security/advisories/new>
 
 Please do not open public issues for suspected vulnerabilities.
 

@@ -13,11 +13,10 @@ The shared core is C++17 under
 `include/xllama/` (WinRT-free, host-testable) and `src/bridge/`. Two front
 ends call it: `xllama-cli` on Linux, and the C++/WinRT UWP app in `uwp/`.
 
-Shipping inference is a **unified** build. At runtime, `*.gguf` goes through
-llama.cpp and everything else through ONNX Runtime GenAI + DirectML. The
-Linux CMake build is llama.cpp only (`XLLAMA_USE_LLAMA`). UWP ORT code stays
-under `#ifdef XLLAMA_USE_ORT` (`src/bridge/inference.cpp`), with RAII for the
-OGA handles in `include/xllama/ort_raii.h`.
+Shipping inference is llama.cpp only, on Linux and UWP alike: the ONNX
+Runtime/DirectML lane was removed, so `XLLAMA_USE_ORT` is never defined and
+no ORT code compiles. The Linux CMake build is llama.cpp only
+(`XLLAMA_USE_LLAMA`).
 
 `llama.cpp/` is a git submodule. Do not commit edits inside it. AppContainer
 fixes and backports of upstream fixes belong in `patches/` and are applied by
@@ -140,15 +139,12 @@ python3 -m unittest tests/test_validate_benchmark.py tests/test_benchmark_sideca
   tests/test_console_taesd_result.py tests/test_api_framing_status.py \
   tests/test_measure_api_ttfb.py \
   tests/test_catalog_licenses.py tests/test_package_notices.py \
-  tests/test_diffusion_export.py \
-  tests/test_redact_recorded_path.py tests/test_phase16_coding.py tests/test_host_model_trust.py \
-  tests/test_dependency_monitoring.py tests/test_host_training_env.py \
-  tests/test_prepare_ort_source.py \
-  tests/test_prepare_genai_source.py \
+  tests/test_redact_recorded_path.py tests/test_phase16_coding.py \
+  tests/test_dependency_monitoring.py \
   tests/test_d3d12_layer_log.py tests/test_d3d12_selftest.py tests/test_ort_profile.py \
   tests/test_replay_moe_cache.py \
   tests/test_bench_kv_driver.py tests/test_eval_standard.py tests/test_hellaswag_token_mean.py \
-  tests/test_eval_standard_generative.py tests/test_benchmark_summary_standard.py \
+  tests/test_eval_standard_generative.py tests/test_benchmark_summary_standard.py tests/test_models_tsv.py \
   tests/test_apply_llama_patches.py tests/test_distributed_inference_model.py
 ```
 
@@ -294,11 +290,11 @@ and runs ctest.
 
 UWP CI is `.github/workflows/build-uwp.yml` on `windows-2022`:
 
-| Artifact               | What it is                                                |
-| ---------------------- | --------------------------------------------------------- |
-| `xllama-appx`          | Shipping package: unified + patched GenAI + patched ORT   |
-| `xllama-appx-llamacpp` | Bench-only llama.cpp lane, not the pad chat build         |
-| `xllama-appx-store`    | Store SKU, only `workflow_dispatch` with `store_sku=true` |
+| Artifact               | What it is                                                 |
+| ---------------------- | ---------------------------------------------------------- |
+| `xllama-appx`          | Shipping package: unified variant (llama.cpp only, no ORT) |
+| `xllama-appx-llamacpp` | Bench-only llama.cpp lane, not the pad chat build          |
+| `xllama-appx-store`    | Store SKU, only `workflow_dispatch` with `store_sku=true`  |
 
 That CI MSVC package is the shipping and measurement path on Series S. A
 Linux `scripts/crossbuild-uwp.sh` package can launch; ORT/GenAI, first boot,
@@ -322,14 +318,10 @@ source ~/.config/xllama/xbox-env
 ./scripts/install-latest-build.sh          # fresh install; uninstalls and wipes LocalState
 ```
 
-No model ships in the MSIX. First launch downloads the default chat model:
-`lfm25-350m` in the unified build, `smollm2-360m-cpu-int4` in an ORT-only build.
-
-`DirectML.dll`, `onnxruntime.dll`, and `onnxruntime-genai.dll` need
-`<DeploymentContent>true</DeploymentContent>` or the MSIX omits them. Merge
-`.onnx.data` with `scripts/merge_onnx_external_data.py` before packaging; CI
-does this. See [docs/fp16-extdata-runbook.md](docs/fp16-extdata-runbook.md)
-and [docs/uwp-constraints.md](docs/uwp-constraints.md).
+No model ships in the MSIX (CI fails the build if a model file appears in
+the package). First launch downloads the default chat model from
+`models.tsv` (Ministral 3B Reasoning Q4_K_M, about 2.15 GB).
+Platform limits live in [docs/uwp-constraints.md](docs/uwp-constraints.md).
 
 ## Versioning
 
