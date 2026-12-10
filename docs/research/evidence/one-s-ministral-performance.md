@@ -1,0 +1,26 @@
+# Xbox One S performance receipts — Ministral 3B Reasoning 2512 Q4_K_M
+
+Operator-declared measurements taken on the project Xbox One S (Developer
+Mode, "Game" designation) during the Pithos fork bring-up, via the LAN API
+on the installed `Pithos.Xbox` package. These are session receipts, not
+generated `bench/results/` rows; the generated summary in
+`docs/benchmarks.md` remains the upstream Series S/X history.
+
+| Measurement                                    | Value               | Method                                         |
+| ---------------------------------------------- | ------------------- | ---------------------------------------------- |
+| Decode, greedy (temp 0), 256 tok               | 10.5–10.8 tok/s     | `POST /v1/chat/completions`, usage tokens      |
+| Decode, temp 0.15 / top-p 0.95, 256 tok        | 10.5–10.7 tok/s     | same, after sparse-penalties patch (0012)      |
+| Sampler time, temp 0.15                        | 5.4 → 1.0 ms/token  | `host breakdown` log before/after patch 0012   |
+| Prefill, 2102-token prompt (TTFT)              | 71–79 tok/s (~78)   | streamed, first-token time; ubatch 256 default |
+| Prefill, 2102-token prompt, ubatch 64 (before) | 71.4 tok/s          | same method                                    |
+| GPU streaming read (gpubw, 1024 MB buffer)     | 38.63 GB/s          | `scripts/bench-gpubw.sh`                       |
+| D3D12 selftest                                 | GATE=PASS, 68 cases | `bench-d3d12-selftest.sh --device one-s`       |
+
+Reference points for future iterations on this hardware:
+
+- Decode reads ~2042 MiB of weights per token, so the streaming ceiling is
+  ~18–19 tok/s at 38.6 GB/s; the engine sustains ~28 GB/s effective.
+- Prefill at 78 tok/s is ~0.47 TFLOPS against a ~1.3–1.4 TFLOPS FP32 peak.
+- Rejected by measurement (reverted): GEMM K_TILE 16 (+18% selftest ms),
+  GEMM header hoist (+26–42%), direct-L1 activation reads (4.2–4.5× worse),
+  async submission ring (neutral; 1 submission per graph call already).

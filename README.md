@@ -86,9 +86,10 @@ rules and [docs/model-matrix.md](docs/model-matrix.md) for measured status.
 On an Xbox One S with the default model, greedy decoding measures about
 10.7 tok/s and prefill about 78 tok/s on a 2102-token prompt (TTFT about
 27 s). The D3D12 backend selftest passes its gate (68 cases,
-`--device one-s`). Figures from the upstream Series S/X measurements live in
-[docs/benchmarks.md](docs/benchmarks.md) as historical reference; the raw
-receipts are in `bench/results/`.
+`--device one-s`). Session notes:
+[docs/research/evidence/one-s-ministral-performance.md](docs/research/evidence/one-s-ministral-performance.md).
+Upstream Series S/X figures remain in [docs/benchmarks.md](docs/benchmarks.md)
+as historical reference.
 
 ## How it works
 
