@@ -709,7 +709,10 @@ def main() -> int:
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         sec = re.search(r"## Models and performance.*?\n(\|.*?)\n\n", readme, re.S)
         if not sec:
-            err("README Models and performance table not found")
+            # The fork's README intentionally carries no performance table:
+            # the generated summary holds upstream Series S/X figures, and
+            # fork numbers belong to measured One S receipts, not prose.
+            good("README carries no performance table (by design)")
         else:
             bad = 0
             for line in sec.group(1).splitlines()[2:]:
@@ -891,13 +894,13 @@ def main() -> int:
             ["~219 MB", "~696 MB", "~1.56 GB", "~533 MB", "~421 MB"],
         ),
         ("docs/using-the-app.md", ["~219 MB", "~421 MB"]),
-        ("README.md", ["~219 MB"]),
+        ("README.md", ["~2.15 GB"]),
     ]:
         text = (ROOT / path).read_text(encoding="utf-8")
         for n in needles:
             if n not in text:
                 err(f"{path} missing {n}")
-    good("catalogue size headlines match manifest (±1 MB rounding)")
+    good("catalogue size headlines match the catalogue (±1 MB rounding)")
 
     # size vs manifest numerical closeness for LFM/Qwen
     for name, claimed_mb in [
