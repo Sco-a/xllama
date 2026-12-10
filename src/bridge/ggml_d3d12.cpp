@@ -1173,6 +1173,8 @@ int pso_for(ggml_type t) {
 struct Gpu {
     ComPtr<ID3D12Device> device;
     ComPtr<ID3D12CommandQueue> queue;
+    ComPtr<ID3D12CommandAllocator> alloc;
+    ComPtr<ID3D12GraphicsCommandList> cl;
     ComPtr<ID3D12RootSignature> root;
     ComPtr<ID3D12PipelineState> pso[kPsoCount][2]; // [type][0 = 64 threads, 1 = 128]
     // A2's two-columns-per-group kernels; nullable individually, baseline wins.
@@ -1298,6 +1300,7 @@ struct Gpu {
     bool rope = false;
     bool rope_yarn = true; // d3d12-rope-yarn.txt = 0 keeps YaRN on the CPU
     ComPtr<ID3D12QueryHeap> ts;
+    ComPtr<ID3D12Resource> ts_rb;
     // #421 per-dispatch timing (d3d12-dispatch-timing.txt): one timestamp
     // before the first dispatch and one after each, grown on demand.
     bool dispatch_timing = false;
@@ -1310,43 +1313,11 @@ struct Gpu {
     D3D12_GPU_VIRTUAL_ADDRESS argmax_out_va = 0;
     std::uint8_t* staging_ptr = nullptr;
     std::uint8_t* readback_ptr = nullptr;
-    // Async submission ring: recording the next submission overlaps GPU
-    // execution of the previous one. Two slots ping-pong; a slot's
-    // allocator/list/xq staging is only reused after its fence completes
-    // (finish_slot), and backend_graph_compute waits every slot before
-    // returning, preserving the "graph complete on return" contract.
-    // Synchronous callers (argmax, copies, probes) drain the ring first.
-    static constexpr int kRingSlots = 2;
-    struct BcastCheck {
-        const ggml_tensor* node = nullptr;
-        std::size_t xq_off = 0;
-        std::size_t b_off = 0;
-        std::uint32_t total = 0;
-        std::uint32_t width = 0;
-        bool bcast_b_staged = false;
-    };
-    struct SubmitSlot {
-        ComPtr<ID3D12CommandAllocator> alloc;
-        ComPtr<ID3D12GraphicsCommandList> cl;
-        // q8 activations staging for this slot (CPU-written, GPU-read;
-        // grows on demand to the largest single input).
-        ComPtr<ID3D12Resource> xq;
-        std::uint8_t* xq_ptr = nullptr;
-        std::size_t xq_bytes = 0;
-        ComPtr<ID3D12Resource> ts_rb;
-        UINT64 fence_value = 0;
-        bool pending = false;
-        bool ts_recorded = false;
-        bool ts_ok = false;
-        double last_gpu_ms = 0.0;
-        std::vector<BcastCheck> bcast;
-    };
-    SubmitSlot ring[kRingSlots];
-    int ring_cur = 0;
-    bool ring_failed = false;
-    // Bases produced by the most recent submission; host reads of these
-    // must drain the ring first (see host_read_ready).
-    std::vector<const ggml_tensor*> produced_prev;
+    // q8 activations for the next submission (CPU-written, GPU-read; grows on
+    // demand to the largest single input, ~6 MiB for a 512-token ubatch).
+    ComPtr<ID3D12Resource> xq;
+    std::uint8_t* xq_ptr = nullptr;
+    std::size_t xq_bytes = 0;
     // Own fence: QueueFence waits without a deadline, which can hang the
     // selftest. This one has the same completion guarantee plus a timeout.
     ComPtr<ID3D12Fence> backend_fence;
@@ -1832,20 +1803,15 @@ bool init_gpu(Gpu& g) {
         err = d3d12c::hr_message("CreateCommandQueue", hr);
         return false;
     }
-    for (int i = 0; i < Gpu::kRingSlots && SUCCEEDED(hr); ++i) {
-        hr = g.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,
-                                              IID_PPV_ARGS(&g.ring[i].alloc));
-        if (SUCCEEDED(hr))
-            hr = g.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT,
-                                             g.ring[i].alloc.Get(), nullptr,
-                                             IID_PPV_ARGS(&g.ring[i].cl));
-        if (SUCCEEDED(hr))
-            g.ring[i].cl->Close();
-    }
+    hr = g.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&g.alloc));
+    if (SUCCEEDED(hr))
+        hr = g.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, g.alloc.Get(), nullptr,
+                                         IID_PPV_ARGS(&g.cl));
     if (FAILED(hr)) {
         err = d3d12c::hr_message("CreateCommandList", hr);
         return false;
     }
+    g.cl->Close();
     if (FAILED(g.device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&g.backend_fence)))) {
         err = "CreateFence failed for the backend";
         return false;
@@ -2684,17 +2650,12 @@ bool init_gpu(Gpu& g) {
         qhd.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
         qhd.Count = 2;
         g.device->CreateQueryHeap(&qhd, IID_PPV_ARGS(&g.ts));
-        for (int i = 0; i < Gpu::kRingSlots; ++i) {
-            g.ring[i].ts_rb = d3d12c::create_buffer(g.device.Get(), 256, D3D12_HEAP_TYPE_READBACK,
-                                                    D3D12_RESOURCE_FLAG_NONE,
-                                                    D3D12_RESOURCE_STATE_COPY_DEST, "ts_rb", &err);
-            if (!g.ring[i].ts_rb)
-                break;
-        }
-        if (!g.ts || !g.ring[0].ts_rb || !g.ring[1].ts_rb) {
+        g.ts_rb = d3d12c::create_buffer(g.device.Get(), 256, D3D12_HEAP_TYPE_READBACK,
+                                        D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST,
+                                        "ts_rb", &err);
+        if (!g.ts || !g.ts_rb) {
             g.ts.Reset();
-            for (int i = 0; i < Gpu::kRingSlots; ++i)
-                g.ring[i].ts_rb.Reset();
+            g.ts_rb.Reset();
             err.clear();
         }
     }
@@ -2733,20 +2694,23 @@ Gpu& gpu() {
 
 // Record into the shared list and run it to completion. Caller holds g.mu.
 // `stats` (graph submissions only) receives the record and execute+wait times.
-// Wait for one ring slot's submission, then finish its deferred
-// accounting: timestamp readback and the bcast debug compares. Caller
-// holds g.mu. Fence wait uses the same spin/event policy and deadline
-// as the old synchronous run_now.
-bool finish_slot(Gpu& g, int slot_idx, D3d12PhaseStats* stats) {
+template <typename F> bool run_now(Gpu& g, F&& record, D3d12PhaseStats* stats = nullptr) {
     using clock = std::chrono::steady_clock;
-    Gpu::SubmitSlot& s = g.ring[slot_idx];
-    if (!s.pending)
-        return !g.ring_failed;
     const auto t0 = clock::now();
-    const UINT64 v = s.fence_value;
-    bool ok = true;
-    const auto deadline = t0 + std::chrono::milliseconds(g.fence_timeout_ms);
-    if (g.fence_spin) {
+    g.alloc->Reset();
+    g.cl->Reset(g.alloc.Get(), nullptr);
+    record(g.cl.Get());
+    g.cl->Close();
+    const auto t1 = clock::now();
+    ID3D12CommandList* lists[] = {g.cl.Get()};
+    g.queue->ExecuteCommandLists(1, lists);
+    const auto t2 = clock::now();
+    // Deadline in both wait variants: a stuck GPU must fail the case, not hang
+    // the process. The clock check in the spin loop is sampled, not per spin.
+    const UINT64 v = ++g.backend_fence_value;
+    bool ok = SUCCEEDED(g.queue->Signal(g.backend_fence.Get(), v));
+    const auto deadline = t2 + std::chrono::milliseconds(g.fence_timeout_ms);
+    if (ok && g.fence_spin) {
         for (unsigned spins = 0; g.backend_fence->GetCompletedValue() < v; ++spins) {
             if ((spins & 1023u) == 0 && clock::now() >= deadline) {
                 g.last_error = "fence timeout";
@@ -2755,7 +2719,7 @@ bool finish_slot(Gpu& g, int slot_idx, D3d12PhaseStats* stats) {
             }
             YieldProcessor();
         }
-    } else if (g.backend_fence->GetCompletedValue() < v) {
+    } else if (ok && g.backend_fence->GetCompletedValue() < v) {
         g.backend_fence->SetEventOnCompletion(v, g.backend_fence_event.h);
         const auto left =
             std::chrono::duration_cast<std::chrono::milliseconds>(deadline - clock::now()).count();
@@ -2765,7 +2729,10 @@ bool finish_slot(Gpu& g, int slot_idx, D3d12PhaseStats* stats) {
             ok = false;
         }
     }
-    const auto t1 = clock::now();
+    const auto t3 = clock::now();
+    // A removed device makes GetCompletedValue return UINT64_MAX; the fence
+    // wait can also time out without saying why. Record both before the caller
+    // turns this into a generic submit failure.
     if (ok && g.backend_fence->GetCompletedValue() == UINT64_MAX) {
         g.last_error = "device removed (fence UINT64_MAX)";
         ok = false;
@@ -2776,121 +2743,15 @@ bool finish_slot(Gpu& g, int slot_idx, D3d12PhaseStats* stats) {
             g.last_error +=
                 std::string(" reason=") + d3d12c::hr_message("GetDeviceRemovedReason", reason);
     }
-    s.pending = false;
-    if (!ok)
-        g.ring_failed = true;
-    if (stats) {
-        // Deferred waits attribute the stall at the wait point; the
-        // timestamp-based gpu_ms below stays exact.
-        const double wait_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
-        stats->fence_ms += wait_ms;
-        stats->exec_wait_ms += wait_ms;
-    }
-    if (!ok)
-        return false;
-    s.ts_ok = false;
-    s.last_gpu_ms = 0.0;
-    if (s.ts_recorded && g.ts && s.ts_rb && g.ts_freq > 0) {
-        void* p = nullptr;
-        if (SUCCEEDED(s.ts_rb->Map(0, nullptr, &p))) {
-            const auto* t = static_cast<const std::uint64_t*>(p);
-            const double ms = t[1] > t[0] ? 1000.0 * static_cast<double>(t[1] - t[0]) /
-                                                static_cast<double>(g.ts_freq)
-                                          : 0.0;
-            g.last_gpu_ms += ms;
-            s.last_gpu_ms = ms;
-            s.ts_ok = t[1] > t[0];
-            if (s.ts_ok)
-                g.phase.gpu_ms += ms;
-            s.ts_rb->Unmap(0, nullptr);
-        }
-    }
-    if (s.ts_recorded) {
-        ++(s.ts_ok ? g.phase.ts_valid : g.phase.ts_missing);
-        s.ts_recorded = false;
-    }
-    // Deferred bcast debug compares for this slot (same checks the
-    // synchronous path ran right after the fence).
-    if (s.xq_ptr) {
-        for (const Gpu::BcastCheck& c : s.bcast) {
-            const ggml_tensor* node = c.node;
-            if (!node || !node->data || !node->src[0] || !node->src[0]->data)
-                continue;
-            const auto* a = reinterpret_cast<const float*>(s.xq_ptr + c.xq_off);
-            const auto* b = reinterpret_cast<const float*>(s.xq_ptr + c.b_off);
-            const float* y = static_cast<const float*>(node->data);
-            std::size_t bad = 0;
-            for (std::size_t i = 0; i < c.total; ++i) {
-                const float exp = a[i] * b[i % c.width];
-                if (std::memcmp(&y[i], &exp, sizeof(float)) != 0)
-                    ++bad;
-            }
-            char dbg[320];
-            std::snprintf(dbg, sizeof(dbg),
-                          "[xllama] d3d12be: bcast_dbg post name=%s total=%u bad=%zu/%u"
-                          " y0=%.6g y1=%.6g a0=%.6g a1=%.6g b0=%.6g b1=%.6g y_eq_a=%d\n",
-                          node->name, c.total, bad, c.total, y[0], y[1], a[0], a[1], b[0], b[1],
-                          y == static_cast<const float*>(node->src[0]->data) ? 1 : 0);
-            log_output(dbg);
-        }
-    }
-    s.bcast.clear();
-    return !g.ring_failed;
-}
-
-bool wait_all_slots(Gpu& g) {
-    for (int i = 0; i < Gpu::kRingSlots; ++i)
-        if (!finish_slot(g, i, &g.phase))
-            return false;
-    return true;
-}
-
-// Record into a ring slot's list and submit it. With defer=false the
-// submission is waited via finish_slot before returning (the historical
-// behavior, used by argmax/copies/probes and dispatch-timing); with
-// defer=true the caller drains the slot later (graph end, slot reuse,
-// or a host read of GPU-produced data). Caller holds g.mu.
-template <typename F>
-bool run_now(Gpu& g, F&& record, D3d12PhaseStats* stats = nullptr, bool defer = false,
-             int slot = 0) {
-    using clock = std::chrono::steady_clock;
-    Gpu::SubmitSlot& s = g.ring[slot];
-    if (!defer) {
-        for (int i = 0; i < Gpu::kRingSlots; ++i)
-            if (g.ring[i].pending && !finish_slot(g, i, stats))
-                return false;
-    } else if (s.pending && !finish_slot(g, slot, stats)) {
-        return false;
-    }
-    const auto t0 = clock::now();
-    s.alloc->Reset();
-    s.cl->Reset(s.alloc.Get(), nullptr);
-    record(s.cl.Get());
-    s.cl->Close();
-    const auto t1 = clock::now();
-    ID3D12CommandList* lists[] = {s.cl.Get()};
-    g.queue->ExecuteCommandLists(1, lists);
-    const auto t2 = clock::now();
-    const UINT64 v = ++g.backend_fence_value;
-    const bool ok = SUCCEEDED(g.queue->Signal(g.backend_fence.Get(), v));
-    s.fence_value = v;
-    s.pending = ok;
     if (stats) {
         stats->record_ms += std::chrono::duration<double, std::milli>(t1 - t0).count();
         stats->submit_ms += std::chrono::duration<double, std::milli>(t2 - t1).count();
+        stats->fence_ms += std::chrono::duration<double, std::milli>(t3 - t2).count();
+        // Kept for the existing logs and parsers: submit + fence, measured once.
+        stats->exec_wait_ms += std::chrono::duration<double, std::milli>(t3 - t1).count();
         ++stats->submissions;
     }
-    if (!ok) {
-        g.ring_failed = true;
-        if (g.device) {
-            const HRESULT reason = g.device->GetDeviceRemovedReason();
-            if (FAILED(reason))
-                g.last_error = std::string("submit signal failed reason=") +
-                               d3d12c::hr_message("GetDeviceRemovedReason", reason);
-        }
-        return false;
-    }
-    return defer || finish_slot(g, slot, stats);
+    return ok;
 }
 
 // --- Buffers ---
@@ -3340,34 +3201,29 @@ void backend_free(ggml_backend_t b) {
 }
 
 // Grow the q8 activation scratch. Caller holds g.mu and has nothing in flight.
-bool ensure_xq(Gpu& g, int slot, std::size_t bytes) {
-    Gpu::SubmitSlot& s = g.ring[slot];
-    // Reusing this slot's staging requires its previous submission done
-    // (finish_slot also drains its deferred timestamp/bcast reads).
-    if (s.pending && !finish_slot(g, slot, &g.phase))
-        return false;
-    if (bytes <= s.xq_bytes)
+bool ensure_xq(Gpu& g, std::size_t bytes) {
+    if (bytes <= g.xq_bytes)
         return true;
     const std::size_t want = std::max<std::size_t>(bytes, std::size_t(1) << 20);
-    s.xq.Reset();
-    s.xq_ptr = nullptr;
-    s.xq_bytes = 0;
+    g.xq.Reset();
+    g.xq_ptr = nullptr;
+    g.xq_bytes = 0;
     D3D12_HEAP_PROPERTIES hp = {};
     hp.Type = D3D12_HEAP_TYPE_CUSTOM;
     hp.CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_WRITE_BACK;
     hp.MemoryPoolPreference = D3D12_MEMORY_POOL_L0;
     std::string err;
-    s.xq = d3d12c::create_buffer_props(g.device.Get(), want, hp,
+    g.xq = d3d12c::create_buffer_props(g.device.Get(), want, hp,
                                        D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
                                        D3D12_RESOURCE_STATE_UNORDERED_ACCESS, "D3D12_Xq", &err);
     void* p = nullptr;
-    if (!s.xq || FAILED(s.xq->Map(0, nullptr, &p))) {
+    if (!g.xq || FAILED(g.xq->Map(0, nullptr, &p))) {
         log_output("[xllama] d3d12: q8 activation scratch allocation failed: " + err + "\n");
-        s.xq.Reset();
+        g.xq.Reset();
         return false;
     }
-    s.xq_ptr = static_cast<std::uint8_t*>(p);
-    s.xq_bytes = want;
+    g.xq_ptr = static_cast<std::uint8_t*>(p);
+    g.xq_bytes = want;
     return true;
 }
 
@@ -3378,29 +3234,17 @@ const ggml_tensor* base_of(const ggml_tensor* t) {
     return t;
 }
 
-// Host reads of a tensor produced by an earlier submission in this graph
-// must drain the ring first (its D3D12_Host buffer is still being written).
-bool host_read_ready(Gpu& g, const ggml_tensor* t) {
-    if (!t || !t->data)
-        return true;
-    const ggml_tensor* b = base_of(t);
-    for (const ggml_tensor* p : g.produced_prev)
-        if (p == b)
-            return wait_all_slots(g);
-    return true;
-}
-
 // One dispatch: a MUL_MAT (u1 = its quantized input) or a GET_ROWS (u1 = its
-// row ids), both staged in the slot xq, or a bias ADD (u1 = its f32 input, read in
-// place from D3D12_Host, or staged in the slot xq when it lives elsewhere).
+// row ids), both staged in g.xq, or a bias ADD (u1 = its f32 input, read in
+// place from D3D12_Host, or staged in g.xq when it lives elsewhere).
 struct Op {
     const ggml_tensor* node;
-    std::size_t xq_off;         // staged input in the slot xq
+    std::size_t xq_off;         // staged input in g.xq
     std::uint32_t xq_row;       // bytes per quantized column (MUL_MAT)
     bool staged = true;         // ADD/ROPE: false = u1 is src[0] itself
     bool staged1 = true;        // SET_ROWS ids / CONCAT src1: false = t2 is the tensor
-    std::size_t tab_off = 0;    // ROPE: cos/sin table in the slot xq
-    std::size_t params_off = 0; // broadcast MUL/ADD: packed C/N in the slot xq (u1)
+    std::size_t tab_off = 0;    // ROPE: cos/sin table in g.xq
+    std::size_t params_off = 0; // broadcast MUL/ADD: packed C/N in g.xq (u1)
     int n_dims = 0;             // ROPE
     int mode = 0;               // ROPE
     // 0 none, 1 RMS_NORM, 2 SiLU, 3 ADD, 4 MUL, 5 SSM_CONV, 6 SOFT_MAX,
@@ -3409,7 +3253,7 @@ struct Op {
     int elem = 0;
     // C8 fused shortconv: b*x and the recurrent state bypass the graph views.
     D3D12_GPU_VIRTUAL_ADDRESS fused_bx_va = 0, fused_state_va = 0;
-    std::size_t b_off = 0;   // second input staged in the slot xq (ADD/MUL/X of SSM_CONV)
+    std::size_t b_off = 0;   // second input staged in g.xq (ADD/MUL/X of SSM_CONV)
     std::uint32_t total = 0; // SiLU / ADD / MUL / SSM_CONV element count
     std::uint32_t rows = 0;  // RMS_NORM: rows in this tensor
     std::uint32_t eps_bits = 0;
@@ -3728,8 +3572,7 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
         }
         return true;
     }
-    Gpu::SubmitSlot& slot = g.ring[g.ring_cur];
-    const bool ts = g.ts && slot.ts_rb;
+    const bool ts = g.ts && g.ts_rb;
     const bool dt = ts && g.dispatch_timing && ensure_dts(g, static_cast<UINT>(ops.size() + 1));
     // A UAV barrier before each timestamp waits for the dispatch to finish, so
     // the interval between two timestamps belongs to one dispatch.
@@ -3764,7 +3607,7 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                 cl->EndQuery(g.ts.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0);
             if (dt)
                 cl->EndQuery(g.dts.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0);
-            const D3D12_GPU_VIRTUAL_ADDRESS xq_va = slot.xq ? slot.xq->GetGPUVirtualAddress() : 0;
+            const D3D12_GPU_VIRTUAL_ADDRESS xq_va = g.xq ? g.xq->GetGPUVirtualAddress() : 0;
             UINT stamp = 0;
             const auto after_dispatch = [&]() {
                 if (!dt)
@@ -4433,26 +4276,22 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                 cl->ResolveQueryData(g.dts.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0,
                                      static_cast<UINT>(ops.size() + 1), g.dts_rb.Get(), 0);
             if (ts) {
-                slot.ts_recorded = true;
                 cl->EndQuery(g.ts.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 1);
-                cl->ResolveQueryData(g.ts.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, slot.ts_rb.Get(),
+                cl->ResolveQueryData(g.ts.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, g.ts_rb.Get(),
                                      0);
             }
         },
-        &g.phase, !dt, g.ring_cur);
+        &g.phase);
     if (!ran || missing_pso) {
         if (g.vision && g.vision_oplog)
             log_output("[xllama] d3d12 vision batch FAILED (" + g.last_error + ") " +
                        vision_batch() + "\n");
         return false;
     }
-    if (!dt) {
-        // Async path: finish_slot already accounted this submission when
-        // it drained the slot (sync) or will at wait time (deferred):
-        // timestamps and bcast compares live there. Queue the deferred
-        // bcast checks for this slot and account columns/dispatches now.
-        if (!ts)
-            ++g.phase.ts_missing;
+    // Same op, after the fence: compare the product the shader wrote with the
+    // staged inputs it was supposed to read. A zero bad count is the kernel;
+    // a full bad count with y == a means the dispatch never wrote y.
+    if (g.xq_ptr) {
         for (const Op& op : ops) {
             if (op.elem != 16 || op.bcast_tok || !op.staged || op.total > 4096 || !op.node->data)
                 continue;
@@ -4462,26 +4301,44 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
             const ggml_tensor* nb = op.node->src[1];
             if (!op.bcast_b_staged || !nb || !nb->data)
                 continue;
-            slot.bcast.push_back({op.node, op.xq_off, op.b_off, op.total,
-                                  static_cast<std::uint32_t>(op.node->ne[0]), op.bcast_b_staged});
+            const auto* a = reinterpret_cast<const float*>(g.xq_ptr + op.xq_off);
+            const auto* b = reinterpret_cast<const float*>(g.xq_ptr + op.b_off);
+            const auto* y = static_cast<const float*>(op.node->data);
+            const std::size_t width = static_cast<std::size_t>(op.node->ne[0]);
+            std::size_t bad = 0;
+            for (std::size_t i = 0; i < op.total; ++i) {
+                const float exp = a[i] * b[i % width];
+                if (std::memcmp(&y[i], &exp, sizeof(float)) != 0)
+                    ++bad;
+            }
+            char dbg[320];
+            std::snprintf(dbg, sizeof(dbg),
+                          "[xllama] d3d12be: bcast_dbg post name=%s total=%u bad=%zu/%u"
+                          " y0=%.6g y1=%.6g a0=%.6g a1=%.6g b0=%.6g b1=%.6g y_eq_a=%d\n",
+                          op.node->name, op.total, bad, op.total, y[0], y[1], a[0], a[1], b[0],
+                          b[1], y == static_cast<const float*>(op.node->src[0]->data) ? 1 : 0);
+            log_output(dbg);
         }
-        std::uint64_t cols = 0;
-        for (const Op& op : ops) {
-            const std::int64_t c = dispatch_columns(op.node);
-            if (c > 0)
-                cols += static_cast<std::uint64_t>(c);
-        }
-        g.phase.columns += cols;
-        g.phase.max_ops = std::max(g.phase.max_ops, static_cast<std::uint64_t>(ops.size()));
-        g.phase.max_cols = std::max(g.phase.max_cols, cols);
-        g.n_dispatches += ops.size();
-        g.phase.dispatches += ops.size();
-        return true;
     }
-    // Dispatch-timing (sync) path: finish_slot already waited and read
-    // this slot's timestamps inside run_now; reuse them for the split.
-    const bool ts_ok = slot.ts_ok;
-    const double submission_gpu_ms = slot.last_gpu_ms;
+    bool ts_ok = false;
+    double submission_gpu_ms = 0.0;
+    if (ts && g.ts_freq > 0) {
+        void* p = nullptr;
+        if (SUCCEEDED(g.ts_rb->Map(0, nullptr, &p))) {
+            const auto* t = static_cast<const std::uint64_t*>(p);
+            const double ms = t[1] > t[0] ? 1000.0 * static_cast<double>(t[1] - t[0]) /
+                                                static_cast<double>(g.ts_freq)
+                                          : 0.0;
+            g.last_gpu_ms += ms;
+            ts_ok = t[1] > t[0];
+            if (ts_ok) {
+                g.phase.gpu_ms += ms;
+                submission_gpu_ms = ms;
+            }
+            g.ts_rb->Unmap(0, nullptr);
+        }
+    }
+    ++(ts_ok ? g.phase.ts_valid : g.phase.ts_missing);
     // A valid submission can still contribute its wait when the per-dispatch
     // query heap/readback is unavailable. Compute the equal split once.
     const std::optional<double> wait_share =
@@ -4535,8 +4392,6 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
 
 ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
     Gpu& g = gpu();
-    if (!wait_all_slots(g))
-        return GGML_STATUS_FAILED;
     std::vector<const ggml_tensor*> mm;
     for (int i = 0; i < ggml_graph_n_nodes(cgraph); ++i) {
         const ggml_tensor* node = ggml_graph_node(cgraph, i);
@@ -4789,10 +4644,6 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
         if (ops.empty())
             return true;
         const bool ok = submit_ops(g, ops);
-        if (ok) {
-            g.produced_prev = produced;
-            g.ring_cur ^= 1;
-        }
         ops.clear();
         produced.clear();
         done.clear();
@@ -4885,13 +4736,11 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                     o.staged = false;
                 } else {
                     const std::size_t bytes = static_cast<std::size_t>(ggml_nbytes(x));
-                    if (used + bytes > g.ring[g.ring_cur].xq_bytes && !flush_r("xq-full"))
+                    if (used + bytes > g.xq_bytes && !flush_r("xq-full"))
                         return GGML_STATUS_FAILED;
-                    if (!ensure_xq(g, g.ring_cur, used + bytes))
+                    if (!ensure_xq(g, used + bytes))
                         return GGML_STATUS_FAILED;
-                    if (!host_read_ready(g, x))
-                        return GGML_STATUS_FAILED;
-                    std::memcpy(g.ring[g.ring_cur].xq_ptr + used, x->data, bytes);
+                    std::memcpy(g.xq_ptr + used, x->data, bytes);
                     o.xq_off = used;
                     used += (bytes + 255) & ~std::size_t(255);
                     o.staged = true;
@@ -5008,13 +4857,11 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 if (!second->buffer || second->buffer->buft == &kHostBuft)
                     return true;
                 const std::size_t bytes = static_cast<std::size_t>(ggml_nbytes(second));
-                if (used + bytes > g.ring[g.ring_cur].xq_bytes && !flush_r("xq-full"))
+                if (used + bytes > g.xq_bytes && !flush_r("xq-full"))
                     return false;
-                if (!ensure_xq(g, g.ring_cur, used + bytes))
+                if (!ensure_xq(g, used + bytes))
                     return false;
-                if (!host_read_ready(g, second))
-                    return false;
-                std::memcpy(g.ring[g.ring_cur].xq_ptr + used, second->data, bytes);
+                std::memcpy(g.xq_ptr + used, second->data, bytes);
                 o.b_off = used;
                 o.staged1 = true;
                 used += (bytes + 255) & ~std::size_t(255);
@@ -5161,13 +5008,11 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 o.staged = false;
             } else {
                 GGML_ASSERT(ggml_backend_buffer_is_host(a->buffer));
-                if (used + bytes > g.ring[g.ring_cur].xq_bytes && !flush_r("xq-full"))
+                if (used + bytes > g.xq_bytes && !flush_r("xq-full"))
                     return GGML_STATUS_FAILED;
-                if (!ensure_xq(g, g.ring_cur, used + bytes))
+                if (!ensure_xq(g, used + bytes))
                     return GGML_STATUS_FAILED;
-                if (!host_read_ready(g, a))
-                    return GGML_STATUS_FAILED;
-                std::memcpy(g.ring[g.ring_cur].xq_ptr + used, a->data, bytes);
+                std::memcpy(g.xq_ptr + used, a->data, bytes);
                 o.xq_off = used;
                 used += (bytes + 255) & ~std::size_t(255);
             }
@@ -5236,24 +5081,20 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             const std::size_t bbytes = stage_b ? ggml_nbytes(b) : 0;
             const std::size_t need = ((abytes + 255) & ~std::size_t(255)) +
                                      ((bbytes + 255) & ~std::size_t(255)) + (is_bcast ? 256 : 0);
-            if (need && used + need > g.ring[g.ring_cur].xq_bytes && !flush_r("xq-full-need"))
+            if (need && used + need > g.xq_bytes && !flush_r("xq-full-need"))
                 return GGML_STATUS_FAILED;
-            if (need && !ensure_xq(g, g.ring_cur, used + need))
+            if (need && !ensure_xq(g, used + need))
                 return GGML_STATUS_FAILED;
             Op o{node, 0, 0, true};
             if (abytes) {
-                if (!host_read_ready(g, a))
-                    return GGML_STATUS_FAILED;
-                std::memcpy(g.ring[g.ring_cur].xq_ptr + used, a->data, abytes);
+                std::memcpy(g.xq_ptr + used, a->data, abytes);
                 o.xq_off = used;
                 used += (abytes + 255) & ~std::size_t(255);
             } else {
                 o.staged = false;
             }
             if (bbytes) {
-                if (!host_read_ready(g, b))
-                    return GGML_STATUS_FAILED;
-                std::memcpy(g.ring[g.ring_cur].xq_ptr + used, b->data, bbytes);
+                std::memcpy(g.xq_ptr + used, b->data, bbytes);
                 o.b_off = used;
                 o.bcast_b_staged = is_bcast && stage_b;
                 used += (bbytes + 255) & ~std::size_t(255);
@@ -5298,12 +5139,11 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 }
                 o.eps_bits = node->op == GGML_OP_ADD ? 1u : 0u;
                 const std::uint32_t packed = (o.sc_d & 0xffffu) | ((o.sc_e & 0xffffu) << 16);
-                if (used + sizeof(packed) > g.ring[g.ring_cur].xq_bytes &&
-                    !flush_r("xq-full-params"))
+                if (used + sizeof(packed) > g.xq_bytes && !flush_r("xq-full-params"))
                     return GGML_STATUS_FAILED;
-                if (!ensure_xq(g, g.ring_cur, used + sizeof(packed)))
+                if (!ensure_xq(g, used + sizeof(packed)))
                     return GGML_STATUS_FAILED;
-                std::memcpy(g.ring[g.ring_cur].xq_ptr + used, &packed, sizeof(packed));
+                std::memcpy(g.xq_ptr + used, &packed, sizeof(packed));
                 o.params_off = used;
                 used += 256;
             }
@@ -5315,24 +5155,22 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 (std::strcmp(node->name, "result_norm") == 0 ||
                  std::strcmp(node->name, "bcast_test") == 0)) {
                 const auto* src_a = static_cast<const std::uint8_t*>(a->data);
-                const auto* stg_a = g.ring[g.ring_cur].xq_ptr + o.xq_off;
+                const auto* stg_a = g.xq_ptr + o.xq_off;
                 std::size_t diff_a = 0;
                 for (std::size_t i = 0; i < abytes; ++i)
                     diff_a += src_a[i] != stg_a[i];
                 std::size_t diff_b = 0;
                 if (o.bcast_b_staged) {
                     const auto* src_b = static_cast<const std::uint8_t*>(b->data);
-                    const auto* stg_b = g.ring[g.ring_cur].xq_ptr + o.b_off;
+                    const auto* stg_b = g.xq_ptr + o.b_off;
                     for (std::size_t i = 0; i < bbytes; ++i)
                         diff_b += src_b[i] != stg_b[i];
                 }
                 const float* fa = reinterpret_cast<const float*>(stg_a);
                 const float* fb =
-                    o.bcast_b_staged
-                        ? reinterpret_cast<const float*>(g.ring[g.ring_cur].xq_ptr + o.b_off)
-                        : nullptr;
+                    o.bcast_b_staged ? reinterpret_cast<const float*>(g.xq_ptr + o.b_off) : nullptr;
                 std::uint32_t pv = 0;
-                std::memcpy(&pv, g.ring[g.ring_cur].xq_ptr + o.params_off, sizeof(pv));
+                std::memcpy(&pv, g.xq_ptr + o.params_off, sizeof(pv));
                 char dbg[320];
                 std::snprintf(dbg, sizeof(dbg),
                               "[xllama] d3d12be: bcast_dbg pre name=%s total=%u diff_a=%zu/%zu"
@@ -5479,7 +5317,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                        (has_table ? 0 : ((tab_bytes + 255) & ~std::size_t(255)));
             };
             const RopeTable* tab = find_table();
-            if (used + need_bytes(tab != nullptr) > g.ring[g.ring_cur].xq_bytes) {
+            if (used + need_bytes(tab != nullptr) > g.xq_bytes) {
                 if (!flush_r("rope-table"))
                     return GGML_STATUS_FAILED;
                 tab = nullptr; // flush() dropped the staged tables
@@ -5487,13 +5325,11 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             Op o{node, 0, 0, true};
             o.n_dims = rp.n_dims;
             o.mode = op_params[2];
-            if (!ensure_xq(g, g.ring_cur, used + need_bytes(tab != nullptr)))
+            if (!ensure_xq(g, used + need_bytes(tab != nullptr)))
                 return GGML_STATUS_FAILED;
             if (!direct) {
                 // Another host buffer: a dense copy (contiguous, so one memcpy).
-                if (!host_read_ready(g, a))
-                    return GGML_STATUS_FAILED;
-                std::memcpy(g.ring[g.ring_cur].xq_ptr + used, a->data, xbytes);
+                std::memcpy(g.xq_ptr + used, a->data, xbytes);
                 o.xq_off = used;
                 used += (xbytes + 255) & ~std::size_t(255);
             } else {
@@ -5501,7 +5337,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             }
             if (!tab) {
                 const auto* ids = static_cast<const std::int32_t*>(pos->data);
-                auto* t = reinterpret_cast<float*>(g.ring[g.ring_cur].xq_ptr + used);
+                auto* t = reinterpret_cast<float*>(g.xq_ptr + used);
                 for (std::int64_t i = 0; i < nt; ++i)
                     d3d12_rope_cache(rp, ids[i], t + i * rp.n_dims);
                 tables.push_back({pos->data, nt, rp, used});
@@ -5531,14 +5367,12 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 GGML_ASSERT(ggml_backend_buffer_is_host(a->buffer));
                 const std::size_t row = static_cast<std::size_t>(a->ne[0]) * sizeof(float);
                 const std::size_t bytes = row * static_cast<std::size_t>(a->ne[1]);
-                if (used + bytes > g.ring[g.ring_cur].xq_bytes && !flush_r("xq-full"))
+                if (used + bytes > g.xq_bytes && !flush_r("xq-full"))
                     return GGML_STATUS_FAILED;
-                if (!ensure_xq(g, g.ring_cur, used + bytes))
-                    return GGML_STATUS_FAILED;
-                if (!host_read_ready(g, a))
+                if (!ensure_xq(g, used + bytes))
                     return GGML_STATUS_FAILED;
                 for (std::int64_t c = 0; c < a->ne[1]; ++c)
-                    std::memcpy(g.ring[g.ring_cur].xq_ptr + used + c * row,
+                    std::memcpy(g.xq_ptr + used + c * row,
                                 static_cast<const std::uint8_t*>(a->data) + c * a->nb[1], row);
                 ops.push_back({node, used, 0, true});
                 used += (bytes + 255) & ~std::size_t(255);
@@ -5568,16 +5402,13 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
         if (node->op == GGML_OP_GET_ROWS) {
             // Row ids are tiny: stage them next to the quantized activations.
             const std::size_t bytes = static_cast<std::size_t>(x->ne[0]) * sizeof(std::int32_t);
-            if (used + bytes > g.ring[g.ring_cur].xq_bytes && !flush_r("xq-full"))
+            if (used + bytes > g.xq_bytes && !flush_r("xq-full"))
                 return GGML_STATUS_FAILED;
-            if (!ensure_xq(g, g.ring_cur, used + bytes))
+            if (!ensure_xq(g, used + bytes))
                 return GGML_STATUS_FAILED;
-            if (!host_read_ready(g, x))
-                return GGML_STATUS_FAILED;
-            std::memcpy(g.ring[g.ring_cur].xq_ptr + used, x->data, bytes);
+            std::memcpy(g.xq_ptr + used, x->data, bytes);
             // The kernel does not bound-check rows; ggml-cpu asserts the same.
-            const auto* ids =
-                reinterpret_cast<const std::int32_t*>(g.ring[g.ring_cur].xq_ptr + used);
+            const auto* ids = reinterpret_cast<const std::int32_t*>(g.xq_ptr + used);
             for (std::int64_t i = 0; i < x->ne[0]; ++i)
                 GGML_ASSERT(ids[i] >= 0 && ids[i] < w->ne[1]);
             ops.push_back({node, used, 0, true});
@@ -5617,13 +5448,11 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             if (x->buffer->buft == &kHostBuft) {
                 o.staged = false; // bind tensor_va(x) directly
             } else {
-                if (used + bytes > g.ring[g.ring_cur].xq_bytes && !flush_r("xq-full"))
+                if (used + bytes > g.xq_bytes && !flush_r("xq-full"))
                     return GGML_STATUS_FAILED;
-                if (!ensure_xq(g, g.ring_cur, used + bytes))
+                if (!ensure_xq(g, used + bytes))
                     return GGML_STATUS_FAILED;
-                if (!host_read_ready(g, x))
-                    return GGML_STATUS_FAILED;
-                std::memcpy(g.ring[g.ring_cur].xq_ptr + used, x->data, bytes);
+                std::memcpy(g.xq_ptr + used, x->data, bytes);
                 o.xq_off = used;
                 used += (bytes + 255) & ~std::size_t(255);
             }
@@ -5666,16 +5495,13 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
         std::optional<D3d12QuantHit> q = done.find(qk, ncols);
         if (!q) {
             const std::size_t bytes = static_cast<std::size_t>(row) * ncols;
-            if (used + bytes > g.ring[g.ring_cur].xq_bytes && !flush_r("xq-full"))
+            if (used + bytes > g.xq_bytes && !flush_r("xq-full"))
                 return GGML_STATUS_FAILED;
-            if (!ensure_xq(g, g.ring_cur, used + bytes))
+            if (!ensure_xq(g, used + bytes))
                 return GGML_STATUS_FAILED;
             const auto tq = std::chrono::steady_clock::now();
-            if (!host_read_ready(g, x))
-                return GGML_STATUS_FAILED;
             d3d12_quantize_activations(w->type, static_cast<const float*>(x->data),
-                                       x->nb[1] / sizeof(float), k, ncols,
-                                       g.ring[g.ring_cur].xq_ptr + used);
+                                       x->nb[1] / sizeof(float), k, ncols, g.xq_ptr + used);
             g.phase.quant_ms +=
                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tq)
                     .count();
@@ -5693,8 +5519,6 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
     // The D3D12_Host buffers are mapped, so the CPU can read what the GPU
     // wrote once the last submission is awaited. One line per broadcast op
     // proves whether the shader read a stale input or wrote a wrong result.
-    if (!wait_all_slots(g))
-        return GGML_STATUS_FAILED;
     if (!g.bcast_reads.empty()) {
         char rb[320];
         for (const Gpu::BcastRead& r : g.bcast_reads) {
@@ -6811,8 +6635,8 @@ D3d12SelftestRow run_get_rows_case(ggml_backend_t backend, int n, int k) {
 void log_cold_scratch(const char* what) {
     Gpu& g = gpu();
     std::lock_guard<std::mutex> lock(g.mu);
-    log_output(std::string("[xllama] d3d12be: ") + what +
-               " cold_scratch=" + ((g.ring[0].xq || g.ring[1].xq) ? "0" : "1") + "\n");
+    log_output(std::string("[xllama] d3d12be: ") + what + " cold_scratch=" + (g.xq ? "0" : "1") +
+               "\n");
 }
 
 // Broadcast MUL/ADD over the leading dimension: y[i] = x[i] (*|+) w[i % width].
