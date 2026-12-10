@@ -25,6 +25,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+permissions:
+  contents: read
+
 jobs:
   build:
     # Pin to windows-2022: has VS2022 (v143) + UWP workload pre-installed.
@@ -32,22 +35,23 @@ jobs:
     # workflow_dispatch -f variant=llamacpp skips the slower unified job; the
     # llama.cpp/Pithos/vision paths are the same app minus ORT/GenAI.
     runs-on: windows-2022
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       # The matrix is dynamic so a dispatch can build one lane. The job-level
       # `if` cannot see matrix.* on GitHub Actions, hence fromJSON here.
       matrix:
-        include: ${{ (github.event_name == 'workflow_dispatch' && inputs.variant == 'llamacpp') && fromJSON('[{"variant":"llamacpp","patched":false,"artifact":"xllama-appx-llamacpp"}]') || (github.event_name == 'workflow_dispatch' && inputs.variant == 'unified') && fromJSON('[{"variant":"unified","patched":true,"artifact":"xllama-appx"}]') || fromJSON('[{"variant":"unified","patched":true,"artifact":"xllama-appx"},{"variant":"llamacpp","patched":false,"artifact":"xllama-appx-llamacpp"}]') }}
+        include: ${{ (github.event_name == 'workflow_dispatch' && inputs.variant == 'llamacpp') && fromJSON('[{"variant":"llamacpp","artifact":"xllama-appx-llamacpp"}]') || (github.event_name == 'workflow_dispatch' && inputs.variant == 'unified') && fromJSON('[{"variant":"unified","artifact":"xllama-appx"}]') || fromJSON('[{"variant":"unified","artifact":"xllama-appx"},{"variant":"llamacpp","artifact":"xllama-appx-llamacpp"}]') }}
     steps:
       - uses: actions/checkout@v7
         with:
           submodules: false
           fetch-depth: 1
+          persist-credentials: false
 
       - uses: ./.github/actions/build-uwp-package
         with:
           variant: ${{ matrix.variant }}
-          patched: ${{ matrix.patched }}
           store_sku: "false"
           artifact: ${{ matrix.artifact }}
           build_revision: ${{ github.run_number }}
@@ -57,11 +61,13 @@ jobs:
   store:
     if: github.event_name == 'workflow_dispatch' && inputs.store_sku == true && inputs.variant != 'llamacpp'
     runs-on: windows-2022
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
         with:
           submodules: false
           fetch-depth: 1
+          persist-credentials: false
 
       - name: Sign bundled model catalogue
         shell: bash
@@ -89,15 +95,15 @@ jobs:
       - uses: ./.github/actions/build-uwp-package
         with:
           variant: unified
-          patched: "true"
           store_sku: "true"
           artifact: xllama-appx-store
           build_revision: ${{ github.run_number }}
 
   attest-unified:
     needs: build
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'gianlucamazza/xllama'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Sco-a/xllama'
     runs-on: ubuntu-22.04
+    timeout-minutes: 15
     permissions:
       contents: read
       id-token: write

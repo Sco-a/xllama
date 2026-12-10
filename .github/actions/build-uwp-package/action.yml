@@ -2,13 +2,10 @@
 # Store lane can be a separate job gated on workflow_dispatch without
 # duplicating the Windows steps. No local Windows VM required.
 name: build-uwp-package
-description: Restore deps, optional patched ORT/GenAI, run build-uwp.ps1, upload MSIX
+description: Restore deps, run build-uwp.ps1, upload MSIX
 inputs:
   variant:
     description: "ort | llamacpp | unified"
-    required: true
-  patched:
-    description: "Install vendor-dlls-v1 patched ORT + GenAI (true/false)"
     required: true
   store_sku:
     description: "XLLAMA_STORE_SKU / AppxManifest.store.xml (true/false)"
