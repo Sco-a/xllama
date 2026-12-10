@@ -8,22 +8,17 @@ Every workload verdict is **measured** unless marked "host-only" or
 
 ## Runtime pins (do not drift)
 
-| Package               | Version    | File                  |
-| --------------------- | ---------- | --------------------- |
-| ORT GenAI DirectML    | **0.14.1** | `uwp/packages.config` |
-| ONNX Runtime DirectML | **1.24.4** | same                  |
-| DirectML              | **1.15.4** | same                  |
+| Package            | Version    | File                  |
+| ------------------ | ---------- | --------------------- |
+| ORT GenAI DirectML | **0.14.1** | `uwp/packages.config` |
 
-Chat GPU inside XAML requires the **#2280** patched `onnxruntime-genai.dll`
-(merged on Microsoft GenAI `main`; **not** in NuGet **0.14.1**). Shipping CI
-installs the hash-pinned DLL from `vendor-dlls-v1`. Local:
+Chat GPU inside XAML historically required the **#2280** patched
+`onnxruntime-genai.dll`. This fork ships no ORT/DirectML runtime at all:
+the `-PatchedGenAI`/`-PatchedOrt` build switches and the vendor patch
+scripts were removed with the lane, and plain
+`./scripts/build-uwp.ps1 -Backend unified` is the whole recipe.
 
-```powershell
-./vendor-genai-dml-patch.ps1 (upstream)   # install cached/vendor-dlls pin over NuGet
-./scripts/build-uwp.ps1 -PatchedGenAI -PatchedOrt
-```
-
-Upstream: [microsoft/onnxruntime-genai#2280](https://github.com/microsoft/onnxruntime-genai/pull/2280).
+Upstream: [microsoft/onnxruntime-genai#2280](https://github.com/microsoft/onnxruntime-genai/pull/2280) (historical).
 
 ## UWP build variants
 

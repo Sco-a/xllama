@@ -84,7 +84,7 @@ jobs:
           signed_file="${RUNNER_TEMP}/xllama-model-manifest.signed.json"
           trap 'rm -f "${key_file}" "${signed_file}"' EXIT
           printf '%s\n' "${XLLAMA_CATALOGUE_PRIVATE_KEY}" > "${key_file}"
-          python -m pip install --disable-pip-version-check --no-warn-script-location cryptography
+          python -m pip install --disable-pip-version-check --no-warn-script-location cryptography==43.0.3
           python scripts/sign-model-manifest.py sign \
             uwp/models/manifest.json "${signed_file}" \
             --private-key "${key_file}" \

@@ -20,11 +20,14 @@ jobs:
   analyze:
     name: analyze (c-cpp)
     runs-on: ubuntu-22.04
+    timeout-minutes: 60
     permissions:
       security-events: write
       contents: read
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
         # No submodules: build-mode none scans the repo's own sources only.
 
       - name: Initialize CodeQL

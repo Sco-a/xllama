@@ -351,7 +351,7 @@ source ~/.config/xllama/xbox-env
 
 ```powershell
 .\scripts\build-uwp.ps1 -Configuration Release -Platform x64 `
-  -Backend unified -PatchedGenAI -PatchedOrt -StoreSku
+  -Backend unified -StoreSku
 ```
 
 MSBuild: `/p:XllamaStoreSku=true` → `XLLAMA_STORE_SKU=1` + `AppxManifest.store.xml`.

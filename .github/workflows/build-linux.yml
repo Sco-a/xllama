@@ -205,7 +205,6 @@ jobs:
       - name: Hybrid GGUF snapshot memory and recovery
         run: python3 scripts/test-kv-restore-memory.py --build-dir build/linux-test
 
-      # check-coherence.py runs before the build so docs-only PRs fail fast, and
       - name: Native CPU GGUF numerical smoke
         run: python3 scripts/run-cpu-smoke.py --build-dir build/linux-test --model build/cpu-smoke/model.gguf
 

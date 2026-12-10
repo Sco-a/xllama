@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    Build the xllama UWP package for Xbox (Windows.Xbox device family; measured on Series S).
+    Build the xllama UWP package for Xbox (Windows.Xbox device family; measured on Xbox One S).
 
 .DESCRIPTION
     Invokes MSBuild on uwp/xllama.sln to produce a signed .msix package.
@@ -23,10 +23,9 @@ param(
     [string]$Configuration  = "Release",
     [string]$Platform       = "x64",
     [switch]$ForceNewCert   = $false,
-    # 'ort' (default): ORT GenAI only. 'llamacpp': ggml/llama CPU backend only
-    # (XLLAMA_USE_ORT absent). 'unified': BOTH backends compiled, chosen at
-    # llama.cpp is the only backend in this fork.
-    # 'llamacpp'/'unified' require the submodule + scripts/apply-llama-patches.sh.
+    # llama.cpp is the only backend in this fork ('ort' accepted for
+    # compatibility but selects nothing). 'llamacpp'/'unified' require the
+    # submodule + scripts/apply-llama-patches.sh.
     [ValidateSet("ort", "llamacpp", "unified")]
     [string]$Backend        = "llamacpp",
     # MSIX version Revision (the 4th component). Each CI build passes a unique,
