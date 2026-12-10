@@ -393,6 +393,10 @@ void MainPageController::ApRun(std::vector<ApAction> actions, std::chrono::secon
             if (idle_streak < kIdlePolls)
                 throw std::runtime_error("action " + std::to_string(i) + " wait_idle: timeout");
         } else if (a.op == "generate_image") {
+            // No diffusion backend in this fork: fail fast instead of
+            // writing knobs and dispatching into the stub.
+            throw std::runtime_error("action " + std::to_string(i) +
+                                     " generate_image: not available in this build");
             if (!not_running())
                 throw std::runtime_error("action " + std::to_string(i) + " generate_image: busy");
             auto compute_permit = ::xllama::try_acquire_compute_job();

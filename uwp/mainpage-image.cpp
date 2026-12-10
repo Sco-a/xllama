@@ -124,7 +124,7 @@ winrt::fire_and_forget MainPageController::ShowImageDialog() {
     sv.VerticalScrollBarVisibility(ScrollBarVisibility::Auto);
 
     winrt::Windows::UI::Xaml::Controls::ContentDialog dlg;
-    dlg.Title(winrt::box_value(L"Image generation (SD-Turbo on GPU)"));
+    dlg.Title(winrt::box_value(L"Image generation"));
     dlg.Content(sv);
     dlg.PrimaryButtonText(L"Generate");
     dlg.CloseButtonText(L"Close");
@@ -158,129 +158,6 @@ winrt::fire_and_forget MainPageController::ShowImageDialog() {
     // until a diffusion backend returns.
     self->SetStatus(L"Image generation is not available in this build.", StatusKind::Error);
     co_return;
-
-    // Ensure the diffusion model is present; download it from the catalogue if
-    // missing (kind "diffusion" entries never reach the chat picker).
-    constexpr const wchar_t* kTaesdVaeRemote = L"sd-turbo-fp16_taesd_vae_decoder_model.onnx";
-    constexpr const wchar_t* kTaesdLicenseRemote = L"sd-turbo-fp16_taesd_LICENSE";
-    constexpr const wchar_t* kTaesdLicenseSha256 =
-        L"261497cf8e9ed613ed1fa5ddf48af32cdf50545b2ccd9edd7eacc91fb9255d6e";
-    {
-        auto local = ApplicationData::Current().LocalFolder();
-        std::wstring model_dir =
-            std::wstring(local.Path().c_str()) + L"\\models\\" + kDiffusionModel;
-        std::error_code ec;
-        const bool present = std::filesystem::exists(
-                                 std::filesystem::path(model_dir) / L"unet" / L"model.onnx", ec) ||
-                             ModelDownloader::IsComplete(model_dir);
-        if (!present) {
-            auto manifest = ::xllama::LoadModelManifest();
-            auto* entry = ::xllama::FindManifestEntry(manifest, kDiffusionModel);
-            if (!entry || entry->hf_base_url.empty() || entry->files.empty()) {
-                self->SetStatus(std::wstring(L"Model '") + kDiffusionModel +
-                                    L"' not found. Provision it via Device Portal "
-                                    L"(see diffusion/README.md).",
-                                StatusKind::Error);
-                co_return;
-            }
-            std::filesystem::create_directories(model_dir, ec);
-            if (ec) {
-                self->SetStatus(L"Cannot create the diffusion model dir", StatusKind::Error);
-                co_return;
-            }
-            self->SetStatus(L"Downloading image model (~2.4 GB)...", StatusKind::Working);
-            self->m_loadingBar.IsIndeterminate(false);
-            self->m_loadingBar.Value(0);
-            self->m_loadingBar.Visibility(winrt::Windows::UI::Xaml::Visibility::Visible);
-            auto dl_ok = std::make_shared<bool>(false);
-            auto dl_err = std::make_shared<std::wstring>();
-            co_await ModelDownloader::DownloadAsync(
-                entry->hf_base_url, model_dir, entry->files, m_root.Dispatcher(),
-                [self](uint64_t done, uint64_t total) {
-                    if (total > 0)
-                        self->m_loadingBar.Value((double)done / (double)total * 100.0);
-                    self->SetStatus(L"Downloading image model... " +
-                                        std::to_wstring(done / (1024 * 1024)) + L" MB",
-                                    StatusKind::Working);
-                },
-                [dl_ok, dl_err](bool ok2, std::wstring err) {
-                    *dl_ok = ok2;
-                    *dl_err = std::move(err);
-                });
-            self->m_loadingBar.Visibility(winrt::Windows::UI::Xaml::Visibility::Collapsed);
-            if (!*dl_ok) {
-                self->SetStatus(L"Image model download failed: " + *dl_err, StatusKind::Error);
-                co_return;
-            }
-        }
-
-        // TAESD: drop-in tiny VAE (~5 MB) overwrites vae_decoder/model.onnx in the
-        // same sd-turbo-fp16 tree (models-v1 assets kTaesdVaeRemote + MIT licence).
-        if (self->m_diffuse_taesd) {
-            auto manifest = ::xllama::LoadModelManifest();
-            auto* entry = ::xllama::FindManifestEntry(manifest, kDiffusionModel);
-            if (!entry || entry->hf_base_url.empty()) {
-                self->SetStatus(L"TAESD VAE: catalogue entry missing hf_base_url",
-                                StatusKind::Error);
-                co_return;
-            }
-            std::vector<::xllama::ModelFile> taesd_vae{
-                {L"TAESD_LICENSE", kTaesdLicenseRemote, 1073, kTaesdLicenseSha256, L"licence"},
-                {L"vae_decoder/model.onnx", kTaesdVaeRemote, 5'000'000},
-            };
-            self->SetStatus(L"Downloading TAESD VAE (~5 MB)...", StatusKind::Working);
-            self->m_loadingBar.IsIndeterminate(false);
-            self->m_loadingBar.Value(0);
-            self->m_loadingBar.Visibility(winrt::Windows::UI::Xaml::Visibility::Visible);
-            auto vae_ok = std::make_shared<bool>(false);
-            auto vae_err = std::make_shared<std::wstring>();
-            co_await ModelDownloader::DownloadAsync(
-                entry->hf_base_url, model_dir, taesd_vae, m_root.Dispatcher(),
-                [self](uint64_t done, uint64_t total) {
-                    if (total > 0)
-                        self->m_loadingBar.Value((double)done / (double)total * 100.0);
-                },
-                [vae_ok, vae_err](bool ok2, std::wstring err) {
-                    *vae_ok = ok2;
-                    *vae_err = std::move(err);
-                });
-            self->m_loadingBar.Visibility(winrt::Windows::UI::Xaml::Visibility::Collapsed);
-            if (!*vae_ok) {
-                self->SetStatus(L"TAESD VAE download failed: " + *vae_err, StatusKind::Error);
-                co_return;
-            }
-        }
-    }
-
-    std::string prompt_utf8 = ::xllama::wstring_to_utf8(std::wstring(promptBox.Text().c_str()));
-    if (prompt_utf8.empty()) {
-        // Do not substitute one. Generating something the user did not ask for
-        // is the defect class already paid for in the bench (#205): the run
-        // succeeds and produces a real-looking artefact nobody requested.
-        self->SetStatus(L"Enter an image prompt first", StatusKind::Error);
-        co_return;
-    }
-    const int steps = ::xllama::diffusion::interactive_steps(stepsSlider.Value());
-    const uint32_t seed = self->m_diffuse_seed == 0
-                              ? static_cast<uint32_t>(GetTickCount64() % 1'000'000'000ULL) + 1
-                              : self->m_diffuse_seed;
-    self->m_last_diffuse_seed = seed;
-    if (self->m_is_running.load() || self->m_train_running.load() ||
-        self->m_diffuse_running.load()) {
-        self->SetStatus(L"Busy — wait for the current job to finish", StatusKind::Error);
-        co_return;
-    }
-    auto compute_permit = ::xllama::try_acquire_compute_job();
-    if (!compute_permit) {
-        self->SetStatus(L"Busy — another compute job is active", StatusKind::Error);
-        co_return;
-    }
-    ::xllama::write_local_text("prompt.txt", prompt_utf8);
-    ::xllama::write_local_text("diffuse-steps.txt", std::to_string(steps));
-    ::xllama::write_local_text("diffuse-seed.txt", std::to_string(seed));
-    ::xllama::write_local_text("diffuse-model.txt", "sd-turbo-fp16");
-
-    self->StartDiffusion(std::move(compute_permit));
 }
 
 // ---------------------------------------------------------------------------
