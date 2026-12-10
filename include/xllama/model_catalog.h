@@ -12,6 +12,7 @@
 #pragma once
 
 #include <cstdint>
+#include <exception>
 #include <map>
 #include <sstream>
 #include <string>
@@ -97,7 +98,11 @@ inline ModelCatalog parse_models_tsv(const std::string& text) {
             return fail("file is not .gguf: " + e.file);
         if (f[2].empty() || f[2].find_first_not_of("0123456789") != std::string::npos)
             return fail("bytes is not a positive integer");
-        e.bytes = std::stoull(f[2]);
+        try {
+            e.bytes = std::stoull(f[2]);
+        } catch (const std::exception&) {
+            return fail("bytes out of range");
+        }
         if (e.bytes == 0)
             return fail("bytes is zero");
         if (e.sha256.size() != 64 ||
@@ -107,7 +112,11 @@ inline ModelCatalog parse_models_tsv(const std::string& text) {
             return fail("status must be validated or experimental");
         if (f[5].empty() || f[5].find_first_not_of("0123456789") != std::string::npos)
             return fail("ram_gb is not an integer");
-        e.ram_gb = std::stoi(f[5]);
+        try {
+            e.ram_gb = std::stoi(f[5]);
+        } catch (const std::exception&) {
+            return fail("ram_gb out of range");
+        }
         if (e.url.rfind("https://", 0) != 0)
             return fail("url is not https");
         seen_id[e.id] = true;

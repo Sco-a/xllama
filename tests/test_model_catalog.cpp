@@ -47,4 +47,14 @@ TEST_CASE("catalog: a malformed catalogue is rejected whole") {
     bad = kRow;
     bad.replace(bad.find("validated"), 9, "maybe");
     CHECK_FALSE(parse_models_tsv(bad).ok());
+
+    // All-digit but overflowing fields must reject, not throw (the parser
+    // runs on an uploadable LocalState file; an exception there is a crash).
+    bad = kRow;
+    bad.replace(bad.find("1234"), 4, "99999999999999999999999999");
+    CHECK_FALSE(parse_models_tsv(bad).ok());
+
+    bad = kRow;
+    bad.replace(bad.find("\t2\t"), 3, "\t9999999999\t");
+    CHECK_FALSE(parse_models_tsv(bad).ok());
 }
