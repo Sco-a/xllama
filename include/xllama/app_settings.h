@@ -76,9 +76,7 @@ struct AppSettings {
     bool debug_dashboard = false;
     int routing = 0; // RoutingMode as int
     std::string gpu_model = kDefaultGpuModel;
-    bool diffuse_taesd_vae = false;
-    std::uint32_t diffuse_seed = 0; // 0 = choose a random seed per image
-    SamplingOverrides sampling;     // the user's own values; unset = the model's
+    SamplingOverrides sampling; // the user's own values; unset = the model's
     int n_predict = kDefaultNPredict;
     // C4: stored under settings.json "context"; 0 = auto (backend decides from
     // the flash-attention state). Non-zero values are validated against the

@@ -26,8 +26,6 @@ TEST_CASE("app settings: a file written by the previous serializer reads back th
                                "  \"debug_dashboard\": true,\n"
                                "  \"routing\": 2,\n"
                                "  \"gpu_model\": \"smollm2-360m-dml-fp16-v2\",\n"
-                               "  \"diffuse_taesd_vae\": true,\n"
-                               "  \"diffuse_seed\": 3000000000,\n"
                                "  \"sampling\": {\n"
                                "    \"temperature\": 0.70,\n"
                                "    \"top_p\": 0.95,\n"
@@ -45,8 +43,6 @@ TEST_CASE("app settings: a file written by the previous serializer reads back th
     CHECK_FALSE(s.kv_reuse);
     CHECK(s.debug_dashboard);
     CHECK(s.routing == 2);
-    CHECK(s.diffuse_taesd_vae);
-    CHECK(s.diffuse_seed == 3000000000u);
     // Values other than the old writer's defaults were the user's choice.
     CHECK(*s.sampling.temperature == doctest::Approx(0.70f));
     CHECK(*s.sampling.top_p == doctest::Approx(0.95f));
@@ -98,8 +94,6 @@ TEST_CASE("app settings: round trip keeps every field, floats included") {
     s.debug_dashboard = true;
     s.routing = 1;
     s.gpu_model = "other-gpu-model";
-    s.diffuse_taesd_vae = true;
-    s.diffuse_seed = 4294967295u;
     s.sampling.temperature = 0.925f; // the old %.2f writer saved this as 0.93
     s.sampling.top_p = 0.333f;
     s.sampling.top_k = 7;
@@ -136,7 +130,6 @@ TEST_CASE("app settings: a wrong type or out-of-range value rejects only that fi
     const auto r = parse_app_settings(R"({
         "routing": 7,
         "kv_reuse": "yes",
-        "diffuse_seed": -1,
         "model": 42,
         "system_prompt": "kept",
         "sampling": {"temperature": 9.5, "top_p": 0.5, "top_k": 0, "n_predict": 1e9,
@@ -146,7 +139,6 @@ TEST_CASE("app settings: a wrong type or out-of-range value rejects only that fi
     const AppSettings d;
     CHECK(r.settings.routing == d.routing);
     CHECK(r.settings.kv_reuse == d.kv_reuse);
-    CHECK(r.settings.diffuse_seed == d.diffuse_seed);
     CHECK(r.settings.model == d.model);
     CHECK(r.settings.system_prompt == "kept");
     CHECK_FALSE(r.settings.sampling.temperature); // rejected: inherits
@@ -154,19 +146,17 @@ TEST_CASE("app settings: a wrong type or out-of-range value rejects only that fi
     CHECK_FALSE(r.settings.sampling.top_k);
     CHECK(r.settings.n_predict == d.n_predict);
     CHECK_FALSE(r.settings.sampling.repetition_penalty);
-    for (const char* key : {"routing", "kv_reuse", "diffuse_seed", "model", "sampling.temperature",
+    for (const char* key : {"routing", "kv_reuse", "model", "sampling.temperature",
                             "sampling.top_k", "sampling.n_predict", "sampling.repetition_penalty"})
         CHECK_MESSAGE(rejected(r, key), key);
     CHECK_FALSE(rejected(r, "sampling.top_p"));
 }
 
 TEST_CASE("app settings: the legacy 1/0 booleans still read") {
-    const auto r = parse_app_settings(R"({"kv_reuse": 0, "debug_dashboard": 1,
-                                          "diffuse_taesd_vae": 1})");
+    const auto r = parse_app_settings(R"({"kv_reuse": 0, "debug_dashboard": 1})");
     CHECK(r.rejected.empty());
     CHECK_FALSE(r.settings.kv_reuse);
     CHECK(r.settings.debug_dashboard);
-    CHECK(r.settings.diffuse_taesd_vae);
 }
 
 TEST_CASE("app settings: unknown keys are ignored at any depth") {

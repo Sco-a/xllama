@@ -84,24 +84,6 @@ inline ::xllama::KvStore kv_store() {
     return ::xllama::KvStore{::xllama::wstring_to_utf8(local_wpath(L"kv"))};
 }
 
-inline std::wstring format_diffuse_stage(const std::string& stage) {
-    if (stage == "start")
-        return L"Starting image generation...";
-    if (stage == "text_encoder")
-        return L"Text encoder (GPU)...";
-    if (stage.rfind("unet ", 0) == 0)
-        return L"UNet " + ::xllama::utf8_to_wstring(stage.substr(5)) + L" (GPU)...";
-    if (stage == "vae")
-        return L"VAE decode (GPU)...";
-    if (stage == "done")
-        return L"Image ready — open [*] Image to view";
-    if (stage == "cancelled")
-        return L"Image generation cancelled";
-    if (stage == "error")
-        return L"Image generation failed — see xllama.log";
-    return ::xllama::utf8_to_wstring(stage);
-}
-
 // Every editable box in this app is reached with a gamepad, and the on-screen
 // keyboard belongs to a deliberate A press — not to focus arriving on its own.
 // Without this, opening a dialog moves focus to its first TextBox and the
