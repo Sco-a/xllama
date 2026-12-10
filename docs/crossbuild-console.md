@@ -253,6 +253,9 @@ openappx deploy --device "https://${XBOX_IP}:${XBOX_PORT}" \
   --package /tmp/xllama.msix
 ```
 
+> `openappx` takes credentials as flags, which are visible in `ps`; run it
+> in a trusted shell. The signed package itself needs no password.
+
 ## Compile / link / launch matrix (xllama-specific)
 
 | Issue                                   | Symptom                                     | Fix / status                                                                                     |

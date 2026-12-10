@@ -296,7 +296,7 @@ UWP CI is `.github/workflows/build-uwp.yml` on `windows-2022`:
 | `xllama-appx-llamacpp` | Bench-only llama.cpp lane, not the pad chat build          |
 | `xllama-appx-store`    | Store SKU, only `workflow_dispatch` with `store_sku=true`  |
 
-That CI MSVC package is the shipping and measurement path on Series S. A
+That CI MSVC package is the shipping and measurement path on the Xbox One S. A
 Linux `scripts/crossbuild-uwp.sh` package can launch; ORT/GenAI, first boot,
 and uptime are not the product claim. See
 [docs/crossbuild-console.md](docs/crossbuild-console.md).

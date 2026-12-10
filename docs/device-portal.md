@@ -31,10 +31,8 @@ From Dev Home: **Settings → Device Portal credentials**. Set username and pass
 ## REST API: Deploying a package
 
 ```bash
-curl -sS \
-    --basic \
-    -u "$XBOX_USER:$XBOX_PASS" \
-    -k \
+source scripts/wdp-curl-auth.sh && wdp_setup_curl_auth
+curl "${CURL_AUTH[@]}" \
     -X POST \
     -F "file=@xllama_X.Y.Z.R_x64.msix;type=application/octet-stream" \
     "https://$XBOX_IP:11443/api/app/packagemanager/package?package=xllama_X.Y.Z.R_x64.msix"
@@ -53,7 +51,7 @@ Other wrapped operations: `upload-file` / `upload-dir` / `mkdir-localstate`
 ## REST API: Listing installed packages
 
 ```bash
-curl -sS --basic -u "$XBOX_USER:$XBOX_PASS" -k \
+curl -sS --basic "${CURL_AUTH[@]}" -k \
     "https://$XBOX_IP:11443/api/app/packagemanager/packages" | jq .
 ```
 
@@ -104,10 +102,8 @@ hardcoded filename.
 Packages must be signed, and the signing certificate must be trusted on the console before deployment. Install it once per new build:
 
 ```bash
-curl -sS \
-    --basic \
-    -u "$XBOX_USER:$XBOX_PASS" \
-    -k \
+source scripts/wdp-curl-auth.sh && wdp_setup_curl_auth
+curl "${CURL_AUTH[@]}" \
     -X POST \
     -F "file=@xllama-test.cer;type=application/octet-stream" \
     "https://$XBOX_IP:11443/api/app/packagemanager/certificate?package=xllama-test.cer"
@@ -123,11 +119,11 @@ curl -sS \
 PFN=$(./scripts/deploy.sh pfn)
 
 # Read xllama.log
-curl -sS --basic -u "$XBOX_USER:$XBOX_PASS" -k \
+curl -sS --basic "${CURL_AUTH[@]}" -k \
     "https://$XBOX_IP:11443/api/filesystem/apps/file?knownfolderid=LocalAppData&packagefullname=${PFN}&path=\\LocalState&filename=xllama.log"
 
 # Read bench-result.csv
-curl -sS --basic -u "$XBOX_USER:$XBOX_PASS" -k \
+curl -sS --basic "${CURL_AUTH[@]}" -k \
     "https://$XBOX_IP:11443/api/filesystem/apps/file?knownfolderid=LocalAppData&packagefullname=${PFN}&path=\\LocalState&filename=bench-result.csv"
 ```
 
@@ -145,7 +141,7 @@ Microsoft reference pages linked below, and both were found the hard way.
 ### `GET /ext/screenshot` — a PNG of what is on the TV
 
 ```bash
-curl -sS --basic -u "$XBOX_USER:$XBOX_PASS" -k \
+curl -sS --basic "${CURL_AUTH[@]}" -k \
     -o frame.png "https://$XBOX_IP:11443/ext/screenshot"
 ```
 
@@ -203,7 +199,7 @@ Consumers in the repo:
 ### `PUT /ext/user` — sign a user in
 
 ```bash
-curl -sS --basic -u "$XBOX_USER:$XBOX_PASS" -k -X PUT \
+curl -sS --basic "${CURL_AUTH[@]}" -k -X PUT \
     -H "X-CSRF-Token: $CSRF_TOKEN" -H 'Content-Type: application/json' \
     -d '{"Users":[{"UserId":"<id>","SignedIn":true}]}' \
     "https://$XBOX_IP:11443/ext/user"

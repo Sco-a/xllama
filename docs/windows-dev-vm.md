@@ -117,7 +117,8 @@ The startup log should show:
 If the app crashes before printing any log entry, collect a minidump via WDP:
 
 ```bash
-curl --basic -u "${XBOX_USER}:${XBOX_PASS}" -k -sS \
+source scripts/wdp-curl-auth.sh && wdp_setup_curl_auth
+curl "${CURL_AUTH[@]}" \
      "https://${XBOX_IP}:11443/api/debug/dump/usermode/dumps"
 ```
 
