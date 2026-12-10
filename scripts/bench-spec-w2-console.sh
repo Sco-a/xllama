@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # bench-spec-w2-console.sh — Phase 15 W2.5 on-console A/B (wrapper).
 #
-# Runs bench-xbox-ort.sh twice per regime (baseline / --prompt-lookup) and
+# Runs bench-xbox-gguf.sh twice per regime (baseline / --prompt-lookup) and
 # writes a compact summary CSV plus the median ratio.
 #
 # Usage:
@@ -112,7 +112,7 @@ run_regime() {
 		args+=(--prompt-lookup)
 	fi
 	echo "--- regime=${regime} prompt_lookup=${lookup} ---"
-	"${SCRIPT_DIR}/bench-xbox-ort.sh" "${args[@]}"
+	"${SCRIPT_DIR}/bench-xbox-gguf.sh" "${args[@]}"
 	# Append raw rows
 	if [[ -s "$out_csv" ]]; then
 		tail -n +2 "$out_csv" >>"$RAW_OUT" || true

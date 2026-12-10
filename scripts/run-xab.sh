@@ -61,7 +61,7 @@ done
 run_text() {
 	local model="$1"
 	local result="${OUT}/${model}.csv"
-	local cmd=("${SCRIPT_DIR}/bench-xbox-ort.sh" "$model" --hardware "$HARDWARE" --runs "$RUNS" --threads 6
+	local cmd=("${SCRIPT_DIR}/bench-xbox-gguf.sh" "$model" --hardware "$HARDWARE" --runs "$RUNS" --threads 6
 		--prompt "$PROMPT" --out "$result")
 	printf 'XAB %s\n' "${cmd[*]}"
 	if ((DRY_RUN == 0)); then

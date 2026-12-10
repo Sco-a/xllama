@@ -53,7 +53,7 @@ this structural check does not verify provenance or reproduce a measurement.
 ## Methodology
 
 - **Prompts**: fixed prompts in `bench/prompts/` (same across all runs for comparability).
-- **Runs**: warmup run 1 (cold start) is discarded; runs 2..N are each recorded **individually** with a `run_index` column, not pre-averaged in the driver (W1.1). `bench-xbox-ort.sh --runs` defaults to 4 → 3 recorded measurement runs. `scripts/generate-benchmark-summary.py` derives the median and the decode min–max spread from the recorded runs; the previous behaviour appended a single median row, which destroyed the spread needed to tell a real change from run-to-run noise. A selector that resolves to only one row (every row written before this change) is reported as-is and marked _single run_ in the generated table.
+- **Runs**: warmup run 1 (cold start) is discarded; runs 2..N are each recorded **individually** with a `run_index` column, not pre-averaged in the driver (W1.1). `bench-xbox-gguf.sh --runs` defaults to 4 → 3 recorded measurement runs. `scripts/generate-benchmark-summary.py` derives the median and the decode min–max spread from the recorded runs; the previous behaviour appended a single median row, which destroyed the spread needed to tell a real change from run-to-run noise. A selector that resolves to only one row (every row written before this change) is reported as-is and marked _single run_ in the generated table.
 - **Metrics**:
   - `prompt_tok_s`: tokens/second during prompt processing
   - `decode_tok_s`: tokens/second during generation (excluding prompt)
@@ -80,7 +80,7 @@ this structural check does not verify provenance or reproduce a measurement.
   positional compatibility with older bench scripts. They do not establish
   thermal equilibrium by themselves.
 
-  A hung or timed-out run is recorded explicitly. `bench-xbox-ort.sh` no longer
+  A hung or timed-out run is recorded explicitly. `bench-xbox-gguf.sh` no longer
   skips a timeout and exits 0 with fewer rows than requested (the 2026-10-11
   LFM2-2.6B run 4 failure: 2 of 3 measurement rows, `rc=0`). The harness writes
   a row whose `host` carries `-timeout`, `-stall`, or `-hung`, then exits
@@ -115,7 +115,7 @@ this structural check does not verify provenance or reproduce a measurement.
   equilibrium; retain the underlying raw evidence for review.
   Both tools preserve
   v1 historical files and identify v2 explicitly.
-  Rows written before 2026-07-21 have 13 columns and no prompt/generated counts; rows in `phase12-dml-crossover.csv` carry `n_prompt_tok` but leave `n_gen_tok` empty (the console build that produced them predates that column). Rows written before the W1.1 change have no `run_index` and are read as single measurements. The new fields are appended after `run_index` so no earlier positional column shifts: `bench-xbox-ort.sh` parses `backend` ($3), `decode_tok_s` ($7) and `max_length` ($14) positionally. The script refuses to append to a file whose header does not match, and rejects rows whose field count disagrees with the schema.
+  Rows written before 2026-07-21 have 13 columns and no prompt/generated counts; rows in `phase12-dml-crossover.csv` carry `n_prompt_tok` but leave `n_gen_tok` empty (the console build that produced them predates that column). Rows written before the W1.1 change have no `run_index` and are read as single measurements. The new fields are appended after `run_index` so no earlier positional column shifts: `bench-xbox-gguf.sh` parses `backend` ($3), `decode_tok_s` ($7) and `max_length` ($14) positionally. The script refuses to append to a file whose header does not match, and rejects rows whose field count disagrees with the schema.
 
   `max_length` (added 2026-07-21) is `min(n_ctx, n_prompt_tok + n_predict)`, the value actually requested of the engine. On DirectML it is the variable that governs prefill throughput — see #130 and `docs/uwp-constraints.md` §5c — so a row without it cannot be interpreted, and `n_ctx` does not substitute for it.
 
@@ -187,7 +187,7 @@ new declared labels require deliberate claim selection after review.
 
 ```bash
 source ~/.config/xllama/xbox-env
-./bench-xbox-ort.sh (upstream) smollm2-360m-cpu-int4 --hardware xbox-series-s --runs 3 --out bench/results/phase1-cpu.csv
+./bench-xbox-gguf.sh (upstream) smollm2-360m-cpu-int4 --hardware xbox-series-s --runs 3 --out bench/results/phase1-cpu.csv
 ```
 
 `--threads N` swaps in `bench/configs/genai_config-threads-N.json`; `--gpu-sample`
@@ -201,7 +201,7 @@ watchdog / progress knobs.
 
 ### Xbox Series S — prompt-length sweep
 
-`scripts/bench-prompt-sweep.sh` drives `bench-xbox-ort.sh` across a set of
+`scripts/bench-prompt-sweep.sh` drives `bench-xbox-gguf.sh` across a set of
 synthetic prompt lengths and both backends, one CSV row per point:
 
 ```bash
@@ -245,7 +245,7 @@ these settings without console credentials or network requests.
 This extends the previously Series S-only KV driver. XAB's Series X profile
 remains text-only pending separate KV qualification. Historical CSVs are unchanged.
 
-Note `bench-xbox-ort.sh` deletes `bench_turns.txt` before every run, so a stale
+Note `bench-xbox-gguf.sh` deletes `bench_turns.txt` before every run, so a stale
 one cannot hijack a single-turn bench into this mode.
 
 Schema: `model,prefill1_ms,n_p1,prefill2_reuse_ms,n_p2_reuse,prefill2_cold_ms,n_p2_cold,speedup,decode_tok_s,n_ctx,host,date`.
@@ -386,7 +386,7 @@ file; `check-coherence.py` pins that.
 
 For a change that one LocalState knob switches on or off (the #313
 four-column kernel, `d3d12-prefill-columns.txt`), `scripts/bench-paired-knob.sh`
-runs matched pairs of `bench-xbox-ort.sh` invocations: arm A without the knob,
+runs matched pairs of `bench-xbox-gguf.sh` invocations: arm A without the knob,
 arm B with it, AB for odd pairs and BA for even ones, one dropped warmup per
 arm. After each arm it checks the lines the app log gained during that arm
 against `--expect-a/-b` and `--forbid-a/-b` regexes, so an arm that ran the
@@ -427,7 +427,7 @@ failed all three LFM2.5-1.2B cells. Replaying the CSVs checks the analysis.
 The [campaign report](../docs/research/evidence/2026-11-16-c4-performance/README.md)
 records the original console, package, verification and measurement limits.
 
-A knob that `bench-xbox-ort.sh` owns (`--flash-attn`, `--ubatch`, `--kv-q8`)
+A knob that `bench-xbox-gguf.sh` owns (`--flash-attn`, `--ubatch`, `--kv-q8`)
 goes to one arm with `--b-arg` (or `--a-arg`), repeated once per word, instead
 of `--knob`: the harness rewrites those files on every run. `--retries N`
 reruns an arm whose harness call failed before writing a row, such as a Device

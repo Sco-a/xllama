@@ -19,7 +19,7 @@
 # the 1550 is valid for what ships today, not a general law. #130 uses it with
 # --ctx / --n-predict to test whether the band's edges track n_ctx.
 #
-# Each point is a full bench-xbox-ort.sh invocation (upload prompt/model, restart
+# Each point is a full bench-xbox-gguf.sh invocation (upload prompt/model, restart
 # the app headless via bench.flag, poll, append each of --runs minus the warmup as
 # its own row with a run_index — W1.1; the summary generator derives the median and
 # spread). The actual prefill token count lands in the n_prompt_tok column, so the
@@ -125,7 +125,7 @@ for t in $TOKENS; do
 		((CTX > 0)) && extra+=(--ctx "$CTX")
 		((NPREDICT > 0)) && extra+=(--n-predict "$NPREDICT")
 		((MAXLEN != 0)) && extra+=(--max-length "$MAXLEN")
-		if ! "${SCRIPT_DIR}/bench-xbox-ort.sh" "$model" \
+		if ! "${SCRIPT_DIR}/bench-xbox-gguf.sh" "$model" \
 			--hardware "${XLLAMA_BENCH_HARDWARE:-xbox-series-s}" \
 			--prompt "${TMPDIR_LOCAL}/prompt-${t}.txt" \
 			--runs "$RUNS" --out "$OUT" "${extra[@]+"${extra[@]}"}"; then

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# bench-paired-knob.sh — matched A/B pairs of bench-xbox-ort.sh runs that differ
+# bench-paired-knob.sh — matched A/B pairs of bench-xbox-gguf.sh runs that differ
 # only by one knob: a LocalState knob file (the #313 four-column campaign:
 # d3d12-prefill-columns.txt, absent in arm A, "4" in arm B), or a
-# bench-xbox-ort.sh option given to one arm only (#582: --flash-attn 0,
-# --ubatch N, --kv-q8 — knobs bench-xbox-ort.sh writes itself on every run, so
+# bench-xbox-gguf.sh option given to one arm only (#582: --flash-attn 0,
+# --ubatch N, --kv-q8 — knobs bench-xbox-gguf.sh writes itself on every run, so
 # a knob file uploaded beside them would be overwritten).
 #
 # Usage:
@@ -11,20 +11,20 @@
 #   ./scripts/bench-paired-knob.sh --model <dir> --prompt <file> --pairs N \
 #       [--knob <name> --value <text>] [--a-arg ARG]... [--b-arg ARG]... \
 #       --out-dir <dir> --expect-a RE [--forbid-a RE] --expect-b RE [--forbid-b RE] \
-#       [--save-arm-logs] [--retries N] [bench-xbox-ort.sh options for both arms...]
+#       [--save-arm-logs] [--retries N] [bench-xbox-gguf.sh options for both arms...]
 #
-# --a-arg / --b-arg pass one word to bench-xbox-ort.sh for that arm only
+# --a-arg / --b-arg pass one word to bench-xbox-gguf.sh for that arm only
 # (repeat for an option with a value: --b-arg --ubatch --b-arg 256). A campaign
 # needs --knob or at least one per-arm argument.
 #
-# --retries N reruns an arm whose bench-xbox-ort.sh call failed without writing
+# --retries N reruns an arm whose bench-xbox-gguf.sh call failed without writing
 # a row (a Device Portal upload that timed out), up to N times. Each failed
 # attempt is a "retry" line in the ledger. A failure after a row was written,
 # or a log check that fails, still stops the campaign: re-running it would
 # replace a measured attempt.
 #
 # Pair i runs A then B when i is odd and B then A when i is even. Each arm is
-# one bench-xbox-ort.sh invocation with --runs 2: run 1 is the warmup and is
+# one bench-xbox-gguf.sh invocation with --runs 2: run 1 is the warmup and is
 # dropped, run 2 is the recorded row (A.csv or B.csv in --out-dir). After each
 # arm the lines the app log gained during that arm must
 # match every --expect regex of the arm and none of its --forbid regexes (for
@@ -104,16 +104,16 @@ run_arm() { # pair order arm
 		arm_args=("${ARGS_A[@]}")
 	fi
 	before=$( [[ -f "$csv" ]] && grep -vc '^model,' "$csv" || echo 0)
-	if ! "${SCRIPT_DIR}/bench-xbox-ort.sh" "$MODEL" --runs 2 --prompt "$PROMPT" --out "$csv" \
+	if ! "${SCRIPT_DIR}/bench-xbox-gguf.sh" "$MODEL" --runs 2 --prompt "$PROMPT" --out "$csv" \
 		"${EXTRA[@]}" "${arm_args[@]}" >"${TMP}/bench.log" 2>&1; then
 		after=$( [[ -f "$csv" ]] && grep -vc '^model,' "$csv" || echo 0)
 		if [[ "$after" -eq "$before" ]]; then
 			cp "${TMP}/bench.log" "${OUTDIR}/retry-pair${pair}-${arm}-$(date -u +%H%M%S).log"
-			record "$pair" "$order" "$arm" retry "bench-xbox-ort.sh exit before a row"
+			record "$pair" "$order" "$arm" retry "bench-xbox-gguf.sh exit before a row"
 			return 2
 		fi
 		cp "${TMP}/bench.log" "${OUTDIR}/failed-pair${pair}-${arm}.log"
-		record "$pair" "$order" "$arm" failed "bench-xbox-ort.sh exit"
+		record "$pair" "$order" "$arm" failed "bench-xbox-gguf.sh exit"
 		return 1
 	fi
 	after=$(grep -vc '^model,' "$csv")
