@@ -189,12 +189,10 @@ void write_bench_csv(const InferenceParams& params, const InferenceResult& res,
     const int used_threads = params.n_threads > 0
                                  ? params.n_threads
                                  : (is_llama ? detect_threads_llama() : detect_threads());
-    const int max_length = resolve_max_length(params.n_ctx, static_cast<int>(res.n_p_eval),
-                                              params.n_predict, params.max_length_override);
     fprintf(fp, "%s,%s,%s,%d,%d,%.2f,%.2f,%zu,%.0f,%zu,%zu,%d,%d,%d,%s,%s,%d,%.1f,%.1f\n",
             model_name.c_str(), quant.c_str(), backend, params.n_ctx, used_threads, prompt_tok_s,
             decode_tok_s, res.peak_ws_mb, res.t_load_ms, res.gpu_mem_mb, res.gpu_budget_mb,
-            res.n_p_eval, res.n_eval, max_length, host.c_str(), date_buf, params.run_index,
+            res.n_p_eval, res.n_eval, res.max_length, host.c_str(), date_buf, params.run_index,
             res.t_p_eval_ms, res.t_first_token_ms);
     fclose(fp);
 

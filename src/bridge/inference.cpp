@@ -607,6 +607,8 @@ InferenceResult run_inference_llama(const InferenceParams& params) {
     res.t_first_token_ms = dlr.first_token_ms > 0.0 ? prompt_ms + dlr.first_token_ms : 0.0;
     res.n_p_eval = n_prompt_tokens;
     res.n_prompt = res.n_p_eval;
+    res.max_length = resolve_max_length(params.n_ctx, static_cast<int>(n_prompt_tokens),
+                                        params.n_predict, params.max_length_override);
     res.peak_ws_mb = peak_working_set_mb();
     finish_decode(dlr, res, wd);
     if (!res.success) {
