@@ -42,31 +42,7 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
     for (uint r = 0; r < NUM_ROWS; ++r)
         acc[r] = 0.0;
 
-    // H3 prefetch: one-block lookahead (see patch header). Current
-    // block's W sits in chdr/cq; next block's loads issue before the
-    // X loads and compute below. Same addresses, same FP order.
-    uint4 chdr[NUM_ROWS];
-    uint2 cq[NUM_ROWS];
-    uint4 nhdr[NUM_ROWS];
-    uint2 nq[NUM_ROWS];
-    if (ix < nchunk) {
-        [unroll]
-        for (uint r = 0; r < NUM_ROWS; ++r) {
-            const uint bb0 = min(row0 + r, n - 1u) * w_row_bytes + ix * 144u;
-            chdr[r] = W.Load4(bb0);
-            cq[r] = W.Load2(bb0 + qs_byte);
-        }
-    }
     for (uint blk = ix; blk < nchunk; blk += IN_FLIGHT) {
-        const uint nblk = blk + IN_FLIGHT;
-        if (nblk < nchunk) {
-            [unroll]
-            for (uint r = 0; r < NUM_ROWS; ++r) {
-                const uint bbn = min(row0 + r, n - 1u) * w_row_bytes + nblk * 144u;
-                nhdr[r] = W.Load4(bbn);
-                nq[r] = W.Load2(bbn + qs_byte);
-            }
-        }
         const uint xb = col * x_stride + (blk * 256u + e_lo) * 4u;
         // xb is 32 B aligned (K is a multiple of 256), so the activation is
         // read as four 16 B loads instead of sixteen scalar ones; /Od does not
@@ -82,8 +58,10 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
 
         [unroll]
         for (uint r = 0; r < NUM_ROWS; ++r) {
-            const uint4 hdr = chdr[r];
-            const uint2 q = cq[r];
+            const uint row = min(row0 + r, n - 1u);
+            const uint bb = row * w_row_bytes + blk * 144u;
+            const uint4 hdr = W.Load4(bb);
+            const uint2 q = W.Load2(bb + qs_byte);
             const float d = f16tof32(hdr.x & 0xffffu);
             const float dmin = f16tof32(hdr.x >> 16);
             uint sc1, m1, sc2, m2;
@@ -99,11 +77,6 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
                 acc[r] += (d1 * (float)(byte & 0xFu) - m1f) * xl[i];
                 acc[r] += (d2 * (float)(byte >> 4) - m2f) * xh[i];
             }
-        }
-        [unroll]
-        for (uint r = 0; r < NUM_ROWS; ++r) {
-            chdr[r] = nhdr[r];
-            cq[r] = nq[r];
         }
     }
     reduce_store(acc, tid, row0, col);

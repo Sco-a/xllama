@@ -37,41 +37,7 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
 
     // 210 for GGUF weights, 212 when the upload repacked (210 + 2B pad).
     const uint bstride = w_row_bytes / nchunk;
-    // H3 prefetch: one-block lookahead (see patch header). Same
-    // ld32/ld16 addresses as the compute path, issued one block early;
-    // guarded by nblk < nchunk so the 210/212B stride never overreads.
-    uint cql1[NUM_ROWS], cql2[NUM_ROWS], cqh[NUM_ROWS];
-    uint csc0[NUM_ROWS], csc1[NUM_ROWS];
-    float cd[NUM_ROWS];
-    uint nql1[NUM_ROWS], nql2[NUM_ROWS], nqh[NUM_ROWS];
-    uint nsc0[NUM_ROWS], nsc1[NUM_ROWS];
-    float nd[NUM_ROWS];
-    if (ix < nchunk) {
-        [unroll]
-        for (uint r = 0; r < NUM_ROWS; ++r) {
-            const uint bb0 = min(row0 + r, n - 1u) * w_row_bytes + ix * bstride;
-            cql1[r] = ld32(bb0 + 64u * v + l0);
-            cql2[r] = ld32(bb0 + 64u * v + 32u + l0);
-            cqh[r] = ld32(bb0 + 128u + 32u * v + l0);
-            csc0[r] = ld32(bb0 + 192u + 8u * v);
-            csc1[r] = ld32(bb0 + 192u + 8u * v + 4u);
-            cd[r] = f16tof32(ld16(bb0 + 208u));
-        }
-    }
     for (uint blk = ix; blk < nchunk; blk += IN_FLIGHT) {
-        const uint nblk = blk + IN_FLIGHT;
-        if (nblk < nchunk) {
-            [unroll]
-            for (uint r = 0; r < NUM_ROWS; ++r) {
-                const uint bbn = min(row0 + r, n - 1u) * w_row_bytes + nblk * bstride;
-                nql1[r] = ld32(bbn + 64u * v + l0);
-                nql2[r] = ld32(bbn + 64u * v + 32u + l0);
-                nqh[r] = ld32(bbn + 128u + 32u * v + l0);
-                nsc0[r] = ld32(bbn + 192u + 8u * v);
-                nsc1[r] = ld32(bbn + 192u + 8u * v + 4u);
-                nd[r] = f16tof32(ld16(bbn + 208u));
-            }
-        }
         const uint xb = col * x_stride + (blk * 256u + e) * 4u;
         float x1[4], x2[4], x3[4], x4[4];
         [unroll]
@@ -88,12 +54,14 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
 
         [unroll]
         for (uint r = 0; r < NUM_ROWS; ++r) {
-            const uint ql_a = cql1[r];
-            const uint ql_b = cql2[r];
-            const uint qh = cqh[r];
-            const uint sc0 = csc0[r];
-            const uint sc1 = csc1[r];
-            const float d = cd[r];
+            const uint row = min(row0 + r, n - 1u);
+            const uint bb = row * w_row_bytes + blk * bstride;
+            const uint ql_a = ld32(bb + 64u * v + l0);
+            const uint ql_b = ld32(bb + 64u * v + 32u + l0);
+            const uint qh = ld32(bb + 128u + 32u * v + l0);
+            const uint sc0 = ld32(bb + 192u + 8u * v);      // sc[8v+0..3]
+            const uint sc1 = ld32(bb + 192u + 8u * v + 4u); // sc[8v+4..7]
+            const float d = f16tof32(ld16(bb + 208u));
             const float t1 = dot4f(q6pack(ql_a, qh, 0u, 0u), x1[0], x1[1], x1[2], x1[3]) -
                              32.0f * sx1;
             const float t2 = dot4f(q6pack(ql_b, qh, 0u, 2u), x2[0], x2[1], x2[2], x2[3]) -
@@ -105,15 +73,6 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
             const float t = (float)sbyte(sc0, is) * t1 + (float)sbyte(sc0, is + 2u) * t2 +
                             (float)sbyte(sc1, is) * t3 + (float)sbyte(sc1, is + 2u) * t4;
             acc[r] += d * t;
-        }
-        [unroll]
-        for (uint r = 0; r < NUM_ROWS; ++r) {
-            cql1[r] = nql1[r];
-            cql2[r] = nql2[r];
-            cqh[r] = nqh[r];
-            csc0[r] = nsc0[r];
-            csc1[r] = nsc1[r];
-            cd[r] = nd[r];
         }
     }
     reduce_store(acc, tid, row0, col);
