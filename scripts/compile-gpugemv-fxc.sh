@@ -120,9 +120,6 @@ done
 compile_one "$ROOT/shaders/ggml_d3d12_gemm_q4_k_f32x.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_gemm_q4_k_f32x_dxil.h" \
 	"shaders/ggml_d3d12_gemm_q4_k_f32x.hlsl" "kGgmlD3d12GemmQ4KF32xDxil"
-compile_one "$ROOT/shaders/ggml_d3d12_gemm_q4_k_f32x_db.hlsl" \
-	"$ROOT/shaders/generated/ggml_d3d12_gemm_q4_k_f32x_db_dxil.h" \
-	"shaders/ggml_d3d12_gemm_q4_k_f32x_db.hlsl" "kGgmlD3d12GemmQ4KF32xDbDxil"
 compile_one "$ROOT/shaders/ggml_d3d12_gemm_q4_0_f32x.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_gemm_q4_0_f32x_dxil.h" \
 	"shaders/ggml_d3d12_gemm_q4_0_f32x.hlsl" "kGgmlD3d12GemmQ4_0F32xDxil"
