@@ -246,6 +246,7 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
         }
         GroupMemoryBarrierWithGroupSync();
 
+        if (token < N) {
         const float a = alpha[qrow];
         acc0 *= a;
         acc1 *= a;
@@ -271,6 +272,7 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
             acc6 += w * vTile[s3][dbase + 6u];
             acc7 += w * vTile[s3][dbase + 7u];
 #endif
+        }
         }
         GroupMemoryBarrierWithGroupSync();
     }
