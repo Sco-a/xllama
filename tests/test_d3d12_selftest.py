@@ -64,6 +64,27 @@ class SelftestGate(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unexpected"):
             verify(rows + [dict(extras[0], n="3071")])
 
+    def test_prefill_rows_optional_by_default_required_on_demand(self):
+        rows = receipt("off")
+        template = next(r for r in rows if r["type"] == "q4_k")
+        extras = []
+        for typ, n, k, ncols in sorted(gate.PREFILL):
+            extras.append(dict(template, type=typ, n=str(n), k=str(k), ncols=str(ncols),
+                               rel_err="0", gpu_ms="1.0",
+                               packed_gbs="0" if typ == "flash_attn" else "25",
+                               ok="1", d3d12_ran="1", error="-"))
+        # Optional by default (older receipts stay valid), required on demand.
+        self.assertEqual(verify(rows + extras), len(rows) + len(extras))
+        self.assertEqual(verify(rows + extras, prefill=True), len(rows) + len(extras))
+        self.assertEqual(verify(rows), len(rows))
+        with self.assertRaisesRegex(ValueError, "missing cases"):
+            verify(rows + extras[:-1], prefill=True)
+        # flash_attn tolerance is 1e-4, not the exact-match default.
+        fa = next(e for e in extras if e["type"] == "flash_attn")
+        rest = [e for e in extras if e["type"] != "flash_attn"]
+        with self.assertRaisesRegex(ValueError, "exceeds 0.0001"):
+            verify(rows + rest + [dict(fa, rel_err="0.0002")], prefill=True)
+
     def test_rope_rows_without_the_strict_cold_proof(self):
         rows = receipt("rope")
         self.assertEqual(verify(rows, allow_rope=True), len(rows))

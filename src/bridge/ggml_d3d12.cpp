@@ -7148,6 +7148,161 @@ D3d12SelftestRow run_rope_case(ggml_backend_t backend, int mode, bool staged, in
     return row;
 }
 
+// FLASH_ATTN F16 generic path (elem == 8; neither split-K, which needs
+// N == 1, nor GQA-vec): the Ministral prefill shape dk=128, 32 Q heads /
+// 8 KV heads, n_tokens = n_kv = 256, causal F16 mask. Row encoding mirrors
+// run_rope_case: n = dk, k = n_head, ncols = n_tokens; n_head_kv = 8 and
+// n_kv == n_tokens are fixed by this case contract. packed_gbs stays 0
+// (there is no packed weight row); gpu_ms is the median of 5 timed computes.
+// Reference: manual causal attention over the F16-rounded K/V the GPU reads,
+// with the same max|diff| / max|ref| metric as run_case.
+D3d12SelftestRow run_flash_attn_case(ggml_backend_t backend) {
+    constexpr int dk = 128, n_head = 32, n_head_kv = 8, n_tokens = 256, n_kv = 256;
+    constexpr double kFlashAttnRelTol = 1e-4;
+    D3d12SelftestRow row;
+    row.type = "flash_attn";
+    row.n = dk;
+    row.k = n_head;
+    row.ncols = n_tokens;
+    const float scale = static_cast<float>(1.0 / std::sqrt(static_cast<double>(dk)));
+    const std::size_t q_count = static_cast<std::size_t>(dk) * n_tokens * n_head;
+    const std::size_t kv_count = static_cast<std::size_t>(dk) * n_kv * n_head_kv;
+    const std::size_t mask_count = static_cast<std::size_t>(n_kv) * n_tokens;
+
+    ggml_init_params ip = {};
+    ip.mem_size = 16 * ggml_tensor_overhead() + 2 * ggml_graph_overhead();
+    ip.no_alloc = true;
+    ggml_context* ctx_in = ggml_init(ip);
+    ggml_context* ctx_g = ggml_init(ip);
+    if (!ctx_in || !ctx_g) {
+        row.error = "context allocation failed";
+        ggml_free(ctx_g);
+        ggml_free(ctx_in);
+        return row;
+    }
+    ggml_tensor* q = ggml_new_tensor_3d(ctx_in, GGML_TYPE_F32, dk, n_tokens, n_head);
+    ggml_tensor* k = ggml_new_tensor_3d(ctx_in, GGML_TYPE_F16, dk, n_kv, n_head_kv);
+    ggml_tensor* v = ggml_new_tensor_3d(ctx_in, GGML_TYPE_F16, dk, n_kv, n_head_kv);
+    ggml_tensor* mask = ggml_new_tensor_2d(ctx_in, GGML_TYPE_F16, n_kv, n_tokens);
+    ggml_backend_buffer_t inbuf = ggml_backend_alloc_ctx_tensors_from_buft(ctx_in, &kHostBuft);
+    ggml_gallocr_t galloc = nullptr;
+    auto cleanup = [&] {
+        if (galloc)
+            ggml_gallocr_free(galloc);
+        if (inbuf)
+            ggml_backend_buffer_free(inbuf);
+        ggml_free(ctx_g);
+        ggml_free(ctx_in);
+    };
+    if (!inbuf) {
+        row.error = "buffer allocation failed";
+        cleanup();
+        return row;
+    }
+    std::mt19937 rng(20261211u);
+    std::uniform_real_distribution<float> uni(-1.f, 1.f);
+    std::vector<float> qf(q_count);
+    for (float& x : qf)
+        x = uni(rng);
+    std::vector<float> kf(kv_count), vf(kv_count);
+    for (float& x : kf)
+        x = uni(rng);
+    for (float& x : vf)
+        x = uni(rng);
+    // The GPU reads F16 K/V; keep F32 copies of the rounded values.
+    std::vector<ggml_fp16_t> kh(kv_count), vh(kv_count);
+    for (std::size_t i = 0; i < kv_count; ++i) {
+        kh[i] = ggml_fp32_to_fp16(kf[i]);
+        kf[i] = ggml_fp16_to_fp32(kh[i]);
+        vh[i] = ggml_fp32_to_fp16(vf[i]);
+        vf[i] = ggml_fp16_to_fp32(vh[i]);
+    }
+    std::vector<ggml_fp16_t> mh(mask_count);
+    for (int t = 0; t < n_tokens; ++t)
+        for (int kv = 0; kv < n_kv; ++kv)
+            mh[static_cast<std::size_t>(t) * n_kv + kv] =
+                ggml_fp32_to_fp16(kv <= t ? 0.0f : -65504.0f);
+    ggml_backend_tensor_set(q, qf.data(), 0, q_count * sizeof(float));
+    ggml_backend_tensor_set(k, kh.data(), 0, kh.size() * sizeof(ggml_fp16_t));
+    ggml_backend_tensor_set(v, vh.data(), 0, vh.size() * sizeof(ggml_fp16_t));
+    ggml_backend_tensor_set(mask, mh.data(), 0, mh.size() * sizeof(ggml_fp16_t));
+
+    ggml_tensor* y = ggml_flash_attn_ext(ctx_g, q, k, v, mask, scale, 0.0f, 0.0f);
+    ggml_cgraph* gf = ggml_new_graph(ctx_g);
+    ggml_build_forward_expand(gf, y);
+    galloc = ggml_gallocr_new(&kHostBuft);
+    if (!ggml_gallocr_alloc_graph(galloc, gf)) {
+        row.error = "graph allocation failed";
+        cleanup();
+        return row;
+    }
+    log_output("[xllama] d3d12be: case flash_attn dk=128 n_head=32 n_head_kv=8 "
+               "n_tokens=256 compute start\n");
+    ggml_status st = ggml_backend_graph_compute(backend, gf); // warm-up
+    std::vector<double> ms;
+    for (int i = 0; i < kSelftestTimedRuns && st == GGML_STATUS_SUCCESS; ++i) {
+        st = ggml_backend_graph_compute(backend, gf);
+        ms.push_back(gpu().last_gpu_ms);
+    }
+    row.d3d12_ran = st == GGML_STATUS_SUCCESS;
+    if (!row.d3d12_ran) {
+        row.error = gpu().last_error.empty() ? "graph_compute failed" : gpu().last_error;
+        cleanup();
+        return row;
+    }
+    std::nth_element(ms.begin(), ms.begin() + ms.size() / 2, ms.end());
+    row.gpu_ms = ms[ms.size() / 2];
+    std::vector<float> got(q_count);
+    ggml_backend_tensor_get(y, got.data(), 0, q_count * sizeof(float));
+
+    double max_ref = 0.0, max_diff = 0.0;
+    bool finite = true;
+    std::vector<float> logits(static_cast<std::size_t>(n_kv));
+    std::vector<float> probs(static_cast<std::size_t>(n_kv));
+    for (int head = 0; head < n_head; ++head) {
+        const int kv_head = head * n_head_kv / n_head;
+        for (int t = 0; t < n_tokens; ++t) {
+            const float* qp = qf.data() + (static_cast<std::size_t>(head) * n_tokens + t) * dk;
+            double lmax = -std::numeric_limits<double>::infinity();
+            for (int kv = 0; kv <= t; ++kv) {
+                const float* kp = kf.data() + (static_cast<std::size_t>(kv_head) * n_kv + kv) * dk;
+                double dot = 0.0;
+                for (int d = 0; d < dk; ++d)
+                    dot += static_cast<double>(qp[d]) * kp[d];
+                logits[static_cast<std::size_t>(kv)] = static_cast<float>(dot) * scale;
+                lmax = std::max(lmax, static_cast<double>(logits[static_cast<std::size_t>(kv)]));
+            }
+            double lsum = 0.0;
+            for (int kv = 0; kv <= t; ++kv) {
+                probs[static_cast<std::size_t>(kv)] = static_cast<float>(
+                    std::exp(static_cast<double>(logits[static_cast<std::size_t>(kv)]) - lmax));
+                lsum += probs[static_cast<std::size_t>(kv)];
+            }
+            for (int d = 0; d < dk; ++d) {
+                double ref = 0.0;
+                for (int kv = 0; kv <= t; ++kv) {
+                    const float* vp =
+                        vf.data() + (static_cast<std::size_t>(kv_head) * n_kv + kv) * dk;
+                    ref += static_cast<double>(probs[static_cast<std::size_t>(kv)]) * vp[d];
+                }
+                ref /= lsum;
+                const double g = got[(static_cast<std::size_t>(t) * n_head + head) * dk + d];
+                if (!std::isfinite(ref) || !std::isfinite(g))
+                    finite = false;
+                max_ref = std::max(max_ref, std::fabs(ref));
+                max_diff = std::max(max_diff, std::fabs(ref - g));
+            }
+        }
+    }
+    row.rel_err = max_ref > 0.0 ? max_diff / max_ref : max_diff;
+    row.ok = finite && row.rel_err <= kFlashAttnRelTol;
+    if (!row.ok)
+        row.error = finite ? "mismatch vs manual causal flash_attn reference"
+                           : "non-finite flash_attn output";
+    cleanup();
+    return row;
+}
+
 } // namespace
 
 void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
@@ -7226,6 +7381,11 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
         {GGML_TYPE_Q6_K, "q6_k", 3072, 9216, 31},
         // ncols >= kD3d12GemmTile (64) takes the tiled GEMM shader.
         {GGML_TYPE_Q4_K, "q4_k", 3072, 3072, 64},
+        // Prefill ubatch 256 in the production Ministral shapes (tile-64 GEMM):
+        // QKV/O 3072x3072, gate/up 9216x3072, down 3072x9216.
+        {GGML_TYPE_Q4_K, "q4_k", 3072, 3072, 256},
+        {GGML_TYPE_Q4_K, "q4_k", 9216, 3072, 256},
+        {GGML_TYPE_Q4_K, "q4_k", 3072, 9216, 256},
         {GGML_TYPE_Q6_K, "q6_k", 2048, 11008, 1},
         {GGML_TYPE_Q6_K, "q6_k", 65536, 1024, 1},
         {GGML_TYPE_Q4_0, "q4_0", 1024, 1024, 7},
@@ -7298,6 +7458,11 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
         out->push_back(run_rope_case(backend, mode, true, 128, 16, 7, 128));
         out->push_back(run_rope_case(backend, mode, false, 128, 4, 3, 64)); // n_dims < head_dim
     }
+    // Prefill FA (generic, N > 1): only when the d128 F16 PSO was built, which
+    // needs d3d12-flash-attn.txt at backend init. Without it the case would
+    // fail in submit_ops (missing PSO), not skip.
+    if (gpu().fa_d128_ready && include("flash_attn"))
+        out->push_back(run_flash_attn_case(backend));
     if (!no_filter && out->empty())
         log_output("[xllama] d3d12be: no cases matched d3d12-selftest-cases.txt\n");
     ggml_backend_free(backend);

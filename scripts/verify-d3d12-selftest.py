@@ -39,9 +39,20 @@ MINISTRAL = {
     ("q4_k", 9216, 3072, 31),
     ("q4_k", 3072, 3072, 64),
 }
+# Prefill profile: ncols=256 GEMM rows in the Ministral production shapes
+# plus the generic N>1 flash_attn row. Optional (in EXTRA) for receipts
+# predating them; --require-prefill makes the set required. The flash_attn
+# row encodes n=dk, k=n_head, ncols=n_tokens; dk=128, n_head_kv=8, causal
+# mask and n_kv == n_tokens are fixed by the case contract (ggml_d3d12.cpp).
+PREFILL = {
+    ("q4_k", 3072, 3072, 256),
+    ("q4_k", 9216, 3072, 256),
+    ("q4_k", 3072, 9216, 256),
+    ("flash_attn", 128, 32, 256),
+}
 # Optional kernels the full selftest emits when their PSOs exist.  They are
 # validated when present, like MINISTRAL, so older receipts stay valid.
-EXTRA = MINISTRAL | {
+EXTRA = MINISTRAL | PREFILL | {
     ("bcast", 576, 64, 1),
     ("bcast", 768, 1024, 1),
     # Production broadcast buffer pairs: weights read, staged CPU input, ADD.
@@ -79,7 +90,7 @@ EXTRA = MINISTRAL | {
 }
 
 
-def inventory(unavailable, bias, rope):
+def inventory(unavailable, bias, rope, prefill=False):
     expected = {("get_rows_q6_k", 151936, 2048, 6), ("get_rows_q6_k", 65536, 1024, 6)}
     for quant, shapes in DECODE.items():
         if quant in unavailable:
@@ -91,13 +102,15 @@ def inventory(unavailable, bias, rope):
         expected.add(BIAS)
     if rope:
         expected.update(ROPE)
+    if prefill:
+        expected.update(PREFILL)
     return expected
 
 
 def verify(stream, log="", bias=False, rope=False, allow_unavailable=False, device="series-s",
-           allow_rope=False):
+           allow_rope=False, prefill=False):
     unavailable = set(UNAVAILABLE.findall(log)) if allow_unavailable else set()
-    expected = inventory(unavailable, bias, rope or allow_rope)
+    expected = inventory(unavailable, bias, rope or allow_rope, prefill)
     reader = csv.DictReader(stream, strict=True)
     if sorted(reader.fieldnames or []) != sorted(FIELDS):
         raise ValueError("missing, duplicate or unexpected CSV column")
@@ -145,10 +158,12 @@ def verify(stream, log="", bias=False, rope=False, allow_unavailable=False, devi
                 raise ValueError(f"{key}: {row['error']}")
             # Q8_0/F16 are the vision F32X path: the reference is the
             # dequantized F32 matmul, not a q8 vec_dot, and the vision gate is
-            # 1e-4 (ggml_d3d12.cpp). The rest compare exactly.
+            # 1e-4 (ggml_d3d12.cpp). flash_attn compares against a manual
+            # causal-attention reference over the F16-rounded K/V, also 1e-4.
+            # The rest compare exactly.
             if typ in DECODE:
                 tolerance = 1e-5
-            elif typ in ("q8_0", "f16"):
+            elif typ in ("q8_0", "f16", "flash_attn"):
                 tolerance = 1e-4
             else:
                 tolerance = 0
@@ -189,6 +204,9 @@ def main():
     parser.add_argument("--allow-rope", action="store_true",
                         help="require the rope rows but waive the cold scratch proof "
                              "(the full profile warms the staging buffer first)")
+    parser.add_argument("--require-prefill", action="store_true",
+                        help="require the PREFILL rows (ncols=256 GEMM + flash_attn); "
+                             "without it they are validated when present, like EXTRA")
     parser.add_argument("--allow-unavailable-mmv", action="store_true",
                         help="omit optional types whose pipeline initialization failed in this run")
     parser.add_argument("--device", choices=("series-s", "one-s"), default="series-s",
@@ -200,7 +218,8 @@ def main():
         log = args.run_log.read_text(errors="replace") if args.run_log else ""
         with args.csv.open(newline="") as stream:
             count = verify(stream, log, args.require_bias_add, args.require_rope,
-                           args.allow_unavailable_mmv, args.device, args.allow_rope)
+                           args.allow_unavailable_mmv, args.device, args.allow_rope,
+                           args.require_prefill)
     except (ValueError, OSError, csv.Error) as exc:
         print(f"GATE=FAIL ({exc})", file=sys.stderr)
         return 1
