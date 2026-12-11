@@ -175,9 +175,24 @@ foreach ($threads in @(64, 128)) {
         -Symbol "kGgmlD3d12MmvQ4KF32xT${threads}Dxil" `
         -Defines @("/D", "NUM_THREADS=$threads")
 }
+# R8/F1 gateup MMV (A5): /Od baseline like mmv_q4_k_f32x (NO -FastMath;
+# /O2 /Gfp collapsed decode MMV, see Compile-Mmv note). Its epilogue spells
+# out exp2/rcp to match the FastMath swiglu elem kernel bit-for-bit (G1).
+foreach ($threads in @(64, 128)) {
+    Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_mmv_q4_k_f32x_gateup.hlsl") `
+        -Out (Join-Path $Generated "ggml_d3d12_mmv_q4_k_f32x_gateup_t$threads`_dxil.h") `
+        -Source "shaders/ggml_d3d12_mmv_q4_k_f32x_gateup.hlsl -D NUM_THREADS=$threads" `
+        -Symbol "kGgmlD3d12MmvQ4KF32xGateupT${threads}Dxil" `
+        -Defines @("/D", "NUM_THREADS=$threads")
+}
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q4_k_f32x.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_gemm_q4_k_f32x_dxil.h") `
     -Source "shaders/ggml_d3d12_gemm_q4_k_f32x.hlsl" -Symbol "kGgmlD3d12GemmQ4KF32xDxil" -FastMath
+# R8/F1 gateup GEMM (A5): -FastMath like gemm_q4_k_f32x and swiglu elem,
+# so its native exp()/division epilogue lowers as the unfused one does.
+Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q4_k_f32x_gateup.hlsl") `
+    -Out (Join-Path $Generated "ggml_d3d12_gemm_q4_k_f32x_gateup_dxil.h") `
+    -Source "shaders/ggml_d3d12_gemm_q4_k_f32x_gateup.hlsl" -Symbol "kGgmlD3d12GemmQ4KF32xGateupDxil" -FastMath
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q4_k_f32x_regpipe.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_gemm_q4_k_f32x_regpipe_dxil.h") `
     -Source "shaders/ggml_d3d12_gemm_q4_k_f32x_regpipe.hlsl" -Symbol "kGgmlD3d12GemmQ4KF32xRegPipeDxil" -FastMath

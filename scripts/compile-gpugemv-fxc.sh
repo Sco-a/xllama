@@ -116,10 +116,19 @@ for w in 64 128; do
 		"$ROOT/shaders/generated/ggml_d3d12_mmv_q4_k_f32x_t${w}_dxil.h" \
 		"shaders/ggml_d3d12_mmv_q4_k_f32x.hlsl -D NUM_THREADS=${w}" \
 		"kGgmlD3d12MmvQ4KF32xT${w}Dxil" /D "NUM_THREADS=${w}"
+	compile_one "$ROOT/shaders/ggml_d3d12_mmv_q4_k_f32x_gateup.hlsl" \
+		"$ROOT/shaders/generated/ggml_d3d12_mmv_q4_k_f32x_gateup_t${w}_dxil.h" \
+		"shaders/ggml_d3d12_mmv_q4_k_f32x_gateup.hlsl -D NUM_THREADS=${w}" \
+		"kGgmlD3d12MmvQ4KF32xGateupT${w}Dxil" /D "NUM_THREADS=${w}"
 done
 compile_one "$ROOT/shaders/ggml_d3d12_gemm_q4_k_f32x.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_gemm_q4_k_f32x_dxil.h" \
 	"shaders/ggml_d3d12_gemm_q4_k_f32x.hlsl" "kGgmlD3d12GemmQ4KF32xDxil"
+compile_one "$ROOT/shaders/ggml_d3d12_gemm_q4_k_f32x_gateup.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_gemm_q4_k_f32x_gateup_dxil.h" \
+	"shaders/ggml_d3d12_gemm_q4_k_f32x_gateup.hlsl" "kGgmlD3d12GemmQ4KF32xGateupDxil"
+# NOTE: this script has one FXC_OPT and no FastMath split; the shipping
+# path is compile-gpugemv-fxc.ps1 (A5).
 compile_one "$ROOT/shaders/ggml_d3d12_gemm_q4_k_f32x_regpipe.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_gemm_q4_k_f32x_regpipe_dxil.h" \
 	"shaders/ggml_d3d12_gemm_q4_k_f32x_regpipe.hlsl" "kGgmlD3d12GemmQ4KF32xRegPipeDxil"

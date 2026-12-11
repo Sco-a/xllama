@@ -1118,6 +1118,15 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
             #include "ggml_d3d12_mmv_q4_k_f32x_t128_dxil.h"
             #include "ggml_d3d12_mmv_q4_k_f32x_t64_dxil.h"
         #endif
+        #if defined(XLLAMA_D3D12_HAS_F32X) &&                                             \
+            __has_include("ggml_d3d12_mmv_q4_k_f32x_gateup_t64_dxil.h") &&                \
+                          __has_include("ggml_d3d12_mmv_q4_k_f32x_gateup_t128_dxil.h") && \
+                                        __has_include("ggml_d3d12_gemm_q4_k_f32x_gateup_dxil.h")
+            #define XLLAMA_D3D12_HAS_GATEUP_SWIGLU 1
+            #include "ggml_d3d12_gemm_q4_k_f32x_gateup_dxil.h"
+            #include "ggml_d3d12_mmv_q4_k_f32x_gateup_t128_dxil.h"
+            #include "ggml_d3d12_mmv_q4_k_f32x_gateup_t64_dxil.h"
+        #endif
         #if __has_include("ggml_d3d12_gemm_q4_k_f32x_regpipe_dxil.h")
             #define XLLAMA_D3D12_HAS_GEMM_REGPIPE 1
             #include "ggml_d3d12_gemm_q4_k_f32x_regpipe_dxil.h"
@@ -1196,6 +1205,11 @@ struct Gpu {
     // Q4_0 F32X: X is read as raw F32 from u1; no CPU q8 quantization.
     ComPtr<ID3D12PipelineState> pso_gemm_q40_f32x, pso_mmv_q40_f32x[2];
     ComPtr<ID3D12PipelineState> pso_gemm_q4k_f32x, pso_mmv_q4k_f32x[2];
+    // R8/F1 (A5 final): fused gate+up+swiglu Q4_K f32x. PSOs live in the
+    // raw f32x cache idx 7/8/9 (never ComPtr members: see raw_f32x_pso, #177).
+    bool gateup_swiglu = false; // d3d12-gateup-swiglu.txt (master knob)
+    bool gateup_decode = false; // + d3d12-gateup-swiglu-decode.txt (MMV arm)
+    bool gateup_mmv_ready[2] = {false, false}, gateup_gemm_ready = false;
     std::uint64_t pso_guard = 0;
     ComPtr<ID3D12PipelineState> pso_gemm_q4k_n8, pso_gemm_q4k_n16, pso_gemm_q4k_n32;
     ComPtr<ID3D12PipelineState> pso_gemm_q6k_f32x, pso_mmv_q6k_f32x[2];
@@ -1428,9 +1442,10 @@ ID3D12PipelineState* create_raw_pso(Gpu& g, const void* blob, std::size_t size) 
 }
 
         #ifdef XLLAMA_D3D12_HAS_F32X
-// Index: 0 mmv64, 1 mmv128, 2 n8, 3 n16, 4 gemm64, 5 n32, 6 variant.
+// Index: 0 mmv64, 1 mmv128, 2 n8, 3 n16, 4 gemm64, 5 n32, 6 regpipe variant,
+// 7 gateup mmv64, 8 gateup mmv128, 9 gateup gemm64 (A5; Q4_K only).
 ID3D12PipelineState** raw_f32x_cache(ggml_type type) {
-    static ID3D12PipelineState* q4k[7] = {}; // +1 variant (idx 6, Q4_K only)
+    static ID3D12PipelineState* q4k[10] = {}; // +regpipe (6), +gateup (7/8/9), Q4_K only
     static ID3D12PipelineState* q6k[6] = {};
     static ID3D12PipelineState* q80[6] = {};
     static ID3D12PipelineState* f16[6] = {};
@@ -1484,6 +1499,30 @@ bool raw_f32x_pso(Gpu& g, ggml_type type, int idx, ID3D12PipelineState** out) {
             return false; // variant blob absent: caller falls back to idx 4
             #endif
             break;
+        case 7:
+            #ifdef XLLAMA_D3D12_HAS_GATEUP_SWIGLU
+            blob = kGgmlD3d12MmvQ4KF32xGateupT64Dxil;
+            size = kGgmlD3d12MmvQ4KF32xGateupT64DxilSize;
+            break;
+            #else
+            return false;
+            #endif
+        case 8:
+            #ifdef XLLAMA_D3D12_HAS_GATEUP_SWIGLU
+            blob = kGgmlD3d12MmvQ4KF32xGateupT128Dxil;
+            size = kGgmlD3d12MmvQ4KF32xGateupT128DxilSize;
+            break;
+            #else
+            return false;
+            #endif
+        case 9:
+            #ifdef XLLAMA_D3D12_HAS_GATEUP_SWIGLU
+            blob = kGgmlD3d12GemmQ4KF32xGateupDxil;
+            size = kGgmlD3d12GemmQ4KF32xGateupDxilSize;
+            break;
+            #else
+            return false;
+            #endif
         default:
             blob = kGgmlD3d12GemmQ4KF32xDxil;
             size = kGgmlD3d12GemmQ4KF32xDxilSize;
@@ -1884,6 +1923,15 @@ bool init_gpu(Gpu& g) {
     g.ssmconv = d3d12_flag_enabled(read_local_text("d3d12-ssmconv.txt"));
     g.softmax = d3d12_flag_enabled(read_local_text("d3d12-softmax.txt"));
     g.swiglu = d3d12_flag_enabled(read_local_text("d3d12-swiglu.txt"));
+            #ifdef XLLAMA_D3D12_HAS_GATEUP_SWIGLU
+    // A5: master knob enables pairing; the MMV/decode arm additionally needs
+    // its explicit sub-knob (its exp2/rcp epilogue must pass console gate G1
+    // bit-compare first). Pairing also requires g.swiglu_ready (planner), so
+    // the unfused GPU epilogue always exists as the exact rollback path.
+    g.gateup_swiglu = d3d12_flag_enabled(read_local_text("d3d12-gateup-swiglu.txt"));
+    g.gateup_decode =
+        g.gateup_swiglu && d3d12_flag_enabled(read_local_text("d3d12-gateup-swiglu-decode.txt"));
+            #endif
         #endif
     g.vision = d3d12_flag_enabled(read_local_text("d3d12-vision.txt"));
     g.gemm_v2 = d3d12_flag_enabled(read_local_text("d3d12-gemm-v2.txt"));
@@ -1905,8 +1953,8 @@ bool init_gpu(Gpu& g) {
                 g.vision_max_ops = static_cast<int>(v);
         }
     }
-    const bool need_t1 =
-        g.elementwise || g.ssmconv || g.softmax || g.swiglu || g.flash_attn || g.kv_ops || g.vision;
+    const bool need_t1 = g.elementwise || g.ssmconv || g.softmax || g.swiglu || g.flash_attn ||
+                         g.kv_ops || g.vision || g.gateup_swiglu;
     g.root = make_root_sig(g.device.Get(), g.rope, need_t1, g.flash_attn, &err);
     if (!g.root && need_t1) {
         // Lose the optional SRVs before losing the backend altogether.
@@ -1916,6 +1964,8 @@ bool init_gpu(Gpu& g) {
         g.softmax = false;
         g.flash_attn = false;
         g.kv_ops = false;
+        g.gateup_swiglu = false; // A5: no t1 root param -> knob must not survive
+        g.gateup_decode = false;
         err.clear();
         g.root = make_root_sig(g.device.Get(), g.rope, false, false, &err);
     }
@@ -1928,7 +1978,7 @@ bool init_gpu(Gpu& g) {
     if (!g.root)
         return false;
     if (g.elementwise || g.ssmconv || g.softmax || g.swiglu || g.flash_attn || g.kv_ops ||
-        g.vision) {
+        g.vision || g.gateup_swiglu) {
         g.t1_param = g.rope ? 5 : 4;
         g.t2_param = g.t1_param + 1;
         if (g.flash_attn) {
@@ -2120,6 +2170,18 @@ bool init_gpu(Gpu& g) {
                    (g.pso_gemm_q4k_f32x ? "1" : "0") +
                    " mmv64=" + (g.pso_mmv_q4k_f32x[0] ? "1" : "0") +
                    " mmv128=" + (g.pso_mmv_q4k_f32x[1] ? "1" : "0") + "\n");
+            #ifdef XLLAMA_D3D12_HAS_GATEUP_SWIGLU
+        if (g.gateup_swiglu) {
+            ID3D12PipelineState* gu = nullptr;
+            g.gateup_mmv_ready[0] = raw_f32x_pso(g, GGML_TYPE_Q4_K, 7, &gu);
+            g.gateup_mmv_ready[1] = raw_f32x_pso(g, GGML_TYPE_Q4_K, 8, &gu);
+            g.gateup_gemm_ready = raw_f32x_pso(g, GGML_TYPE_Q4_K, 9, &gu);
+            log_output(std::string("[xllama] d3d12: gateup gemm=") +
+                       (g.gateup_gemm_ready ? "1" : "0") +
+                       " mmv64=" + (g.gateup_mmv_ready[0] ? "1" : "0") +
+                       " mmv128=" + (g.gateup_mmv_ready[1] ? "1" : "0") + "\n");
+        }
+            #endif
         const auto make_named = [&](const void* blob, std::size_t size, const char* name,
                                     ComPtr<ID3D12PipelineState>& out) {
             D3D12_COMPUTE_PIPELINE_STATE_DESC pd = {};
@@ -3299,6 +3361,9 @@ struct Op {
     bool norm_w = false;   // fused RMSNorm+MUL: multiply by the weight in t1
     bool norm_add = false; // fused ADD+RMSNorm: read b in t2, write the sum to u1
     D3D12_GPU_VIRTUAL_ADDRESS add_b_va = 0, add_sum_va = 0;
+    bool gateup = false;                   // fused gate+up+swiglu Q4_K f32x (elem==0 matmul)
+    D3D12_GPU_VIRTUAL_ADDRESS w2_va = 0;   // up weight, bound at t1 when gateup
+    const ggml_tensor* gateup_y = nullptr; // GLU output tensor when gateup
     // Batched F32 attention GEMM (CLIP): W/X strides and the 12-head batch.
     std::uint32_t af_k = 0, af_n = 0, af_m = 0, af_h = 0;
     std::uint32_t af_w1 = 0, af_w2 = 0, af_x1 = 0, af_x2 = 0;
@@ -4273,7 +4338,17 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                     missing_pso = true;
                     return;
                 }
-                if (fx) {
+                if (op.gateup) {
+                    // A5: gateup wins over the regpipe variant for paired
+                    // nodes (planner only pairs with a ready gateup PSO).
+                    ID3D12PipelineState* gu_pso = nullptr;
+                    const int gu_idx = fx_gemm ? 9 : (wide ? 8 : 7);
+                    if (g.t1_param < 0 || !raw_f32x_pso(g, GGML_TYPE_Q4_K, gu_idx, &gu_pso)) {
+                        missing_pso = true;
+                        return;
+                    }
+                    cl->SetPipelineState(gu_pso);
+                } else if (fx) {
                     if (fx_q4k) {
                         const int idx = fx_cols == 8    ? 2
                                         : fx_cols == 16 ? 3
@@ -4336,7 +4411,9 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                                                : g.pso[pi][wide].Get());
                 cl->SetComputeRoot32BitConstants(0, 8, c, 0);
                 cl->SetComputeRootShaderResourceView(1, tensor_va(w));
-                cl->SetComputeRootUnorderedAccessView(2, tensor_va(node));
+                if (op.gateup)
+                    cl->SetComputeRootShaderResourceView(static_cast<UINT>(g.t1_param), op.w2_va);
+                cl->SetComputeRootUnorderedAccessView(2, tensor_va(op.gateup ? op.gateup_y : node));
                 cl->SetComputeRootUnorderedAccessView(3, op.staged ? xq_va + op.xq_off
                                                                    : tensor_va(node->src[1]));
                 if (gemm || fx_gemm) {
@@ -4697,6 +4774,119 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
         }
     }
 
+    // R8/F1 gate+up+swiglu (A5 final): one Q4_K f32x dispatch computes gate
+    // and up and applies the swiglu epilogue, replacing the gate+up+GLU
+    // dispatches (-2 dispatches per FFN block per token). Pairing is refused
+    // -- the current three dispatches run bit-identically -- unless ALL hold:
+    // GLU is SWIGLU over two direct MUL_MAT outputs sharing one activation
+    // tensor; gate/up adjacent in mm (same FFN block) with no graph node
+    // between them touching the activation or either output; shapes, weight
+    // type/K/rows/row-bytes identical, all three tensors contiguous F32 with
+    // equal row stride; every reference to gate/up in the whole graph (views
+    // resolved via base_of, direct reference required) is the GLU alone;
+    // f32x available on both with the same GEMM width; 64-col GEMM arm under
+    // the master knob, MMV arm only for ncols==1 under the decode sub-knob;
+    // a ready gateup PSO for the geometry; and the unfused swiglu elem PSO
+    // exists, so rollback (knobs off) always has its exact current path.
+    // A paired gate also wins over the regpipe GEMM variant (dispatch checks
+    // gateup first); unpaired matmuls are untouched.
+    struct GateupPair {
+        const ggml_tensor* glu;
+        const ggml_tensor* up_mm;
+    };
+    std::unordered_map<const ggml_tensor*, GateupPair> gateup_pair; // gate mm -> pair
+    std::unordered_set<const ggml_tensor*> gateup_skip;             // up mm + GLU nodes
+    if (g.gateup_swiglu && g.t1_param >= 0 && g.swiglu_ready) {
+        std::unordered_map<const ggml_tensor*, int> mm_pos;
+        std::unordered_map<const ggml_tensor*, int> graph_pos;
+        for (int i = 0; i < static_cast<int>(mm.size()); ++i)
+            mm_pos.emplace(mm[static_cast<std::size_t>(i)], i);
+        for (int i = 0; i < ggml_graph_n_nodes(cgraph); ++i)
+            graph_pos.emplace(ggml_graph_node(cgraph, i), i);
+        const auto only_glu_uses = [&](const ggml_tensor* t, const ggml_tensor* glu) {
+            int uses = 0;
+            for (int i = 0; i < ggml_graph_n_nodes(cgraph); ++i) {
+                const ggml_tensor* m = ggml_graph_node(cgraph, i);
+                for (int s = 0; s < 4; ++s) {
+                    const ggml_tensor* src = m->src[s];
+                    if (!src || base_of(src) != t)
+                        continue;
+                    ++uses;
+                    if (m != glu || src != t)
+                        return false; // other consumer, or a view of t
+                }
+            }
+            return uses == 1;
+        };
+        for (const ggml_tensor* node : mm) {
+            if (node->op != GGML_OP_GLU || !node->src[0] || !node->src[1] ||
+                ggml_get_glu_op(node) != GGML_GLU_OP_SWIGLU)
+                continue;
+            const ggml_tensor* gate = node->src[0];
+            const ggml_tensor* up = node->src[1];
+            if (gate->op != GGML_OP_MUL_MAT || up->op != GGML_OP_MUL_MAT || !gate->src[0] ||
+                !up->src[0] || !gate->src[1] || gate->src[1] != up->src[1] ||
+                gate->src[1] == gate || gate->src[1] == up)
+                continue;
+            const ggml_tensor* wg = gate->src[0];
+            const ggml_tensor* wu = up->src[0];
+            const ggml_tensor* x = gate->src[1];
+            if (wg->type != GGML_TYPE_Q4_K || wu->type != GGML_TYPE_Q4_K ||
+                wg->ne[0] != wu->ne[0] || wg->ne[1] != wu->ne[1] || wg->nb[1] != wu->nb[1] ||
+                wg->ne[1] != gate->ne[0] || gate->ne[0] != up->ne[0] ||
+                node->ne[0] != gate->ne[0] || node->ne[1] != gate->ne[1] || gate->ne[2] != 1 ||
+                gate->ne[3] != 1 || up->ne[2] != 1 || up->ne[3] != 1 || node->ne[2] != 1 ||
+                node->ne[3] != 1 || gate->type != GGML_TYPE_F32 || up->type != GGML_TYPE_F32 ||
+                node->type != GGML_TYPE_F32 || !ggml_is_contiguous(gate) ||
+                !ggml_is_contiguous(up) || !ggml_is_contiguous(node) ||
+                gate->nb[0] != sizeof(float) || up->nb[0] != sizeof(float) ||
+                node->nb[0] != sizeof(float) || node->nb[1] != gate->nb[1] ||
+                up->nb[1] != gate->nb[1] || !f32x_available(g, gate) || !f32x_available(g, up))
+                continue;
+            const auto gp = mm_pos.find(gate);
+            const auto upos = mm_pos.find(up);
+            if (gp == mm_pos.end() || upos == mm_pos.end() || upos->second != gp->second + 1)
+                continue; // not the adjacent gate/up pair of one FFN block
+            const auto gg0 = graph_pos.find(gate);
+            const auto gg1 = graph_pos.find(up);
+            if (gg0 == graph_pos.end() || gg1 == graph_pos.end())
+                continue;
+            bool between_ok = true;
+            for (int i = gg0->second + 1; i < gg1->second && between_ok; ++i) {
+                const ggml_tensor* m = ggml_graph_node(cgraph, i);
+                for (int s = 0; s < 4; ++s) {
+                    const ggml_tensor* src = m->src[s];
+                    if (src && (base_of(src) == x || base_of(src) == gate || base_of(src) == up))
+                        between_ok = false;
+                }
+                if (base_of(m) == x)
+                    between_ok = false;
+            }
+            if (!between_ok || !only_glu_uses(gate, node) || !only_glu_uses(up, node))
+                continue;
+            const int wide_gu = d3d12_mm_threads(wg->ne[0]) == kD3d12MmvThreadsLong ? 1 : 0;
+            const int fc = f32x_gemm_cols(g, gate);
+            if (fc != f32x_gemm_cols(g, up) || (fc != 0 && fc != 64))
+                continue; // narrow GEMM tiles (8/16/32) have no gateup variant
+            if (fc == 64 ? !g.gateup_gemm_ready
+                         : (gate->ne[1] != 1 || !g.gateup_decode || !g.gateup_mmv_ready[wide_gu]))
+                continue;
+            gateup_pair.emplace(gate, GateupPair{node, up});
+            gateup_skip.insert(up);
+            gateup_skip.insert(node);
+        }
+        if (!gateup_pair.empty()) {
+            static bool gateup_logged = false;
+            if (!gateup_logged) {
+                gateup_logged = true;
+                char msg[128];
+                std::snprintf(msg, sizeof(msg), "[xllama] d3d12: gateup_swiglu pairs=%zu\n",
+                              gateup_pair.size());
+                log_output(msg);
+            }
+        }
+    }
+
     std::lock_guard<std::mutex> lock(g.mu);
     const auto t0 = std::chrono::steady_clock::now();
     g.last_gpu_ms = 0.0;
@@ -4799,6 +4989,8 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             continue; // emitted by the fused RMSNorm below
         if (norm_add_skip.count(node))
             continue; // emitted by the fused ADD+RMSNorm below
+        if (gateup_skip.count(node))
+            continue; // emitted by the fused gate+up+swiglu dispatch at the gate
         {
             const auto nm = norm_mul.find(node);
             if (nm != norm_mul.end()) {
@@ -5530,6 +5722,12 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             // barrier before the next dispatch orders this matmul when needed.
             Op o{node, 0, 0, true};
             o.f32x = true;
+            const auto gu_it = gateup_pair.find(node);
+            if (gu_it != gateup_pair.end()) {
+                o.gateup = true;
+                o.w2_va = tensor_va(gu_it->second.up_mm->src[0]);
+                o.gateup_y = gu_it->second.glu;
+            }
             o.xq_row = static_cast<std::uint32_t>(x->nb[1]); // bytes
             const std::size_t bytes = static_cast<std::size_t>(ggml_nbytes(x));
             if (x->buffer->buft == &kHostBuft) {
@@ -5561,7 +5759,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 }
             }
             ops.push_back(o);
-            produced.push_back(base_of(node));
+            produced.push_back(base_of(o.gateup ? o.gateup_y : node));
             continue;
         }
         const ggml_tensor* xb = base_of(x);
