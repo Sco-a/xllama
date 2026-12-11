@@ -984,6 +984,12 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
             #include "ggml_d3d12_flash_attn_f16_d128_gqa_dxil.h"
             #include "ggml_d3d12_flash_attn_f16_gqa_dxil.h"
         #endif
+        #if __has_include("ggml_d3d12_flash_attn_f16_gqa_vec_dxil.h") && \
+                          __has_include("ggml_d3d12_flash_attn_f16_d128_gqa_vec_dxil.h")
+            #define XLLAMA_D3D12_HAS_FA_GQA_VEC 1
+            #include "ggml_d3d12_flash_attn_f16_d128_gqa_vec_dxil.h"
+            #include "ggml_d3d12_flash_attn_f16_gqa_vec_dxil.h"
+        #endif
         #if __has_include("ggml_d3d12_flash_attn_f16_splitk_dxil.h") &&                    \
                           __has_include("ggml_d3d12_flash_attn_f16_d128_splitk_dxil.h") && \
                                         __has_include("ggml_d3d12_flash_attn_reduce_dxil.h")
@@ -1279,6 +1285,7 @@ struct Gpu {
     ComPtr<ID3D12Resource> fa_partial;
     D3D12_GPU_VIRTUAL_ADDRESS fa_partial_va = 0;
     bool fa_split = false, fa_split_ready = false;
+    bool fa_gqa_vec = false; // d3d12-fa-gqa-vec.txt = 0 keeps scalar-V GQA
     int fa_k_param = -1, fa_v_param = -1, fa_mask_param = -1; // t2/t3/t4 root indices
     bool elementwise = false; // elementwise knob, plus t1 when ssmconv/softmax is on
     // Debug mask for the elementwise kernels, from d3d12-elementwise-mask.txt:
@@ -1837,6 +1844,12 @@ bool init_gpu(Gpu& g) {
         const std::string fa128_knob = read_local_text("d3d12-fa-d128.txt");
         g.fa_d128 = fa128_knob.empty() || d3d12_flag_enabled(fa128_knob);
     }
+            #ifdef XLLAMA_D3D12_HAS_FA_GQA_VEC
+    {
+        const std::string vec_knob = read_local_text("d3d12-fa-gqa-vec.txt");
+        g.fa_gqa_vec = vec_knob.empty() || d3d12_flag_enabled(vec_knob);
+    }
+            #endif
         #endif
         #ifdef XLLAMA_D3D12_HAS_KV_OPS
     g.kv_ops = d3d12_flag_enabled(read_local_text("d3d12-kv-ops.txt"));
@@ -2442,7 +2455,8 @@ bool init_gpu(Gpu& g) {
         #endif
     log_output(std::string("[xllama] d3d12: flash_attn=") + (g.flash_attn ? "1" : "0") +
                " fa_ready=" + (g.fa_ready ? "1" : "0") + " fa128=" + (g.fa_d128_ready ? "1" : "0") +
-               " fa32=" + (g.fa_f32_ready ? "1" : "0") + "\n");
+               " fa32=" + (g.fa_f32_ready ? "1" : "0") +
+               " fa_gqa_vec=" + (g.fa_gqa_vec ? "1" : "0") + "\n");
         #ifdef XLLAMA_D3D12_HAS_KV_OPS
     if (g.kv_ops) {
         const auto make_kv_pso = [&](const void* blob, std::size_t size, const char* name,
@@ -3765,22 +3779,53 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         } else if (op.fa_gqa) {
         #ifdef XLLAMA_D3D12_HAS_FA_GQA
                             static ID3D12PipelineState* fa_gqa_raw[2] = {};
+            #ifdef XLLAMA_D3D12_HAS_FA_GQA_VEC
+                            static ID3D12PipelineState* fa_gqa_vec_raw[2] = {};
+            #endif
                             const int gidx = op.fa_c[4] == 128u ? 1 : 0;
-                            if (!fa_gqa_raw[gidx]) {
-                                const void* blob =
-                                    gidx ? static_cast<const void*>(
-                                               kGgmlD3d12FlashAttnF16D128GqaDxil)
-                                         : static_cast<const void*>(kGgmlD3d12FlashAttnF16GqaDxil);
-                                const std::size_t size = gidx
-                                                             ? kGgmlD3d12FlashAttnF16D128GqaDxilSize
-                                                             : kGgmlD3d12FlashAttnF16GqaDxilSize;
-                                fa_gqa_raw[gidx] = create_raw_pso(g, blob, size);
+                            bool bound = false;
+            #ifdef XLLAMA_D3D12_HAS_FA_GQA_VEC
+                            // Decode-only vec sibling (PerfGPU2 0005):
+                            // op.fa_gqa already implies N == 1 (planner
+                            // split_ok requires node->ne[2] == 1); fa_c[1]
+                            // is N (planner fa_c[1] = node->ne[2]) re-checked
+                            // at this selection site. Prefill (N > 1) never
+                            // enters this branch.
+                            if (g.fa_gqa_vec && op.fa_c[1] == 1u) {
+                                if (!fa_gqa_vec_raw[gidx]) {
+                                    const void* blob =
+                                        gidx ? static_cast<const void*>(
+                                                   kGgmlD3d12FlashAttnF16D128GqaVecDxil)
+                                             : static_cast<const void*>(
+                                                   kGgmlD3d12FlashAttnF16GqaVecDxil);
+                                    const std::size_t size =
+                                        gidx ? kGgmlD3d12FlashAttnF16D128GqaVecDxilSize
+                                             : kGgmlD3d12FlashAttnF16GqaVecDxilSize;
+                                    fa_gqa_vec_raw[gidx] = create_raw_pso(g, blob, size);
+                                }
+                                if (fa_gqa_vec_raw[gidx]) {
+                                    cl->SetPipelineState(fa_gqa_vec_raw[gidx]);
+                                    bound = true;
+                                }
                             }
-                            if (!fa_gqa_raw[gidx]) {
-                                missing_pso = true;
-                                return;
+            #endif
+                            if (!bound) {
+                                if (!fa_gqa_raw[gidx]) {
+                                    const void* blob = gidx ? static_cast<const void*>(
+                                                                  kGgmlD3d12FlashAttnF16D128GqaDxil)
+                                                            : static_cast<const void*>(
+                                                                  kGgmlD3d12FlashAttnF16GqaDxil);
+                                    const std::size_t size =
+                                        gidx ? kGgmlD3d12FlashAttnF16D128GqaDxilSize
+                                             : kGgmlD3d12FlashAttnF16GqaDxilSize;
+                                    fa_gqa_raw[gidx] = create_raw_pso(g, blob, size);
+                                }
+                                if (!fa_gqa_raw[gidx]) {
+                                    missing_pso = true;
+                                    return;
+                                }
+                                cl->SetPipelineState(fa_gqa_raw[gidx]);
                             }
-                            cl->SetPipelineState(fa_gqa_raw[gidx]);
         #else
                             missing_pso = true;
                             return;
