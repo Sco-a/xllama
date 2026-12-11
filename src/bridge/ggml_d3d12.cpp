@@ -2868,9 +2868,10 @@ void weights_memset(ggml_backend_buffer_t b, ggml_tensor* t, uint8_t v, size_t o
 }
 void weights_set(ggml_backend_buffer_t b, ggml_tensor* t, const void* data, size_t off,
                  size_t size) {
-    const bool repack = t->type == GGML_TYPE_Q6_K && gpu().repack_q6k && off == 0 &&
-                        size == ggml_nbytes(t) &&
-                        !(t->name[0] && std::strstr(t->name, "token_embd"));
+    // token_embd included: GET_ROWS derives the block stride from
+    // w_row_bytes/nchunk (212 when repacked), like the MMVs.
+    const bool repack =
+        t->type == GGML_TYPE_Q6_K && gpu().repack_q6k && off == 0 && size == ggml_nbytes(t);
     if (repack) {
         constexpr std::size_t kQ6kSrc = 210, kQ6kDst = 212;
         const std::size_t blocks = size / kQ6kSrc;
@@ -3047,8 +3048,7 @@ bool buft_is_host_true(ggml_backend_buffer_type_t) {
 // The Q4_0/Q6_K kernels read whole aligned dwords, up to 2 bytes past a
 // tensor's last block; root descriptors have no bounds check, so pad.
 size_t weights_alloc_size(ggml_backend_buffer_type_t, const ggml_tensor* t) {
-    const bool repack = t->type == GGML_TYPE_Q6_K && gpu().repack_q6k &&
-                        !(t->name[0] && std::strstr(t->name, "token_embd"));
+    const bool repack = t->type == GGML_TYPE_Q6_K && gpu().repack_q6k;
     const size_t pad = repack ? 2 * (ggml_nelements(t) / 256) : 0;
     return ggml_nbytes(t) + pad + 16;
 }
@@ -4104,8 +4104,7 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                     const bool q8 = w->type == GGML_TYPE_Q8_0;
                     const bool f32rows = w->type == GGML_TYPE_F32;
                     const std::int64_t chunk = f32rows ? kD3d12Chunk : (q8 ? 32 : kD3d12Chunk);
-                    const bool repack_q6k = gpu().repack_q6k && w->type == GGML_TYPE_Q6_K &&
-                                            !(w->name[0] && std::strstr(w->name, "token_embd"));
+                    const bool repack_q6k = gpu().repack_q6k && w->type == GGML_TYPE_Q6_K;
                     const std::uint32_t wrow =
                         repack_q6k ? static_cast<std::uint32_t>((w->ne[0] / kD3d12Chunk) * 212)
                                    : static_cast<std::uint32_t>(w->nb[1]);
@@ -4164,8 +4163,7 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                                   fx ? 1 : 0);
                     log_output(tb);
                 }
-                const bool repack_q6k = gpu().repack_q6k && w->type == GGML_TYPE_Q6_K &&
-                                        !(w->name[0] && std::strstr(w->name, "token_embd"));
+                const bool repack_q6k = gpu().repack_q6k && w->type == GGML_TYPE_Q6_K;
                 const std::uint32_t w_row_bytes =
                     repack_q6k ? static_cast<std::uint32_t>((w->ne[0] / kD3d12Chunk) * 212)
                                : static_cast<std::uint32_t>(w->nb[1]);
