@@ -24,3 +24,36 @@ Reference points for future iterations on this hardware:
 - Rejected by measurement (reverted): GEMM K_TILE 16 (+18% selftest ms),
   GEMM header hoist (+26–42%), direct-L1 activation reads (4.2–4.5× worse),
   async submission ring (neutral; 1 submission per graph call already).
+
+## PerfGPU2 campaign stack (2026-12-11, same-session receipts)
+
+Headless bench (`bench-xbox-gguf.sh`, `--gpu-layers 99`, ubatch 256),
+medians of 5 recorded runs; every kept step proven bit-identical
+(selftest GATE=PASS + greedy byte-identical vs the Q1 baseline):
+
+| Measurement                                       | Baseline (Q1)          | Stack (final) | Delta  |
+| ------------------------------------------------- | ---------------------- | ------------- | ------ |
+| Decode, standard-512 prompt, ctx 2048             | 11.28 tok/s (CV 0.17%) | 12.08 tok/s   | +7.1%  |
+| Decode, 2131-token prompt, ctx 4096, KV-device on | 11.32 tok/s (KV off)   | 12.75 tok/s   | +12.6% |
+| Prefill, 2131-token prompt, ctx 4096              | 78.41 tok/s (CV 0.09%) | 92.14 tok/s   | +17.5% |
+
+Kept, in landing order: xq scratch pre-grow to high-water (prefill
++8.8%), device-KV supports gates (knob-gated; +3.45% long-context
+decode at −4.3% prefill, ships OFF), flash-attn dead-qrow guard
+(decode +7.8% stacked), PV output remap (prefill +7.9% stacked),
+decode-only vectorized-V GQA variant (decode-long).
+
+Rejected by measurement in this campaign (all reverted, receipts in
+`bench/results/r7-*.csv`): f32x loop diet (+0.09%), `/O2` without
+`/Gfp` for MMV (flat at the selftest gate), Q6_K repack incl.
+token_embd (+0.18% / −0.08%), RAW-only barriers (+0.45% stacked),
+ubatch 512 (loses the whole stack), double-buffered GEMM both tiles
+(64-row exceeds the cs_5_1 LDS limit; 48-row −14% prefill), 128-row
+GEMM tile (−25% prefill), GQA-shared prefill kernel (−13%), MMV
+one-block prefetch (−5…−18% on Q4_K shapes).
+
+Ceiling analysis carried forward: the MMV kernel alone sustains
+~39 GB/s packed in the selftest (≈ streaming peak), while wall-clock
+decode moves ~23.5 GB/s of weights — the remaining gap is dispatch
+tails/count (~140 dispatches/token) and non-MMV work, not the kernel.
+Prefill at 92 tok/s is ~0.57 TFLOPS against ~1.35 TFLOPS FP32 peak.
