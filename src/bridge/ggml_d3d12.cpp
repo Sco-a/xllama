@@ -1318,6 +1318,9 @@ struct Gpu {
     ComPtr<ID3D12Resource> xq;
     std::uint8_t* xq_ptr = nullptr;
     std::size_t xq_bytes = 0;
+    // High-water mark of per-submission staging `used`; the collector
+    // pre-grows xq to it so xq-full flushes disappear after warmup.
+    std::size_t xq_peak = 0;
     // Own fence: QueueFence waits without a deadline, which can hang the
     // selftest. This one has the same completion guarantee plus a timeout.
     ComPtr<ID3D12Fence> backend_fence;
@@ -4642,9 +4645,15 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
     };
     std::vector<FaMaskTable> fa_masks;
     std::size_t used = 0;
+    // Pre-grow to the previous calls' high-water: nothing is staged yet
+    // and the previous call's fences completed, so reallocating here
+    // cannot strand pending offsets.
+    if (g.xq_peak > g.xq_bytes && !ensure_xq(g, g.xq_peak))
+        return GGML_STATUS_FAILED;
     auto flush = [&]() -> bool {
         if (ops.empty())
             return true;
+        g.xq_peak = std::max(g.xq_peak, used);
         const bool ok = submit_ops(g, ops);
         ops.clear();
         produced.clear();
