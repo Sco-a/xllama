@@ -72,7 +72,7 @@ function Compile-One {
         [string[]]$Defines = @(),
         # P1.2 v2 kernels opt into /O2 /Gfp per call; the rest of the backend
         # keeps the coherent /Od baseline. Rollback is d3d12-gemm-v2.txt=0.
-        [switch]$FastMath
+        [switch]$FastMath,
         # H1 (PerfGPU2 r1): /O2 + FXC_O2_SAFE without /Gfp, per call.
         # Rollback per kernel = drop -O2Plain; the /Od default returns.
         [switch]$O2Plain
