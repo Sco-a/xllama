@@ -958,6 +958,10 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
             #define XLLAMA_D3D12_HAS_GEMM 1
             #include "ggml_d3d12_gemm_q4_k_dxil.h"
         #endif
+        #if __has_include("ggml_d3d12_gemm_q4_k_f32x_db_dxil.h")
+            #define XLLAMA_D3D12_HAS_GEMM_DB 1
+            #include "ggml_d3d12_gemm_q4_k_f32x_db_dxil.h"
+        #endif
         #if __has_include("ggml_d3d12_softmax_f32_dxil.h")
             #define XLLAMA_D3D12_HAS_SOFTMAX 1
             #include "ggml_d3d12_softmax_f32_dxil.h"
@@ -1249,6 +1253,7 @@ struct Gpu {
     unsigned shader_model = 0;
     bool f32x_mmv_ready[2] = {false, false};
     bool f32x_gemm_q4k_ready = false;
+    bool gemm_db = false; // d3d12-gemm-db.txt: double-buffered Q4_K F32X GEMM
     bool f32x_mmv_q4k_ready[2] = {false, false};
     unsigned optional_mmv = 0;                // kD3d12OptionalMmv* bits that created
     ComPtr<ID3D12PipelineState> pso_get_rows; // Q6_K
@@ -1416,9 +1421,9 @@ ID3D12PipelineState* create_raw_pso(Gpu& g, const void* blob, std::size_t size) 
 }
 
         #ifdef XLLAMA_D3D12_HAS_F32X
-// Index: 0 mmv64, 1 mmv128, 2 n8, 3 n16, 4 gemm64.
+// Index: 0 mmv64, 1 mmv128, 2 n8, 3 n16, 4 gemm64, 5 n32, 6 gemm64-db.
 ID3D12PipelineState** raw_f32x_cache(ggml_type type) {
-    static ID3D12PipelineState* q4k[6] = {};
+    static ID3D12PipelineState* q4k[7] = {};
     static ID3D12PipelineState* q6k[6] = {};
     static ID3D12PipelineState* q80[6] = {};
     static ID3D12PipelineState* f16[6] = {};
@@ -1463,6 +1468,14 @@ bool raw_f32x_pso(Gpu& g, ggml_type type, int idx, ID3D12PipelineState** out) {
         case 5:
             blob = kGgmlD3d12GemmQ4KF32xN32Dxil;
             size = kGgmlD3d12GemmQ4KF32xN32DxilSize;
+            break;
+        case 6:
+            #ifdef XLLAMA_D3D12_HAS_GEMM_DB
+            blob = kGgmlD3d12GemmQ4KF32xDbDxil;
+            size = kGgmlD3d12GemmQ4KF32xDbDxilSize;
+            #else
+            return false; // db blob absent: caller falls back to idx 4
+            #endif
             break;
         default:
             blob = kGgmlD3d12GemmQ4KF32xDxil;
@@ -2024,6 +2037,12 @@ bool init_gpu(Gpu& g) {
     log_output(std::string("[xllama] d3d12: gemm=") + (g.gemm ? "1" : "0") +
                " gemm_ready=" + (g.gemm_ready ? "1" : "0") + "\n");
     g.f32x = d3d12_flag_enabled(read_local_text("d3d12-f32x.txt"));
+    g.gemm_db = d3d12_flag_enabled(read_local_text("d3d12-gemm-db.txt"));
+        #ifndef XLLAMA_D3D12_HAS_GEMM_DB
+    if (g.gemm_db)
+        log_output("[xllama] d3d12: gemm-db blob absent; knob ignored\n");
+    g.gemm_db = false;
+        #endif
     // One S (SM 5.1) has no dot4 intrinsic and runs Q4_K faster on raw F32.
     // The knob overrides the default; Series S/X keep q8_K.
     const std::string q4k_f32x_knob = read_local_text("d3d12-q4k-f32x.txt");
@@ -2263,7 +2282,7 @@ bool init_gpu(Gpu& g) {
         " f32x=" + (g.f32x ? "1" : "0") + " q4k32=" + (g.q4k_f32x ? "1" : "0") +
         " gemm=" + (g.f32x_gemm_ready ? "1" : "0") + " mmv64=" + (g.f32x_mmv_ready[0] ? "1" : "0") +
         " mmv128=" + (g.f32x_mmv_ready[1] ? "1" : "0") +
-        " q4k_gemm=" + (g.f32x_gemm_q4k_ready ? "1" : "0") +
+        " q4k_gemm=" + (g.f32x_gemm_q4k_ready ? "1" : "0") + " gemm_db=" + (g.gemm_db ? "1" : "0") +
         " q4k_mmv64=" + (g.f32x_mmv_q4k_ready[0] ? "1" : "0") +
         " q4k_mmv128=" + (g.f32x_mmv_q4k_ready[1] ? "1" : "0") +
         " q6k_mmv64=" + (g.f32x_mmv_q6k_ready[0] ? "1" : "0") + " q6k_mmv128=" +
@@ -4210,10 +4229,19 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         const int idx = fx_cols == 8    ? 2
                                         : fx_cols == 16 ? 3
                                         : fx_cols == 32 ? 5
-                                        : fx_cols == 64 ? 4
+                                        : fx_cols == 64 ? (g.gemm_db ? 6 : 4)
                                                         : wide;
                         ID3D12PipelineState* pso = nullptr;
-                        if (!raw_f32x_pso(g, GGML_TYPE_Q4_K, idx, &pso)) {
+                        bool pso_ok = raw_f32x_pso(g, GGML_TYPE_Q4_K, idx, &pso);
+                        if (!pso_ok && idx == 6) {
+                            // DB blob rejected by the driver: fall back to the
+                            // shipping 64-column GEMM and stop retrying (the
+                            // caller holds g.mu, same as other init flags).
+                            log_output("[xllama] d3d12: gemm-db PSO failed; falling back\n");
+                            g.gemm_db = false;
+                            pso_ok = raw_f32x_pso(g, GGML_TYPE_Q4_K, 4, &pso);
+                        }
+                        if (!pso_ok) {
                             missing_pso = true;
                             return;
                         }
