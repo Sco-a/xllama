@@ -114,6 +114,12 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
 #if DIM == 128
     float acc4 = 0.0f, acc5 = 0.0f, acc6 = 0.0f, acc7 = 0.0f;
 #endif
+    // PV output remap (PerfGPU2 H3): acc_j owns output o_j = tid +
+    // j*NUM_THREADS over the QT*DIM tile outputs, i.e. (row, dim) =
+    // (o_j / DIM, o_j % DIM). NUM_THREADS is a multiple of DIM (256 over
+    // 64/128), so row_j = orow0 + j*(NUM_THREADS/DIM) exactly.
+    const uint orow0 = tid / DIM;
+    const uint odim = tid - orow0 * DIM;
 
     // The causal mask is -inf after the active prefix.  The last query row of
     // this group has the longest prefix; if its 16 mask entries are all -inf,
@@ -239,50 +245,75 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
         }
         GroupMemoryBarrierWithGroupSync();
 
-        if (token < N) {
-        const float a = alpha[qrow];
-        acc0 *= a;
-        acc1 *= a;
-        acc2 *= a;
-        acc3 *= a;
+        acc0 *= alpha[orow0];
+        acc1 *= alpha[orow0 + 1u * (NUM_THREADS / DIM)];
+        acc2 *= alpha[orow0 + 2u * (NUM_THREADS / DIM)];
+        acc3 *= alpha[orow0 + 3u * (NUM_THREADS / DIM)];
 #if DIM == 128
-        acc4 *= a;
-        acc5 *= a;
-        acc6 *= a;
-        acc7 *= a;
+        acc4 *= alpha[orow0 + 4u * (NUM_THREADS / DIM)];
+        acc5 *= alpha[orow0 + 5u * (NUM_THREADS / DIM)];
+        acc6 *= alpha[orow0 + 6u * (NUM_THREADS / DIM)];
+        acc7 *= alpha[orow0 + 7u * (NUM_THREADS / DIM)];
 #endif
-        const uint dbase = slot * (DIM / 16u);
         [unroll]
         for (uint s3 = 0u; s3 < KVSTEP; ++s3) {
-            const float w = p[qrow][s3];
-            acc0 += w * vTile[s3][dbase + 0u];
-            acc1 += w * vTile[s3][dbase + 1u];
-            acc2 += w * vTile[s3][dbase + 2u];
-            acc3 += w * vTile[s3][dbase + 3u];
+            const float vf = vTile[s3][odim];
+            acc0 += p[orow0][s3] * vf;
+            acc1 += p[orow0 + 1u * (NUM_THREADS / DIM)][s3] * vf;
+            acc2 += p[orow0 + 2u * (NUM_THREADS / DIM)][s3] * vf;
+            acc3 += p[orow0 + 3u * (NUM_THREADS / DIM)][s3] * vf;
 #if DIM == 128
-            acc4 += w * vTile[s3][dbase + 4u];
-            acc5 += w * vTile[s3][dbase + 5u];
-            acc6 += w * vTile[s3][dbase + 6u];
-            acc7 += w * vTile[s3][dbase + 7u];
+            acc4 += p[orow0 + 4u * (NUM_THREADS / DIM)][s3] * vf;
+            acc5 += p[orow0 + 5u * (NUM_THREADS / DIM)][s3] * vf;
+            acc6 += p[orow0 + 6u * (NUM_THREADS / DIM)][s3] * vf;
+            acc7 += p[orow0 + 7u * (NUM_THREADS / DIM)][s3] * vf;
 #endif
-        }
         }
         GroupMemoryBarrierWithGroupSync();
     }
 
-    if (token < N) {
-        const float inv = lrow[qrow] > 0.0f ? (1.0f / lrow[qrow]) : 0.0f;
-        const uint dbase = slot * (DIM / 16u);
-        const uint out_off = (token * n_head + head) * DIM + dbase;
-        Y[out_off + 0u] = acc0 * inv;
-        Y[out_off + 1u] = acc1 * inv;
-        Y[out_off + 2u] = acc2 * inv;
-        Y[out_off + 3u] = acc3 * inv;
+    {
+        const uint ot0 = tile * QT + orow0;
+        if (ot0 < N) {
+            const float inv = lrow[orow0] > 0.0f ? (1.0f / lrow[orow0]) : 0.0f;
+            Y[(ot0 * n_head + head) * DIM + odim] = acc0 * inv;
+        }
+        if (ot0 + 1u * (NUM_THREADS / DIM) < N) {
+            const uint r = orow0 + 1u * (NUM_THREADS / DIM);
+            const float inv = lrow[r] > 0.0f ? (1.0f / lrow[r]) : 0.0f;
+            Y[((ot0 + 1u * (NUM_THREADS / DIM)) * n_head + head) * DIM + odim] = acc1 * inv;
+        }
+        if (ot0 + 2u * (NUM_THREADS / DIM) < N) {
+            const uint r = orow0 + 2u * (NUM_THREADS / DIM);
+            const float inv = lrow[r] > 0.0f ? (1.0f / lrow[r]) : 0.0f;
+            Y[((ot0 + 2u * (NUM_THREADS / DIM)) * n_head + head) * DIM + odim] = acc2 * inv;
+        }
+        if (ot0 + 3u * (NUM_THREADS / DIM) < N) {
+            const uint r = orow0 + 3u * (NUM_THREADS / DIM);
+            const float inv = lrow[r] > 0.0f ? (1.0f / lrow[r]) : 0.0f;
+            Y[((ot0 + 3u * (NUM_THREADS / DIM)) * n_head + head) * DIM + odim] = acc3 * inv;
+        }
 #if DIM == 128
-        Y[out_off + 4u] = acc4 * inv;
-        Y[out_off + 5u] = acc5 * inv;
-        Y[out_off + 6u] = acc6 * inv;
-        Y[out_off + 7u] = acc7 * inv;
+        if (ot0 + 4u * (NUM_THREADS / DIM) < N) {
+            const uint r = orow0 + 4u * (NUM_THREADS / DIM);
+            const float inv = lrow[r] > 0.0f ? (1.0f / lrow[r]) : 0.0f;
+            Y[((ot0 + 4u * (NUM_THREADS / DIM)) * n_head + head) * DIM + odim] = acc4 * inv;
+        }
+        if (ot0 + 5u * (NUM_THREADS / DIM) < N) {
+            const uint r = orow0 + 5u * (NUM_THREADS / DIM);
+            const float inv = lrow[r] > 0.0f ? (1.0f / lrow[r]) : 0.0f;
+            Y[((ot0 + 5u * (NUM_THREADS / DIM)) * n_head + head) * DIM + odim] = acc5 * inv;
+        }
+        if (ot0 + 6u * (NUM_THREADS / DIM) < N) {
+            const uint r = orow0 + 6u * (NUM_THREADS / DIM);
+            const float inv = lrow[r] > 0.0f ? (1.0f / lrow[r]) : 0.0f;
+            Y[((ot0 + 6u * (NUM_THREADS / DIM)) * n_head + head) * DIM + odim] = acc6 * inv;
+        }
+        if (ot0 + 7u * (NUM_THREADS / DIM) < N) {
+            const uint r = orow0 + 7u * (NUM_THREADS / DIM);
+            const float inv = lrow[r] > 0.0f ? (1.0f / lrow[r]) : 0.0f;
+            Y[((ot0 + 7u * (NUM_THREADS / DIM)) * n_head + head) * DIM + odim] = acc7 * inv;
+        }
 #endif
     }
 }
