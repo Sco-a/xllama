@@ -958,6 +958,10 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
             #define XLLAMA_D3D12_HAS_GEMM 1
             #include "ggml_d3d12_gemm_q4_k_dxil.h"
         #endif
+        #if __has_include("ggml_d3d12_gemm_q4_k_f32x_r8x4_dxil.h")
+            #define XLLAMA_D3D12_HAS_GEMM_R8X4 1
+            #include "ggml_d3d12_gemm_q4_k_f32x_r8x4_dxil.h"
+        #endif
         #if __has_include("ggml_d3d12_softmax_f32_dxil.h")
             #define XLLAMA_D3D12_HAS_SOFTMAX 1
             #include "ggml_d3d12_softmax_f32_dxil.h"
@@ -1255,6 +1259,7 @@ struct Gpu {
     unsigned shader_model = 0;
     bool f32x_mmv_ready[2] = {false, false};
     bool f32x_gemm_q4k_ready = false;
+    bool gemm_r8x4 = false; // d3d12-gemm-r8x4.txt: 8x4 register-blocked Q4_K F32X GEMM
     bool f32x_mmv_q4k_ready[2] = {false, false};
     unsigned optional_mmv = 0;                // kD3d12OptionalMmv* bits that created
     ComPtr<ID3D12PipelineState> pso_get_rows; // Q6_K
@@ -1423,9 +1428,9 @@ ID3D12PipelineState* create_raw_pso(Gpu& g, const void* blob, std::size_t size) 
 }
 
         #ifdef XLLAMA_D3D12_HAS_F32X
-// Index: 0 mmv64, 1 mmv128, 2 n8, 3 n16, 4 gemm64.
+// Index: 0 mmv64, 1 mmv128, 2 n8, 3 n16, 4 gemm64, 5 n32, 6 gemm_r8x4.
 ID3D12PipelineState** raw_f32x_cache(ggml_type type) {
-    static ID3D12PipelineState* q4k[6] = {};
+    static ID3D12PipelineState* q4k[7] = {};
     static ID3D12PipelineState* q6k[6] = {};
     static ID3D12PipelineState* q80[6] = {};
     static ID3D12PipelineState* f16[6] = {};
@@ -1470,6 +1475,14 @@ bool raw_f32x_pso(Gpu& g, ggml_type type, int idx, ID3D12PipelineState** out) {
         case 5:
             blob = kGgmlD3d12GemmQ4KF32xN32Dxil;
             size = kGgmlD3d12GemmQ4KF32xN32DxilSize;
+            break;
+        case 6:
+            #ifdef XLLAMA_D3D12_HAS_GEMM_R8X4
+            blob = kGgmlD3d12GemmQ4KF32xR8x4Dxil;
+            size = kGgmlD3d12GemmQ4KF32xR8x4DxilSize;
+            #else
+            return false; // r8x4 blob absent: caller falls back to idx 4
+            #endif
             break;
         default:
             blob = kGgmlD3d12GemmQ4KF32xDxil;
@@ -2037,6 +2050,12 @@ bool init_gpu(Gpu& g) {
     log_output(std::string("[xllama] d3d12: gemm=") + (g.gemm ? "1" : "0") +
                " gemm_ready=" + (g.gemm_ready ? "1" : "0") + "\n");
     g.f32x = d3d12_flag_enabled(read_local_text("d3d12-f32x.txt"));
+    g.gemm_r8x4 = d3d12_flag_enabled(read_local_text("d3d12-gemm-r8x4.txt"));
+        #ifndef XLLAMA_D3D12_HAS_GEMM_R8X4
+    if (g.gemm_r8x4)
+        log_output("[xllama] d3d12: gemm_r8x4 blob absent; knob ignored\n");
+    g.gemm_r8x4 = false;
+        #endif
     // One S (SM 5.1) has no dot4 intrinsic and runs Q4_K faster on raw F32.
     // The knob overrides the default; Series S/X keep q8_K.
     const std::string q4k_f32x_knob = read_local_text("d3d12-q4k-f32x.txt");
@@ -2275,8 +2294,8 @@ bool init_gpu(Gpu& g) {
         std::string("[xllama] d3d12: vision=") + (g.vision ? "1" : "0") +
         " f32x=" + (g.f32x ? "1" : "0") + " q4k32=" + (g.q4k_f32x ? "1" : "0") +
         " gemm=" + (g.f32x_gemm_ready ? "1" : "0") + " mmv64=" + (g.f32x_mmv_ready[0] ? "1" : "0") +
-        " mmv128=" + (g.f32x_mmv_ready[1] ? "1" : "0") +
-        " q4k_gemm=" + (g.f32x_gemm_q4k_ready ? "1" : "0") +
+        " mmv128=" + (g.f32x_mmv_ready[1] ? "1" : "0") + " q4k_gemm=" +
+        (g.f32x_gemm_q4k_ready ? "1" : "0") + " gemm_r8x4=" + (g.gemm_r8x4 ? "1" : "0") +
         " q4k_mmv64=" + (g.f32x_mmv_q4k_ready[0] ? "1" : "0") +
         " q4k_mmv128=" + (g.f32x_mmv_q4k_ready[1] ? "1" : "0") +
         " q6k_mmv64=" + (g.f32x_mmv_q6k_ready[0] ? "1" : "0") + " q6k_mmv128=" +
@@ -4228,6 +4247,19 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                                                     : 0), // pad0 = ncols for cols2
                                       0};
                 const bool fx_q4k = fx && w->type == GGML_TYPE_Q4_K;
+                // R8x4: 8x4 register-blocked Q4_K GEMM (128 rows x 64 cols,
+                // 256 threads) for the Ministral prefill shapes only:
+                // (n,k) in {3072,9216} x {3072,9216} covers FFN gate/up
+                // (9216x3072), down (3072x9216) and o_proj (3072x3072),
+                // ~83% of per-layer linear FLOPs. fx_cols==64 already
+                // requires ncols>32 (the 64-column tile path). Mutable:
+                // the idx-6 PSO fallback below clears it before the
+                // Dispatch row-tile is read, so a fallback dispatch
+                // keeps the shipping 64-row tiling exactly. Knob off
+                // (d3d12-gemm-r8x4.txt absent) = shipping everywhere.
+                bool use_r8x4 = fx_q4k && g.gemm_r8x4 && fx_cols == 64 &&
+                                (w->ne[1] == 3072 || w->ne[1] == 9216) &&
+                                (w->ne[0] == 3072 || w->ne[0] == 9216) && w->ne[1] % 128 == 0;
                 if (fx) {
                     // F32X: x_stride is bytes. The q4_0 MMV loops 256-element
                     // chunks and indexes their eight 32-weight blocks; the q4_K
@@ -4255,10 +4287,22 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         const int idx = fx_cols == 8    ? 2
                                         : fx_cols == 16 ? 3
                                         : fx_cols == 32 ? 5
-                                        : fx_cols == 64 ? 4
+                                        : fx_cols == 64 ? (use_r8x4 ? 6 : 4)
                                                         : wide;
                         ID3D12PipelineState* pso = nullptr;
-                        if (!raw_f32x_pso(g, GGML_TYPE_Q4_K, idx, &pso)) {
+                        bool pso_ok = raw_f32x_pso(g, GGML_TYPE_Q4_K, idx, &pso);
+                        if (!pso_ok && idx == 6) {
+                            // R8X4 blob rejected by the driver: fall back to
+                            // the shipping 64-row GEMM and stop retrying
+                            // (the caller holds g.mu, same as other flags).
+                            // use_r8x4=false keeps the Dispatch row tile at
+                            // 64 for this dispatch (read below).
+                            log_output("[xllama] d3d12: gemm_r8x4 PSO failed; falling back\n");
+                            g.gemm_r8x4 = false;
+                            use_r8x4 = false;
+                            pso_ok = raw_f32x_pso(g, GGML_TYPE_Q4_K, 4, &pso);
+                        }
+                        if (!pso_ok) {
                             missing_pso = true;
                             return;
                         }
@@ -4313,9 +4357,11 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                     // the 64-column tile is the one the PSO expects.
                     const std::int64_t col_tile =
                         fx_gemm ? (fx_cols > 0 ? fx_cols : kD3d12GemmTile) : kD3d12GemmTile;
-                    cl->Dispatch(
-                        static_cast<UINT>((w->ne[1] + kD3d12GemmTile - 1) / kD3d12GemmTile),
-                        static_cast<UINT>((node->ne[1] + col_tile - 1) / col_tile), 1);
+                    // R8X4 tiles 128 rows; use_r8x4 is cleared by the idx-6
+                    // fallback above, so a fallback dispatch stays at 64.
+                    const std::int64_t row_tile = use_r8x4 ? 128 : kD3d12GemmTile;
+                    cl->Dispatch(static_cast<UINT>((w->ne[1] + row_tile - 1) / row_tile),
+                                 static_cast<UINT>((node->ne[1] + col_tile - 1) / col_tile), 1);
                 } else
                     cl->Dispatch(d.groups_x, d.groups_y, 1);
                 after_dispatch();
