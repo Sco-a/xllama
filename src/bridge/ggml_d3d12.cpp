@@ -990,12 +990,6 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
             #include "ggml_d3d12_flash_attn_f16_d128_gqa_vec_dxil.h"
             #include "ggml_d3d12_flash_attn_f16_gqa_vec_dxil.h"
         #endif
-        #if __has_include("ggml_d3d12_flash_attn_f16_gqa_prefill_dxil.h") && \
-                          __has_include("ggml_d3d12_flash_attn_f16_d128_gqa_prefill_dxil.h")
-            #define XLLAMA_D3D12_HAS_FA_GQA_PREFILL 1
-            #include "ggml_d3d12_flash_attn_f16_d128_gqa_prefill_dxil.h"
-            #include "ggml_d3d12_flash_attn_f16_gqa_prefill_dxil.h"
-        #endif
         #if __has_include("ggml_d3d12_flash_attn_f16_splitk_dxil.h") &&                    \
                           __has_include("ggml_d3d12_flash_attn_f16_d128_splitk_dxil.h") && \
                                         __has_include("ggml_d3d12_flash_attn_reduce_dxil.h")
@@ -1291,8 +1285,7 @@ struct Gpu {
     ComPtr<ID3D12Resource> fa_partial;
     D3D12_GPU_VIRTUAL_ADDRESS fa_partial_va = 0;
     bool fa_split = false, fa_split_ready = false;
-    bool fa_gqa_vec = false;     // d3d12-fa-gqa-vec.txt = 0 keeps scalar-V GQA
-    bool fa_gqa_prefill = false; // d3d12-fa-gqa-prefill.txt = 0 keeps generic FA
+    bool fa_gqa_vec = false; // d3d12-fa-gqa-vec.txt = 0 keeps scalar-V GQA
     int fa_k_param = -1, fa_v_param = -1, fa_mask_param = -1; // t2/t3/t4 root indices
     bool elementwise = false; // elementwise knob, plus t1 when ssmconv/softmax is on
     // Debug mask for the elementwise kernels, from d3d12-elementwise-mask.txt:
@@ -1855,12 +1848,6 @@ bool init_gpu(Gpu& g) {
     {
         const std::string vec_knob = read_local_text("d3d12-fa-gqa-vec.txt");
         g.fa_gqa_vec = vec_knob.empty() || d3d12_flag_enabled(vec_knob);
-    }
-            #endif
-            #ifdef XLLAMA_D3D12_HAS_FA_GQA_PREFILL
-    {
-        const std::string prefill_knob = read_local_text("d3d12-fa-gqa-prefill.txt");
-        g.fa_gqa_prefill = prefill_knob.empty() || d3d12_flag_enabled(prefill_knob);
     }
             #endif
         #endif
@@ -2469,8 +2456,7 @@ bool init_gpu(Gpu& g) {
     log_output(std::string("[xllama] d3d12: flash_attn=") + (g.flash_attn ? "1" : "0") +
                " fa_ready=" + (g.fa_ready ? "1" : "0") + " fa128=" + (g.fa_d128_ready ? "1" : "0") +
                " fa32=" + (g.fa_f32_ready ? "1" : "0") +
-               " fa_gqa_vec=" + (g.fa_gqa_vec ? "1" : "0") +
-               " fa_gqa_prefill=" + (g.fa_gqa_prefill ? "1" : "0") + "\n");
+               " fa_gqa_vec=" + (g.fa_gqa_vec ? "1" : "0") + "\n");
         #ifdef XLLAMA_D3D12_HAS_KV_OPS
     if (g.kv_ops) {
         const auto make_kv_pso = [&](const void* blob, std::size_t size, const char* name,
@@ -3307,8 +3293,6 @@ struct Op {
     bool fa_split = false;
     // GQA variant: gid.x is the KV head and each group serves RATIO Q heads.
     bool fa_gqa = false;
-    // GQA-shared prefill (N > 1): gid.x is the KV head, gid.y an 8-token tile.
-    bool fa_gqa_prefill = false;
     std::uint32_t fa_splits = 0;
     // elem 16: b is a per-token [1,1,N] scale (Ministral inp_attn_scale).
     bool bcast_tok = false;
@@ -3868,30 +3852,6 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                             missing_pso = true;
                             return;
         #endif
-                        } else if (op.fa_gqa_prefill) {
-        #ifdef XLLAMA_D3D12_HAS_FA_GQA_PREFILL
-                            static ID3D12PipelineState* fa_gqa_prefill_raw[2] = {};
-                            const int pidx = op.fa_c[4] == 128u ? 1 : 0;
-                            if (!fa_gqa_prefill_raw[pidx]) {
-                                const void* blob =
-                                    pidx ? static_cast<const void*>(
-                                               kGgmlD3d12FlashAttnF16D128GqaPrefillDxil)
-                                         : static_cast<const void*>(
-                                               kGgmlD3d12FlashAttnF16GqaPrefillDxil);
-                                const std::size_t size =
-                                    pidx ? kGgmlD3d12FlashAttnF16D128GqaPrefillDxilSize
-                                         : kGgmlD3d12FlashAttnF16GqaPrefillDxilSize;
-                                fa_gqa_prefill_raw[pidx] = create_raw_pso(g, blob, size);
-                            }
-                            if (!fa_gqa_prefill_raw[pidx]) {
-                                missing_pso = true;
-                                return;
-                            }
-                            cl->SetPipelineState(fa_gqa_prefill_raw[pidx]);
-        #else
-                            missing_pso = true;
-                            return;
-        #endif
                         } else {
                             cl->SetPipelineState(
                                 op.fa_c[4] == 128u
@@ -4114,8 +4074,6 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                             return;
         #endif
                             (void)fa_split_raw;
-                        } else if (op.fa_gqa_prefill) {
-                            cl->Dispatch(op.sc_s, static_cast<UINT>((op.sc_e + 7) / 8), 1);
                         } else {
                             cl->Dispatch(op.sc_t, static_cast<UINT>((op.sc_e + 15) / 16), 1);
                         }
@@ -5071,13 +5029,6 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
         #endif
                 o.fa_gqa = gqa_ok;
                 o.fa_split = split_ok && !gqa_ok;
-                bool gqa_prefill_ok = false;
-        #ifdef XLLAMA_D3D12_HAS_FA_GQA_PREFILL
-                gqa_prefill_ok = g.fa_gqa_prefill && f16kv && node->ne[2] > 1 && k->ne[2] > 0 &&
-                                 q->ne[2] == k->ne[2] * 4 && (q->ne[0] == 64 || q->ne[0] == 128) &&
-                                 mask != nullptr;
-        #endif
-                o.fa_gqa_prefill = gqa_prefill_ok;
                 o.fa_splits =
                     gqa_ok
                         ? static_cast<std::uint32_t>(std::min<std::int64_t>(

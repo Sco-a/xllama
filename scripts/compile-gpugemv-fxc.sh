@@ -218,13 +218,6 @@ compile_one "$ROOT/shaders/ggml_d3d12_flash_attn_f16_gqa_vec.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_flash_attn_f16_d128_gqa_vec_dxil.h" \
 	"shaders/ggml_d3d12_flash_attn_f16_gqa_vec.hlsl -D DIM=128" \
 	"kGgmlD3d12FlashAttnF16D128GqaVecDxil" /D "DIM=128"
-compile_one "$ROOT/shaders/ggml_d3d12_flash_attn_f16_gqa_prefill.hlsl" \
-	"$ROOT/shaders/generated/ggml_d3d12_flash_attn_f16_gqa_prefill_dxil.h" \
-	"shaders/ggml_d3d12_flash_attn_f16_gqa_prefill.hlsl" "kGgmlD3d12FlashAttnF16GqaPrefillDxil"
-compile_one "$ROOT/shaders/ggml_d3d12_flash_attn_f16_gqa_prefill.hlsl" \
-	"$ROOT/shaders/generated/ggml_d3d12_flash_attn_f16_d128_gqa_prefill_dxil.h" \
-	"shaders/ggml_d3d12_flash_attn_f16_gqa_prefill.hlsl -D DIM=128" \
-	"kGgmlD3d12FlashAttnF16D128GqaPrefillDxil" /D "DIM=128"
 compile_one "$ROOT/shaders/ggml_d3d12_flash_attn_reduce.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_flash_attn_reduce_dxil.h" \
 	"shaders/ggml_d3d12_flash_attn_reduce.hlsl" "kGgmlD3d12FlashAttnReduceDxil"
