@@ -57,6 +57,7 @@ RWStructuredBuffer<float> Y : register(u0);
 #define PACC (RATIO * DIM / NUM_THREADS)
 
 groupshared float qk[RATIO][KVS][DPT];
+groupshared float vTile[KVS][DIM + 4u];
 groupshared float p[RATIO][KVS + 2];
 groupshared float mh[RATIO];
 groupshared float lh[RATIO];
@@ -141,6 +142,37 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
 #endif
         }
 
+        // V slice staged in LDS with the same vectorized loads as K
+        // (PerfGPU2 H1): slot = KV position, sub = dim slice. Tail
+        // positions past kv_end stage 0.0f, matching the old guard.
+        {
+            float vv[DSUB];
+            const uint v_off = kv_head * v_nb2 + safe_kv * v_nb1 + d0 * 2u;
+            const uint4 va = V.Load4(v_off);
+            vv[0] = f16tof32(va.x & 0xffffu);
+            vv[1] = f16tof32(va.x >> 16);
+            vv[2] = f16tof32(va.y & 0xffffu);
+            vv[3] = f16tof32(va.y >> 16);
+            vv[4] = f16tof32(va.z & 0xffffu);
+            vv[5] = f16tof32(va.z >> 16);
+            vv[6] = f16tof32(va.w & 0xffffu);
+            vv[7] = f16tof32(va.w >> 16);
+#if DSUB > 8
+            const uint4 vb = V.Load4(v_off + 16u);
+            vv[8] = f16tof32(vb.x & 0xffffu);
+            vv[9] = f16tof32(vb.x >> 16);
+            vv[10] = f16tof32(vb.y & 0xffffu);
+            vv[11] = f16tof32(vb.y >> 16);
+            vv[12] = f16tof32(vb.z & 0xffffu);
+            vv[13] = f16tof32(vb.z >> 16);
+            vv[14] = f16tof32(vb.w & 0xffffu);
+            vv[15] = f16tof32(vb.w >> 16);
+#endif
+            [unroll]
+            for (uint i = 0u; i < DSUB; ++i)
+                vTile[slot][d0 + i] = valid_kv ? vv[i] : 0.0f;
+        }
+
         float s0 = 0.0f, s1 = 0.0f, s2 = 0.0f, s3 = 0.0f;
         [unroll]
         for (uint v = 0u; v < DSUB; ++v) {
@@ -198,13 +230,12 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
             a[j2] = ah[o / DIM];
             acc[j2] *= a[j2];
         }
-        // V for this chunk, one half per output dim per thread.
+        // V for this chunk: staged in LDS with the K load above (one
+        // half per output dim per thread). Accumulation order (s2
+        // ascending) is unchanged.
         [unroll]
         for (uint s2 = 0u; s2 < KVS; ++s2) {
-            const uint kvs = kv0 + s2;
-            const float vf =
-                kvs < kv_end ? ldf16_byte(V, kv_head * v_nb2 + kvs * v_nb1 + (tid % DIM) * 2u)
-                             : 0.0f;
+            const float vf = vTile[s2][tid % DIM];
             [unroll]
             for (uint j3 = 0u; j3 < PACC; ++j3) {
                 const uint h = (tid + j3 * NUM_THREADS) / DIM;
