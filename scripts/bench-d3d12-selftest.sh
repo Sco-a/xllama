@@ -13,14 +13,11 @@
 # --require-rope requires exactly the ten rope_* rows, in the order the selftest
 # emits them (d3d12-rope.txt = 1), the first of them run with a cold scratch buffer (log line "rope cold_scratch=1"); they are
 # correctness rows, so the decode bandwidth floor does not apply to them.
-# --require-prefill requires the PREFILL rows (ncols=256 GEMM + generic N>1
-# flash_attn) and uploads d3d12-flash-attn.txt before starting the app, which
-# the d128 FA PSO needs at backend init; remove that knob afterwards.
 #
 # Prerequisites: CI MSVC package (unified or llamacpp) installed on Series S.
 # Usage:
 #   source ~/.config/xllama/xbox-env
-#   ./scripts/bench-d3d12-selftest.sh [--out PATH] [--force] [--require-bias-add] [--require-rope] [--allow-rope] [--require-prefill] [--allow-unavailable-mmv] [--device one-s]
+#   ./scripts/bench-d3d12-selftest.sh [--out PATH] [--force] [--require-bias-add] [--require-rope] [--allow-rope] [--allow-unavailable-mmv] [--device one-s]
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -31,7 +28,6 @@ source "${XBOX_ENV:-$HOME/.config/xllama/xbox-env}"
 OUT="${REPO_ROOT}/bench/results/d2a-d3d12-selftest.csv"
 TIMEOUT_S=600
 FORCE=0
-REQUIRE_PREFILL=0
 verify_args=()
 while [[ $# -gt 0 ]]; do
 	case "$1" in
@@ -41,11 +37,6 @@ while [[ $# -gt 0 ]]; do
 		;;
 	--force)
 		FORCE=1
-		shift
-		;;
-	--require-prefill)
-		verify_args+=("$1")
-		REQUIRE_PREFILL=1
 		shift
 		;;
 	--require-bias-add | --require-rope | --allow-rope | --allow-unavailable-mmv)
@@ -99,10 +90,6 @@ print(int("xllama.log" in names))
 
 : >"$TMP/d3d12be.flag"
 "${SCRIPT_DIR}/deploy.sh" upload-file "$TMP/d3d12be.flag" "$PFN" "" "d3d12be.flag"
-if ((REQUIRE_PREFILL)); then
-	printf '1\n' >"$TMP/d3d12-flash-attn.txt"
-	"${SCRIPT_DIR}/deploy.sh" upload-file "$TMP/d3d12-flash-attn.txt" "$PFN" "" "d3d12-flash-attn.txt"
-fi
 if ((${#verify_args[@]})); then
 	: >"$TMP/before.log"
 	if [[ $(cat "$TMP/log-present") == 1 ]]; then
