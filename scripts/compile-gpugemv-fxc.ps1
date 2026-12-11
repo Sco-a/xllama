@@ -73,6 +73,9 @@ function Compile-One {
         # P1.2 v2 kernels opt into /O2 /Gfp per call; the rest of the backend
         # keeps the coherent /Od baseline. Rollback is d3d12-gemm-v2.txt=0.
         [switch]$FastMath
+        # H1 (PerfGPU2 r1): /O2 + FXC_O2_SAFE without /Gfp, per call.
+        # Rollback per kernel = drop -O2Plain; the /Od default returns.
+        [switch]$O2Plain
     )
 
     $tmp = [System.IO.Path]::GetTempFileName()
@@ -83,6 +86,10 @@ function Compile-One {
         if ($FastMath) {
             $opt = "/O2"
             $fast = @("/Gfp")
+            $safeDefines = @("/D", "FXC_O2_SAFE=1")
+        }
+        elseif ($O2Plain) {
+            $opt = "/O2"
             $safeDefines = @("/D", "FXC_O2_SAFE=1")
         }
         elseif ($Optimization -eq "/O2" -or $Optimization -eq "/O3") {
@@ -102,14 +109,14 @@ function Compile-One {
 }
 
 function Compile-Mmv {
-    param([string]$Type, [int]$Threads, [switch]$FastMath)
+    param([string]$Type, [int]$Threads, [switch]$FastMath, [switch]$O2Plain)
 
     $name = ($Type -split "_" | ForEach-Object { $_.Substring(0,1).ToUpper() + $_.Substring(1) }) -join ""
     $symbol = "kGgmlD3d12Mmv${name}T${Threads}Dxil"
     $hlsl = Join-Path $Shaders "ggml_d3d12_mmv_$Type.hlsl"
     $out = Join-Path $Generated "ggml_d3d12_mmv_${Type}_t${Threads}_dxil.h"
     Compile-One -Hlsl $hlsl -Out $out -Source "shaders/ggml_d3d12_mmv_$Type.hlsl -D NUM_THREADS=$Threads" `
-        -Symbol $symbol -Defines @("/D", "NUM_THREADS=$Threads") -FastMath:$FastMath
+        -Symbol $symbol -Defines @("/D", "NUM_THREADS=$Threads") -FastMath:$FastMath -O2Plain:$O2Plain
 }
 
 foreach ($type in @("q4_0", "q4_k", "q6_k", "q8_0", "f16")) {
@@ -117,8 +124,9 @@ foreach ($type in @("q4_0", "q4_k", "q6_k", "q8_0", "f16")) {
     # decode MMV from ~126-164 GB/s to ~28-30 GB/s on the One S (Q4_0, Q4_K
     # and Q6_K measured 2026-12-01); the bit-parallel Q4_K unpack is correct
     # under /Od.  FastMath stays on the GEMM/vision/elementwise shaders.
-    Compile-Mmv -Type $type -Threads 64
-    Compile-Mmv -Type $type -Threads 128
+    # H1 arm: /O2 without /Gfp, tree reduction kept (common.hlsli).
+    Compile-Mmv -Type $type -Threads 64 -O2Plain
+    Compile-Mmv -Type $type -Threads 128 -O2Plain
 }
 foreach ($type in @("q5_k", "iq4_xs", "iq3_xxs")) {
     Compile-Mmv -Type $type -Threads 64
@@ -173,7 +181,8 @@ foreach ($threads in @(64, 128)) {
         -Out (Join-Path $Generated "ggml_d3d12_mmv_q4_k_f32x_t$threads`_dxil.h") `
         -Source "shaders/ggml_d3d12_mmv_q4_k_f32x.hlsl -D NUM_THREADS=$threads" `
         -Symbol "kGgmlD3d12MmvQ4KF32xT${threads}Dxil" `
-        -Defines @("/D", "NUM_THREADS=$threads")
+        -Defines @("/D", "NUM_THREADS=$threads") `
+        -O2Plain
 }
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q4_k_f32x.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_gemm_q4_k_f32x_dxil.h") `
@@ -183,7 +192,8 @@ foreach ($threads in @(64, 128)) {
         -Out (Join-Path $Generated "ggml_d3d12_mmv_q6_k_f32x_t$threads`_dxil.h") `
         -Source "shaders/ggml_d3d12_mmv_q6_k_f32x.hlsl -D NUM_THREADS=$threads" `
         -Symbol "kGgmlD3d12MmvQ6KF32xT${threads}Dxil" `
-        -Defines @("/D", "NUM_THREADS=$threads")
+        -Defines @("/D", "NUM_THREADS=$threads") `
+        -O2Plain
 }
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q6_k_f32x.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_gemm_q6_k_f32x_dxil.h") `
