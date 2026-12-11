@@ -5943,7 +5943,7 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
         const auto view_host = [](const ggml_tensor* t, ggml_type type, std::size_t elem_bytes) {
             return t && t->type == type && t->nb[0] == static_cast<std::int64_t>(elem_bytes) &&
                    (!t->buffer || t->buffer->buft == &kHostBuft ||
-                    ggml_backend_buffer_is_host(t->buffer));
+                    t->buffer->buft == &kKvBuft || ggml_backend_buffer_is_host(t->buffer));
         };
         const std::int64_t dk = q->ne[0];
         const bool dk_ok = dk == 64 || dk == 128;
@@ -5955,7 +5955,7 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
                                      : (q8kv ? gpu().fa_d128_q8_ready : gpu().fa_d128_ready);
         const auto host_buf = [](const ggml_tensor* t) {
             return t->buffer == nullptr || t->buffer->buft == &kHostBuft ||
-                   ggml_backend_buffer_is_host(t->buffer);
+                   t->buffer->buft == &kKvBuft || ggml_backend_buffer_is_host(t->buffer);
         };
         const bool kv_ok = f32kv  ? (view_host(k, GGML_TYPE_F32, sizeof(float)) &&
                                      view_host(v, GGML_TYPE_F32, sizeof(float)))
@@ -6029,7 +6029,7 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
             (ids->type != GGML_TYPE_I32 && ids->type != GGML_TYPE_I64))
             return false;
         const auto ours = [](const ggml_tensor* t) {
-            return !t->buffer || t->buffer->buft == &kHostBuft;
+            return !t->buffer || t->buffer->buft == &kHostBuft || t->buffer->buft == &kKvBuft;
         };
         const bool ids_ok = ggml_is_contiguous(ids) && ids->ne[0] == src->ne[1] &&
                             ids->ne[1] <= 1 && ids->ne[2] <= 1 && ids->ne[3] <= 1 &&
