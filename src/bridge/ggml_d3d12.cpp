@@ -5942,8 +5942,8 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
         // accesses aligned and the V dim stride must be 2 bytes.
         const auto view_host = [](const ggml_tensor* t, ggml_type type, std::size_t elem_bytes) {
             return t && t->type == type && t->nb[0] == static_cast<std::int64_t>(elem_bytes) &&
-                   (!t->buffer || t->buffer->buft == &kHostBuft ||
-                    t->buffer->buft == &kKvBuft || ggml_backend_buffer_is_host(t->buffer));
+                   (!t->buffer || t->buffer->buft == &kHostBuft || t->buffer->buft == &kKvBuft ||
+                    ggml_backend_buffer_is_host(t->buffer));
         };
         const std::int64_t dk = q->ne[0];
         const bool dk_ok = dk == 64 || dk == 128;
