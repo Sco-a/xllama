@@ -1217,6 +1217,10 @@ struct Gpu {
     // NL-02: keep the CLIP attention GEMM inside the submission batch; the
     // submit_ops UAV barrier already orders it. Opt-in until the 1080p gate.
     bool attn_noflush = false;
+    // H1: RAW-only UAV barriers in submit_ops. Default on;
+    // LocalState\d3d12-raw-barriers.txt = "0" at init restores the
+    // blanket rule without a rebuild (rollback knob).
+    bool raw_barriers = true;
     bool vision = false;
     // Bring-up isolation: force the clip layernorm or the F32 attention GEMM
     // back to the CPU without moving the whole encoder.
@@ -1862,6 +1866,13 @@ bool init_gpu(Gpu& g) {
     g.vision = d3d12_flag_enabled(read_local_text("d3d12-vision.txt"));
     g.gemm_v2 = d3d12_flag_enabled(read_local_text("d3d12-gemm-v2.txt"));
     g.attn_noflush = d3d12_flag_enabled(read_local_text("d3d12-attn-noflush.txt"));
+    {
+        const std::string raw_knob = read_local_text("d3d12-raw-barriers.txt");
+        const auto raw_first = raw_knob.find_first_not_of(" \t\r\n");
+        g.raw_barriers =
+            !(raw_first != std::string::npos && raw_knob[raw_first] == '0' &&
+              raw_knob.find_first_not_of(" \t\r\n", raw_first + 1) == std::string::npos);
+    }
     g.vision_norm_cpu = d3d12_flag_enabled(read_local_text("d3d12-vision-norm-cpu.txt"));
     g.vision_attn_cpu = d3d12_flag_enabled(read_local_text("d3d12-vision-attn-cpu.txt"));
     g.vision_im2col_cpu = d3d12_flag_enabled(read_local_text("d3d12-vision-im2col-cpu.txt"));
@@ -3618,23 +3629,93 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                 cl->ResourceBarrier(1, &uav);
                 cl->EndQuery(g.dts.Get(), D3D12_QUERY_TYPE_TIMESTAMP, ++stamp);
             };
-            // Matmuls and GET_ROWS in one submission are independent. A bias
-            // ADD reads its projection's output and may hand its input's memory
-            // to a later dispatch (gallocr reuse), so it is fenced by a UAV
-            // barrier on both sides (dt already puts one after each dispatch).
+            // H1 (RAW-only barriers): the old blanket rule fenced every
+            // f32x/elem/ADD/ROPE dispatch, i.e. a global UAV barrier before
+            // almost every dispatch on the One S f32x path. A barrier is
+            // only needed when this dispatch touches memory an earlier
+            // dispatch in THIS list touched without an intervening barrier:
+            //   RAW  this op reads a range an earlier op wrote
+            //   WAR  this op writes a range an earlier op read (gallocr reuse)
+            //   WAW  this op writes a range an earlier op wrote
+            // plus always-fenced ops (below). Ranges are absolute
+            // [data, data+nbytes) address ranges, so views/aliases of one
+            // allocation -- and gallocr reuse of a freed range -- overlap;
+            // disjoint allocations never do. Unknown/null ranges fence.
+            // A bias ADD reads its projection's output and may hand its
+            // input's memory to a later dispatch (gallocr reuse), so ADD
+            // and ROPE stay fenced on both sides, as before (dt already
+            // puts a barrier after each dispatch when timing is on).
+            // Rollback: LocalState\d3d12-raw-barriers.txt = "0" (Gpu::
+            // raw_barriers, set at init) restores the blanket rule verbatim.
+            struct RbRange {
+                std::uintptr_t lo = 0, hi = 0;
+                bool valid = false;
+            };
+            const auto rb_range = [](const ggml_tensor* t) {
+                RbRange r;
+                if (t && t->data && ggml_nbytes(t) > 0) {
+                    r.lo = reinterpret_cast<std::uintptr_t>(t->data);
+                    r.hi = r.lo + static_cast<std::uintptr_t>(ggml_nbytes(t));
+                    r.valid = true;
+                }
+                return r;
+            };
+            const auto rb_overlaps = [](const RbRange& a, const RbRange& b) {
+                return a.valid && b.valid && a.lo < b.hi && b.lo < a.hi;
+            };
+            std::vector<RbRange> rb_written, rb_read; // since the last barrier
             bool prev = false, prev_add = false;
             for (const Op& op : ops) {
                 const ggml_tensor* node = op.node;
                 const ggml_tensor* w = node->src[0];
                 const bool is_rope = node->op == GGML_OP_ROPE;
                 const bool is_add = node->op == GGML_OP_ADD;
-                // An F32X matmul may read an activation another dispatch wrote
-                // in this command list; the UAV barrier is its only ordering.
                 const bool fenced = is_add || is_rope || op.elem != 0 || op.f32x || op.attn_f32;
-                if (prev && !dt && (fenced || prev_add))
+                // Always fenced in RAW mode: ADD/ROPE aliasing (above),
+                // the vision attention GEMM, the fused ADD+RMSNorm (it also
+                // writes add_sum_va, not node), and the shortconv pair
+                // (opaque fused VAs, not tensor ranges).
+                const bool rb_always = is_add || is_rope || op.attn_f32 || op.norm_add ||
+                                       op.elem == 12 || op.elem == 13;
+                bool rb_need = false;
+                if (g.raw_barriers) {
+                    RbRange rb_in[4];
+                    bool rb_unknown = !rb_range(node).valid;
+                    for (int s = 0; s < 4; ++s) {
+                        if (node->src[s]) {
+                            rb_in[s] = rb_range(node->src[s]);
+                            rb_unknown = rb_unknown || !rb_in[s].valid;
+                        }
+                    }
+                    const RbRange rb_out = rb_range(node);
+                    rb_need = rb_always || prev_add || rb_unknown;
+                    for (const RbRange& written : rb_written) {
+                        for (const RbRange& in : rb_in)
+                            rb_need = rb_need || rb_overlaps(in, written);
+                        rb_need = rb_need || rb_overlaps(rb_out, written); // WAW
+                    }
+                    for (const RbRange& rd : rb_read)
+                        rb_need = rb_need || rb_overlaps(rb_out, rd); // WAR
+                } else {
+                    rb_need = fenced || prev_add; // blanket (rollback)
+                }
+                if (prev && !dt && rb_need) {
                     cl->ResourceBarrier(1, &uav);
+                    rb_written.clear();
+                    rb_read.clear();
+                }
                 prev = true;
-                prev_add = fenced;
+                prev_add = g.raw_barriers ? rb_always : fenced;
+                if (g.raw_barriers) {
+                    const RbRange rb_out = rb_range(node);
+                    if (rb_out.valid)
+                        rb_written.push_back(rb_out);
+                    for (int s = 0; s < 4; ++s) {
+                        const RbRange in = rb_range(node->src[s]);
+                        if (in.valid)
+                            rb_read.push_back(in);
+                    }
+                }
                 if (op.elem) {
                     std::uint32_t c[11] = {};
                     static ID3D12PipelineState* fa_split_raw[3] = {};
