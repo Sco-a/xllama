@@ -139,7 +139,7 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
         const uint gkv = kv0 + sb * 8u + kvp;
         const bool valid = gkv < n_kv;
         const uint skv = valid ? gkv : (n_kv - 1u);
-        const uint off = kv_head * K_nb2 + skv * K_nb1 + dim0 * 2u;
+        const uint off = kv_head * k_nb2 + skv * k_nb1 + dim0 * 2u;
 #if DIM == 128
         const uint2 pair = K.Load2(off);
         kTile[dim0 + 0u][kvp] = valid ? f16tof32(pair.x & 0xffffu) : 0.0f;
@@ -232,7 +232,7 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
         const uint gkv = kv0 + psb * 8u + kvp;
         const bool valid = gkv < n_kv;
         const uint skv = valid ? gkv : (n_kv - 1u);
-        const uint off = kv_head * V_nb2 + skv * V_nb1 + dim0 * 2u;
+        const uint off = kv_head * v_nb2 + skv * v_nb1 + dim0 * 2u;
 #if DIM == 128
         const uint2 pair = V.Load2(off);
         vTile[kvp][dim0 + 0u] = valid ? f16tof32(pair.x & 0xffffu) : 0.0f;
