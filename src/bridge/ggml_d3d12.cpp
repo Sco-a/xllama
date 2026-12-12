@@ -73,6 +73,15 @@ D3d12MmvPersistPlan d3d12_mmv_persist_plan(std::int64_t n, std::int64_t k, std::
     return plan;
 }
 
+std::uint32_t d3d12_mmv_persist_tile(const D3d12MmvPersistPlan& plan, std::uint32_t gid_x,
+                                     std::uint32_t iter) {
+    if (!plan.use || gid_x >= plan.groups_x)
+        return plan.tiles_x;
+    const std::uint64_t tile =
+        static_cast<std::uint64_t>(gid_x) + static_cast<std::uint64_t>(iter) * plan.groups_x;
+    return tile < plan.tiles_x ? static_cast<std::uint32_t>(tile) : plan.tiles_x;
+}
+
 bool d3d12_mm_supported(const D3d12MatmulDesc& d, unsigned optional_ready) {
     return d3d12_weight_type_supported(d.src0_type) &&
            d3d12_optional_mmv_ready(d.src0_type, optional_ready) && d.src0_in_weight_buffer &&

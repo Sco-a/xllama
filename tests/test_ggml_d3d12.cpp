@@ -216,15 +216,6 @@ TEST_CASE("ggml_d3d12: kernel width follows K (D2a runs 1 and 2)") {
     CHECK(d3d12_mm_threads(11008) == 128); // Coder-3B ffn_down
 }
 
-std::uint32_t d3d12_mmv_persist_tile(const D3d12MmvPersistPlan& plan, std::uint32_t gid_x,
-                                     std::uint32_t iter) {
-    if (!plan.use || gid_x >= plan.groups_x)
-        return plan.tiles_x;
-    const std::uint64_t tile =
-        static_cast<std::uint64_t>(gid_x) + static_cast<std::uint64_t>(iter) * plan.groups_x;
-    return tile < plan.tiles_x ? static_cast<std::uint32_t>(tile) : plan.tiles_x;
-}
-
 TEST_CASE("ggml_d3d12: persistent MMV plan window (R9)") {
     const auto plan = [](std::int64_t n, std::int64_t k, std::int64_t ncols, bool on,
                          std::uint32_t cap) {
