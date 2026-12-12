@@ -120,6 +120,14 @@ for w in 64 128; do
 		"$ROOT/shaders/generated/ggml_d3d12_mmv_q4_k_f32x_gateup_t${w}_dxil.h" \
 		"shaders/ggml_d3d12_mmv_q4_k_f32x_gateup.hlsl -D NUM_THREADS=${w}" \
 		"kGgmlD3d12MmvQ4KF32xGateupT${w}Dxil" /D "NUM_THREADS=${w}"
+	compile_one "$ROOT/shaders/ggml_d3d12_mmv_q4_k_f32x_ropepi.hlsl" \
+		"$ROOT/shaders/generated/ggml_d3d12_mmv_q4_k_f32x_ropepi_t${w}_dxil.h" \
+		"shaders/ggml_d3d12_mmv_q4_k_f32x_ropepi.hlsl -D NUM_THREADS=${w}" \
+		"kGgmlD3d12MmvQ4KF32xRopePiT${w}Dxil" /D "NUM_THREADS=${w}"
+	compile_one "$ROOT/shaders/ggml_d3d12_mmv_q6_k_f32x_ropepi.hlsl" \
+		"$ROOT/shaders/generated/ggml_d3d12_mmv_q6_k_f32x_ropepi_t${w}_dxil.h" \
+		"shaders/ggml_d3d12_mmv_q6_k_f32x_ropepi.hlsl -D NUM_THREADS=${w}" \
+		"kGgmlD3d12MmvQ6KF32xRopePiT${w}Dxil" /D "NUM_THREADS=${w}"
 done
 compile_one "$ROOT/shaders/ggml_d3d12_mmv_q4_k_f32x_persist.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_mmv_q4_k_f32x_persist_t64_dxil.h" \

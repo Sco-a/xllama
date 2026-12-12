@@ -194,6 +194,20 @@ foreach ($threads in @(64)) {
         -Symbol "kGgmlD3d12MmvQ4KF32xPersistT${threads}Dxil" `
         -Defines @("/D", "NUM_THREADS=$threads")
 }
+# A6 rope-epilogue MMV (decode): /Od baseline like mmv_q4_k_f32x (NO
+# -FastMath); precise rotate does not depend on flags. See shader header.
+foreach ($threads in @(64, 128)) {
+    Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_mmv_q4_k_f32x_ropepi.hlsl") `
+        -Out (Join-Path $Generated "ggml_d3d12_mmv_q4_k_f32x_ropepi_t$threads`_dxil.h") `
+        -Source "shaders/ggml_d3d12_mmv_q4_k_f32x_ropepi.hlsl -D NUM_THREADS=$threads" `
+        -Symbol "kGgmlD3d12MmvQ4KF32xRopePiT${threads}Dxil" `
+        -Defines @("/D", "NUM_THREADS=$threads")
+    Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_mmv_q6_k_f32x_ropepi.hlsl") `
+        -Out (Join-Path $Generated "ggml_d3d12_mmv_q6_k_f32x_ropepi_t$threads`_dxil.h") `
+        -Source "shaders/ggml_d3d12_mmv_q6_k_f32x_ropepi.hlsl -D NUM_THREADS=$threads" `
+        -Symbol "kGgmlD3d12MmvQ6KF32xRopePiT${threads}Dxil" `
+        -Defines @("/D", "NUM_THREADS=$threads")
+}
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q4_k_f32x.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_gemm_q4_k_f32x_dxil.h") `
     -Source "shaders/ggml_d3d12_gemm_q4_k_f32x.hlsl" -Symbol "kGgmlD3d12GemmQ4KF32xDxil" -FastMath
