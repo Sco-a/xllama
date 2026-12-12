@@ -136,6 +136,9 @@ compile_one "$ROOT/shaders/ggml_d3d12_gemm_q4_k_f32x_gateup.hlsl" \
 compile_one "$ROOT/shaders/ggml_d3d12_gemm_q4_k_f32x_regpipe.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_gemm_q4_k_f32x_regpipe_dxil.h" \
 	"shaders/ggml_d3d12_gemm_q4_k_f32x_regpipe.hlsl" "kGgmlD3d12GemmQ4KF32xRegPipeDxil"
+compile_one "$ROOT/shaders/ggml_d3d12_gemm_q4_k_f32x_xf4.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_gemm_q4_k_f32x_xf4_dxil.h" \
+	"shaders/ggml_d3d12_gemm_q4_k_f32x_xf4.hlsl" "kGgmlD3d12GemmQ4KF32xXf4Dxil"
 compile_one "$ROOT/shaders/ggml_d3d12_gemm_q4_0_f32x.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_gemm_q4_0_f32x_dxil.h" \
 	"shaders/ggml_d3d12_gemm_q4_0_f32x.hlsl" "kGgmlD3d12GemmQ4_0F32xDxil"

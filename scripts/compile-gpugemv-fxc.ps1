@@ -205,6 +205,9 @@ Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q4_k_f32x_gateup.hlsl") `
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q4_k_f32x_regpipe.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_gemm_q4_k_f32x_regpipe_dxil.h") `
     -Source "shaders/ggml_d3d12_gemm_q4_k_f32x_regpipe.hlsl" -Symbol "kGgmlD3d12GemmQ4KF32xRegPipeDxil" -FastMath
+Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q4_k_f32x_xf4.hlsl") `
+    -Out (Join-Path $Generated "ggml_d3d12_gemm_q4_k_f32x_xf4_dxil.h") `
+    -Source "shaders/ggml_d3d12_gemm_q4_k_f32x_xf4.hlsl" -Symbol "kGgmlD3d12GemmQ4KF32xXf4Dxil" -FastMath
 foreach ($threads in @(64, 128)) {
     Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_mmv_q6_k_f32x.hlsl") `
         -Out (Join-Path $Generated "ggml_d3d12_mmv_q6_k_f32x_t$threads`_dxil.h") `
