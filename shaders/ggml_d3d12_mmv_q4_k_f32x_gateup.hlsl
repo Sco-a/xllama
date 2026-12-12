@@ -155,7 +155,6 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
                     accU[r] += (d2 * (float)(byte >> 4) - m2f) * xh[i];
                 }
             }
-            (void)e_hi;
         }
     }
     reduce_store_gateup(accG, accU, tid, row0, col);
