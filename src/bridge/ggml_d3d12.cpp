@@ -2043,7 +2043,7 @@ bool init_gpu(Gpu& g) {
             #ifdef XLLAMA_D3D12_HAS_FA_PV_VEC4
     {
         const std::string pv_knob = read_local_text("d3d12-fa-pv-vec4.txt");
-        g.fa_pv_vec4 = pv_knob.empty() || d3d12_flag_enabled(pv_knob);
+        g.fa_pv_vec4 = d3d12_flag_enabled(pv_knob); // opt-in only; absent = off
     }
             #endif
         #endif
