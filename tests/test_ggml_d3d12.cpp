@@ -216,6 +216,58 @@ TEST_CASE("ggml_d3d12: kernel width follows K (D2a runs 1 and 2)") {
     CHECK(d3d12_mm_threads(11008) == 128); // Coder-3B ffn_down
 }
 
+std::uint32_t d3d12_mmv_persist_tile(const D3d12MmvPersistPlan& plan, std::uint32_t gid_x,
+                                     std::uint32_t iter) {
+    if (!plan.use || gid_x >= plan.groups_x)
+        return plan.tiles_x;
+    const std::uint64_t tile =
+        static_cast<std::uint64_t>(gid_x) + static_cast<std::uint64_t>(iter) * plan.groups_x;
+    return tile < plan.tiles_x ? static_cast<std::uint32_t>(tile) : plan.tiles_x;
+}
+
+TEST_CASE("ggml_d3d12: persistent MMV plan window (R9)") {
+    const auto plan = [](std::int64_t n, std::int64_t k, std::int64_t ncols, bool on,
+                         std::uint32_t cap) {
+        return d3d12_mmv_persist_plan(n, k, ncols, on, cap);
+    };
+    // Attn k/v (N=1024) and q (N=4096) at K=3072 select, grid capped at 96.
+    CHECK(plan(1024, 3072, 1, true, 96).use);
+    CHECK(plan(1024, 3072, 1, true, 96).groups_x == 96);
+    CHECK(plan(3072, 3072, 1, true, 96).use);
+    CHECK(plan(4096, 3072, 1, true, 96).use); // 1024 tiles == max
+    // Never: knob off, prefill columns, t128 widths, large FFN, tiny shapes.
+    CHECK_FALSE(plan(1024, 3072, 1, false, 96).use);
+    CHECK_FALSE(plan(1024, 3072, 31, true, 96).use);
+    CHECK_FALSE(plan(1024, 9216, 1, true, 96).use);  // K >= 4096 -> t128
+    CHECK_FALSE(plan(3072, 9216, 1, true, 96).use);  // ffn_down shape
+    CHECK_FALSE(plan(9216, 3072, 1, true, 96).use);  // 2304 tiles > max
+    CHECK_FALSE(plan(512, 3072, 1, true, 96).use);   // 128 tiles < 2*96
+    CHECK_FALSE(plan(1024, 3072, 1, true, 192).use); // cap sweep: 256 < 2*192
+    CHECK(plan(1024, 3072, 1, true, 48).use);
+    CHECK(plan(1024, 3072, 1, true, 48).groups_x == 48);
+    CHECK(plan(4096, 3072, 1, true, 96).tiles_x == 1024);
+    // Partition property: the pure mapping visits every tile exactly once.
+    {
+        const auto p = plan(1024, 3072, 1, true, 96);
+        REQUIRE(p.use);
+        CHECK(p.tiles_x == 256);
+        int seen[256] = {};
+        for (std::uint32_t gid = 0; gid < p.groups_x; ++gid) {
+            for (std::uint32_t it = 0;; ++it) {
+                const std::uint32_t tile = d3d12_mmv_persist_tile(p, gid, it);
+                if (tile >= p.tiles_x)
+                    break;
+                CHECK(seen[tile] == 0);
+                ++seen[tile];
+            }
+        }
+        for (int c : seen)
+            CHECK(c == 1);
+        CHECK(d3d12_mmv_persist_tile(p, 0, 3) == p.tiles_x); // sentinel past end
+        CHECK(d3d12_mmv_persist_tile(plan(1024, 3072, 1, false, 96), 0, 0) == 0);
+    }
+}
+
 TEST_CASE("ggml_d3d12: Q4_K F32X default follows the shader model") {
     CHECK(d3d12_default_q4k_f32x(true, 0x51));        // Xbox One S
     CHECK_FALSE(d3d12_default_q4k_f32x(true, 0x60));  // Series S/X or newer

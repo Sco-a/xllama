@@ -121,6 +121,10 @@ for w in 64 128; do
 		"shaders/ggml_d3d12_mmv_q4_k_f32x_gateup.hlsl -D NUM_THREADS=${w}" \
 		"kGgmlD3d12MmvQ4KF32xGateupT${w}Dxil" /D "NUM_THREADS=${w}"
 done
+compile_one "$ROOT/shaders/ggml_d3d12_mmv_q4_k_f32x_persist.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_mmv_q4_k_f32x_persist_t64_dxil.h" \
+	"shaders/ggml_d3d12_mmv_q4_k_f32x_persist.hlsl -D NUM_THREADS=64" \
+	"kGgmlD3d12MmvQ4KF32xPersistT64Dxil" /D "NUM_THREADS=64"
 compile_one "$ROOT/shaders/ggml_d3d12_gemm_q4_k_f32x.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_gemm_q4_k_f32x_dxil.h" \
 	"shaders/ggml_d3d12_gemm_q4_k_f32x.hlsl" "kGgmlD3d12GemmQ4KF32xDxil"

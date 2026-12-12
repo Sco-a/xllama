@@ -185,6 +185,15 @@ foreach ($threads in @(64, 128)) {
         -Symbol "kGgmlD3d12MmvQ4KF32xGateupT${threads}Dxil" `
         -Defines @("/D", "NUM_THREADS=$threads")
 }
+# A7 persistent MMV (t64 only, see the #error guard in the shader): /Od
+# baseline like mmv_q4_k_f32x above, so NO -FastMath here.
+foreach ($threads in @(64)) {
+    Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_mmv_q4_k_f32x_persist.hlsl") `
+        -Out (Join-Path $Generated "ggml_d3d12_mmv_q4_k_f32x_persist_t${threads}_dxil.h") `
+        -Source "shaders/ggml_d3d12_mmv_q4_k_f32x_persist.hlsl -D NUM_THREADS=$threads" `
+        -Symbol "kGgmlD3d12MmvQ4KF32xPersistT${threads}Dxil" `
+        -Defines @("/D", "NUM_THREADS=$threads")
+}
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q4_k_f32x.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_gemm_q4_k_f32x_dxil.h") `
     -Source "shaders/ggml_d3d12_gemm_q4_k_f32x.hlsl" -Symbol "kGgmlD3d12GemmQ4KF32xDxil" -FastMath

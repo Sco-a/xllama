@@ -57,6 +57,22 @@ int d3d12_mm_threads(std::int64_t k) {
     return k / kD3d12Chunk >= kD3d12LongKChunks ? kD3d12MmvThreadsLong : kD3d12MmvThreadsShort;
 }
 
+D3d12MmvPersistPlan d3d12_mmv_persist_plan(std::int64_t n, std::int64_t k, std::int64_t ncols,
+                                           bool knob_on, std::uint32_t groups_cap) {
+    D3d12MmvPersistPlan plan;
+    if (!knob_on || n <= 0 || ncols != 1 || k <= 0 || k % kD3d12Chunk != 0 ||
+        d3d12_mm_threads(k) != kD3d12MmvThreadsShort || groups_cap == 0)
+        return plan;
+    const std::uint32_t tiles = static_cast<std::uint32_t>((n + kD3d12MmvRows - 1) / kD3d12MmvRows);
+    const std::uint32_t groups = groups_cap < tiles ? groups_cap : tiles;
+    if (tiles < 2u * groups || tiles > kD3d12MmvPersistMaxTiles)
+        return plan;
+    plan.use = true;
+    plan.tiles_x = tiles;
+    plan.groups_x = groups;
+    return plan;
+}
+
 bool d3d12_mm_supported(const D3d12MatmulDesc& d, unsigned optional_ready) {
     return d3d12_weight_type_supported(d.src0_type) &&
            d3d12_optional_mmv_ready(d.src0_type, optional_ready) && d.src0_in_weight_buffer &&
@@ -1131,6 +1147,10 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
             #define XLLAMA_D3D12_HAS_GEMM_REGPIPE 1
             #include "ggml_d3d12_gemm_q4_k_f32x_regpipe_dxil.h"
         #endif
+        #if __has_include("ggml_d3d12_mmv_q4_k_f32x_persist_t64_dxil.h")
+            #define XLLAMA_D3D12_HAS_MMV_PERSIST 1
+            #include "ggml_d3d12_mmv_q4_k_f32x_persist_t64_dxil.h"
+        #endif
         #if __has_include("ggml_d3d12_mmv_q6_k_f32x_t64_dxil.h") &&                  \
                           __has_include(                                             \
                               "ggml_d3d12_mmv_q6_k_f32x_t128_dxil.h") &&             \
@@ -1269,7 +1289,10 @@ struct Gpu {
     // Q4_K F32X default is device-dependent: the One S (SM 5.1, no dot4
     // intrinsic) is faster on F32X; Series S/X stay on q8_K.
     bool q4k_f32x = false;
-    bool repack_q6k = false; // d3d12-repack-q6k.txt: 210B -> 212B aligned blocks
+    bool repack_q6k = false;  // d3d12-repack-q6k.txt: 210B -> 212B aligned blocks
+    bool mmv_persist = false; // d3d12-mmv-persist.txt (Q4_K F32X t64 only)
+    bool mmv_persist_ready = false;
+    std::uint32_t mmv_persist_groups = kD3d12MmvPersistGroups;
     unsigned shader_model = 0;
     bool f32x_mmv_ready[2] = {false, false};
     bool f32x_gemm_q4k_ready = false;
@@ -1443,9 +1466,11 @@ ID3D12PipelineState* create_raw_pso(Gpu& g, const void* blob, std::size_t size) 
 
         #ifdef XLLAMA_D3D12_HAS_F32X
 // Index: 0 mmv64, 1 mmv128, 2 n8, 3 n16, 4 gemm64, 5 n32, 6 regpipe variant,
-// 7 gateup mmv64, 8 gateup mmv128, 9 gateup gemm64 (A5; Q4_K only).
+// 7 gateup mmv64, 8 gateup mmv128, 9 gateup gemm64 (A5; Q4_K only),
+// 10 mmv persist t64 (A7 rebase). 11 reserved: xf4 (A2).
 ID3D12PipelineState** raw_f32x_cache(ggml_type type) {
-    static ID3D12PipelineState* q4k[10] = {}; // +regpipe (6), +gateup (7/8/9), Q4_K only
+    static ID3D12PipelineState* q4k[11] =
+        {}; // +regpipe (6), +gateup (7/8/9), +persist (10), Q4_K only
     static ID3D12PipelineState* q6k[6] = {};
     static ID3D12PipelineState* q80[6] = {};
     static ID3D12PipelineState* f16[6] = {};
@@ -1519,6 +1544,14 @@ bool raw_f32x_pso(Gpu& g, ggml_type type, int idx, ID3D12PipelineState** out) {
             #ifdef XLLAMA_D3D12_HAS_GATEUP_SWIGLU
             blob = kGgmlD3d12GemmQ4KF32xGateupDxil;
             size = kGgmlD3d12GemmQ4KF32xGateupDxilSize;
+            break;
+            #else
+            return false;
+            #endif
+        case 10:
+            #ifdef XLLAMA_D3D12_HAS_MMV_PERSIST
+            blob = kGgmlD3d12MmvQ4KF32xPersistT64Dxil;
+            size = kGgmlD3d12MmvQ4KF32xPersistT64DxilSize;
             break;
             #else
             return false;
@@ -2107,6 +2140,12 @@ bool init_gpu(Gpu& g) {
                                         : d3d12_default_q4k_f32x(g.f32x, g.shader_model);
     g.repack_q6k = d3d12_flag_enabled(read_local_text("d3d12-repack-q6k.txt"));
     g.gemm_regpipe = d3d12_flag_enabled(read_local_text("d3d12-gemm-regpipe.txt"));
+    g.mmv_persist = d3d12_flag_enabled(read_local_text("d3d12-mmv-persist.txt"));
+    {
+        const int groups = std::atoi(read_local_text("d3d12-mmv-persist-groups.txt").c_str());
+        if (groups >= 12 && groups <= 384)
+            g.mmv_persist_groups = static_cast<std::uint32_t>(groups);
+    }
         #ifndef XLLAMA_D3D12_HAS_GEMM_REGPIPE
     if (g.gemm_regpipe)
         log_output("[xllama] d3d12: a1 blob absent; knob ignored\n");
@@ -2341,6 +2380,10 @@ bool init_gpu(Gpu& g) {
             raw_f32x_pso(g, GGML_TYPE_Q6_K, i, &p);
             raw_f32x_pso(g, GGML_TYPE_Q8_0, i, &p);
         }
+        if (g.mmv_persist) {
+            ID3D12PipelineState* p = nullptr;
+            g.mmv_persist_ready = raw_f32x_pso(g, GGML_TYPE_Q4_K, 10, &p);
+        }
         for (int i : {0, 1, 4}) {
             ID3D12PipelineState* p = nullptr;
             raw_f32x_pso(g, GGML_TYPE_F16, i, &p);
@@ -2364,8 +2407,9 @@ bool init_gpu(Gpu& g) {
         (g.f32x_mmv_q6k_ready[1] ? "1" : "0") + " q80_gemm=" + (g.f32x_gemm_q80_ready ? "1" : "0") +
         " q80_mmv64=" + (g.f32x_mmv_q80_ready[0] ? "1" : "0") + " q80_mmv128=" +
         (g.f32x_mmv_q80_ready[1] ? "1" : "0") + " f16_gemm=" + (g.f32x_gemm_f16_ready ? "1" : "0") +
-        " f16_mmv64=" + (g.f32x_mmv_f16_ready[0] ? "1" : "0") + " f16_mmv128=" +
-        (g.f32x_mmv_f16_ready[1] ? "1" : "0") + " elem_mask=" + std::to_string(g.elem_mask) + "\n");
+        " f16_mmv64=" + (g.f32x_mmv_f16_ready[0] ? "1" : "0") +
+        " f16_mmv128=" + (g.f32x_mmv_f16_ready[1] ? "1" : "0") + " mmv_persist=" +
+        (g.mmv_persist_ready ? "1" : "0") + " elem_mask=" + std::to_string(g.elem_mask) + "\n");
         #ifdef XLLAMA_D3D12_HAS_VISION_OPS
     if (g.vision) {
         const auto make_v = [&](const void* code, std::size_t size, const char* name,
@@ -4332,6 +4376,22 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                     else
                         c[6] = fx_gemm ? static_cast<std::uint32_t>(w->ne[0] / 32) : 0;
                 }
+                // A7 persist plan (Q4_K F32X t64, decode only). pad0/pad1 are
+                // spare for the live F32X MMV (c2 carries nchunk), so persist
+                // reuses them as tile stride / tile count. op.gateup excluded:
+                // gateup landed after this design and shares the Dispatch
+                // below; its kernel is not persistent. Knob off / PSO absent
+                // / !use leaves c[] untouched (live path, bit-identical).
+                const D3d12MmvPersistPlan mmv_persist =
+                    fx_q4k && !fx_gemm && !gemm && !op.gateup
+                        ? d3d12_mmv_persist_plan(node->ne[1], w->ne[0], node->ne[1],
+                                                 g.mmv_persist && g.mmv_persist_ready,
+                                                 g.mmv_persist_groups)
+                        : D3d12MmvPersistPlan{};
+                if (mmv_persist.use) {
+                    c[6] = mmv_persist.groups_x;
+                    c[7] = mmv_persist.tiles_x; // == d.groups_x by construction
+                }
                 const int wide = d3d12_mm_threads(w->ne[0]) == kD3d12MmvThreadsLong ? 1 : 0;
                 const int pi = fx ? -1 : pso_for(w->type);
                 if (!fx && (pi < 0 || !g.pso[pi][wide])) {
@@ -4350,7 +4410,8 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                     cl->SetPipelineState(gu_pso);
                 } else if (fx) {
                     if (fx_q4k) {
-                        const int idx = fx_cols == 8    ? 2
+                        const int idx = mmv_persist.use ? 10
+                                        : fx_cols == 8  ? 2
                                         : fx_cols == 16 ? 3
                                         : fx_cols == 32 ? 5
                                         : fx_cols == 64 ? (variant ? 6 : 4)
@@ -4425,7 +4486,8 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         static_cast<UINT>((w->ne[1] + kD3d12GemmTile - 1) / kD3d12GemmTile),
                         static_cast<UINT>((node->ne[1] + col_tile - 1) / col_tile), 1);
                 } else
-                    cl->Dispatch(d.groups_x, d.groups_y, 1);
+                    cl->Dispatch(mmv_persist.use ? mmv_persist.groups_x : d.groups_x, d.groups_y,
+                                 1);
                 after_dispatch();
             }
             if (dt)
@@ -6794,7 +6856,10 @@ D3d12SelftestRow run_case(ggml_backend_t backend, const SelftestCase& sc) {
     const bool q4k_f32x_case =
         sc.type == GGML_TYPE_Q4_K && gpu().q4k_f32x &&
         (sc.ncols >= 4 ? f32x_gemm_cols_for(gpu(), GGML_TYPE_Q4_K, sc.ncols) != 0
-                       : gpu().f32x_mmv_q4k_ready[sel_wide]);
+                       : (gpu().f32x_mmv_q4k_ready[sel_wide] ||
+                          d3d12_mmv_persist_plan(sc.n, sc.k, sc.ncols, gpu().mmv_persist_ready,
+                                                 gpu().mmv_persist_groups)
+                              .use));
     const bool q6k_f32x_case =
         sc.type == GGML_TYPE_Q6_K && gpu().f32x &&
         (sc.ncols >= 4 ? f32x_gemm_cols_for(gpu(), GGML_TYPE_Q6_K, sc.ncols) != 0
@@ -7597,6 +7662,9 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
         // cases covered K=3072 or K=9216.
         {GGML_TYPE_Q4_K, "q4_k", 3072, 3072, 1},
         {GGML_TYPE_Q4_K, "q4_k", 9216, 3072, 1},
+        // R9 gate shapes: k/v proj (8 KV heads x 128) and q proj (32 x 128).
+        {GGML_TYPE_Q4_K, "q4_k", 1024, 3072, 1},
+        {GGML_TYPE_Q4_K, "q4_k", 4096, 3072, 1},
         {GGML_TYPE_Q4_K, "q4_k", 3072, 9216, 1},
         {GGML_TYPE_Q4_K, "q4_k", 3072, 3072, 31},
         {GGML_TYPE_Q4_K, "q4_k", 9216, 3072, 31},

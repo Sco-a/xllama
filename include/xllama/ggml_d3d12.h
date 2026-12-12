@@ -133,6 +133,41 @@ D3d12Dispatch d3d12_mm_dispatch(std::int64_t n, std::int64_t ncols, bool cols2 =
 // kD3d12LongKChunks chunks, else 64 — measured both ways in D2a runs 1 and 2.
 int d3d12_mm_threads(std::int64_t k);
 
+// R9 (PerfGPU3): persistent grid-stride MMV plan for the Q4_K F32X t64 kernel.
+// Default grid: 12 CUs x 8 resident waves (2 waves/SIMD; a GCN SIMD VGPR
+// file of 16384 regs allows floor(256/VGPR) waves, so 2/SIMD <= 128 VGPR).
+// The host may override the cap via d3d12-mmv-persist-groups.txt; the
+// console gate sweeps it. See report r9-mmv-persistente.md.
+inline constexpr std::uint32_t kD3d12MmvPersistGroups = 96;
+inline constexpr std::uint32_t kD3d12MmvPersistMaxTiles = 1024; // N <= 4096
+
+struct D3d12MmvPersistPlan {
+    std::uint32_t groups_x = 0; // dispatched groups (== shader tile stride)
+    std::uint32_t tiles_x = 0;  // total row tiles: ceil(n / kD3d12MmvRows)
+    bool use = false;
+};
+
+// Selects the persistent kernel only inside its window: knob on, decode
+// (ncols == 1), t64 width (K < 4096), tiles in [2*groups, MaxTiles]. The
+// caller additionally requires Q4_K F32X, no GEMM tile, and a ready PSO.
+// Outside the window the live one-tile-per-group kernel runs unchanged.
+D3d12MmvPersistPlan d3d12_mmv_persist_plan(std::int64_t n, std::int64_t k, std::int64_t ncols,
+                                           bool knob_on, std::uint32_t groups_cap);
+
+// Pure grid-stride mapping: tile visited by (gid_x, iter), or plan.tiles_x
+// (sentinel) past the end. Host-tested; the shader loop must use the
+// identical formula tile = gid.x + iter * groups_x.
+std::uint32_t d3d12_mmv_persist_tile(const D3d12MmvPersistPlan& plan, std::uint32_t gid_x,
+                                     std::uint32_t iter);
+
+// Gatekeeper (console, serial, One S): scripts/bench-d3d12-selftest.sh
+// packed_gbs at ncols=1 for q4_k 1024x3072 (attn k/v) and 4096x3072 (q),
+// d3d12-mmv-persist.txt present vs absent (5 runs, median). Ship-eligible
+// iff k/v >= +3% AND q regresses <= 1%, with selftest/greedy outputs
+// bit-identical. VGPR > 128 halves waves/SIMD (2 -> 1) and surfaces as a
+// t64 packed_gbs regression in this same measurement: no local DXIL
+// reflection is available, so the gatekeeper IS the VGPR detector.
+
 // Activations go to the GPU the way the CPU backend feeds its own vec_dot:
 // quantized by ggml's from_float of the weight's vec_dot type (Q4_0 → q8_0,
 // Q4_K / Q5_K / Q6_K / IQ4_XS / IQ3_XXS → q8_K), one row of ggml blocks per
