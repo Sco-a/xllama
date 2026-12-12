@@ -1015,6 +1015,12 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
             #include "ggml_d3d12_flash_attn_f16_d128_gqa_vec_dxil.h"
             #include "ggml_d3d12_flash_attn_f16_gqa_vec_dxil.h"
         #endif
+        #if __has_include("ggml_d3d12_flash_attn_f16_pvvec4_dxil.h") && \
+                          __has_include("ggml_d3d12_flash_attn_f16_d128_pvvec4_dxil.h")
+            #define XLLAMA_D3D12_HAS_FA_PV_VEC4 1
+            #include "ggml_d3d12_flash_attn_f16_d128_pvvec4_dxil.h"
+            #include "ggml_d3d12_flash_attn_f16_pvvec4_dxil.h"
+        #endif
         #if __has_include("ggml_d3d12_flash_attn_f16_splitk_dxil.h") &&                    \
                           __has_include("ggml_d3d12_flash_attn_f16_d128_splitk_dxil.h") && \
                                         __has_include("ggml_d3d12_flash_attn_reduce_dxil.h")
@@ -1342,6 +1348,7 @@ struct Gpu {
     D3D12_GPU_VIRTUAL_ADDRESS fa_partial_va = 0;
     bool fa_split = false, fa_split_ready = false;
     bool fa_gqa_vec = false; // d3d12-fa-gqa-vec.txt = 0 keeps scalar-V GQA
+    bool fa_pv_vec4 = false; // d3d12-fa-pv-vec4.txt = 0 keeps scalar PV
     int fa_k_param = -1, fa_v_param = -1, fa_mask_param = -1; // t2/t3/t4 root indices
     bool elementwise = false; // elementwise knob, plus t1 when ssmconv/softmax is on
     // Debug mask for the elementwise kernels, from d3d12-elementwise-mask.txt:
@@ -1956,6 +1963,12 @@ bool init_gpu(Gpu& g) {
     {
         const std::string vec_knob = read_local_text("d3d12-fa-gqa-vec.txt");
         g.fa_gqa_vec = vec_knob.empty() || d3d12_flag_enabled(vec_knob);
+    }
+            #endif
+            #ifdef XLLAMA_D3D12_HAS_FA_PV_VEC4
+    {
+        const std::string pv_knob = read_local_text("d3d12-fa-pv-vec4.txt");
+        g.fa_pv_vec4 = pv_knob.empty() || d3d12_flag_enabled(pv_knob);
     }
             #endif
         #endif
@@ -2610,8 +2623,8 @@ bool init_gpu(Gpu& g) {
         #endif
     log_output(std::string("[xllama] d3d12: flash_attn=") + (g.flash_attn ? "1" : "0") +
                " fa_ready=" + (g.fa_ready ? "1" : "0") + " fa128=" + (g.fa_d128_ready ? "1" : "0") +
-               " fa32=" + (g.fa_f32_ready ? "1" : "0") +
-               " fa_gqa_vec=" + (g.fa_gqa_vec ? "1" : "0") + "\n");
+               " fa32=" + (g.fa_f32_ready ? "1" : "0") + " fa_gqa_vec=" +
+               (g.fa_gqa_vec ? "1" : "0") + " fa_pv_vec4=" + (g.fa_pv_vec4 ? "1" : "0") + "\n");
         #ifdef XLLAMA_D3D12_HAS_KV_OPS
     if (g.kv_ops) {
         const auto make_kv_pso = [&](const void* blob, std::size_t size, const char* name,
@@ -3451,6 +3464,8 @@ struct Op {
     bool fa_split = false;
     // GQA variant: gid.x is the KV head and each group serves RATIO Q heads.
     bool fa_gqa = false;
+    // PV float4 variant (N > 1 only): same dispatch as generic, vec4 PSO.
+    bool fa_pv_vec4 = false;
     std::uint32_t fa_splits = 0;
     // elem 16: b is a per-token [1,1,N] scale (Ministral inp_attn_scale).
     bool bcast_tok = false;
@@ -4006,6 +4021,29 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                                 return;
                             }
                             cl->SetPipelineState(fa_split_raw[sidx]);
+        #else
+                            missing_pso = true;
+                            return;
+        #endif
+                        } else if (op.fa_pv_vec4) {
+        #ifdef XLLAMA_D3D12_HAS_FA_PV_VEC4
+                            static ID3D12PipelineState* fa_pv_vec4_raw[2] = {};
+                            const int vidx = op.fa_c[4] == 128u ? 1 : 0;
+                            if (!fa_pv_vec4_raw[vidx]) {
+                                const void* blob = vidx ? static_cast<const void*>(
+                                                              kGgmlD3d12FlashAttnF16D128PvVec4Dxil)
+                                                        : static_cast<const void*>(
+                                                              kGgmlD3d12FlashAttnF16PvVec4Dxil);
+                                const std::size_t size =
+                                    vidx ? kGgmlD3d12FlashAttnF16D128PvVec4DxilSize
+                                         : kGgmlD3d12FlashAttnF16PvVec4DxilSize;
+                                fa_pv_vec4_raw[vidx] = create_raw_pso(g, blob, size);
+                            }
+                            if (fa_pv_vec4_raw[vidx]) {
+                                cl->SetPipelineState(fa_pv_vec4_raw[vidx]);
+                            } else {
+                                cl->SetPipelineState(vidx ? g.pso_fa_d128.Get() : g.pso_fa.Get());
+                            }
         #else
                             missing_pso = true;
                             return;
@@ -5358,6 +5396,12 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
         #endif
                 o.fa_gqa = gqa_ok;
                 o.fa_split = split_ok && !gqa_ok;
+                bool pv_vec4_ok = false;
+        #ifdef XLLAMA_D3D12_HAS_FA_PV_VEC4
+                pv_vec4_ok =
+                    g.fa_pv_vec4 && f16kv && node->ne[2] > 1 && (q->ne[0] == 64 || q->ne[0] == 128);
+        #endif
+                o.fa_pv_vec4 = pv_vec4_ok;
                 o.fa_splits =
                     gqa_ok
                         ? static_cast<std::uint32_t>(std::min<std::int64_t>(

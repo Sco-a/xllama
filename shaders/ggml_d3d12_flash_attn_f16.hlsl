@@ -114,12 +114,20 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
 #if DIM == 128
     float acc4 = 0.0f, acc5 = 0.0f, acc6 = 0.0f, acc7 = 0.0f;
 #endif
+#ifdef PV_VEC4
+    // PV float4 ownership (PerfGPU2 A4): acc_j owns 4 consecutive dims
+    // (odim..odim+3) of row orow0 (+8 at DIM=128). Same accumulator
+    // count as the generic mapping (DIM/16).
+    const uint orow0 = tid / (DIM / 4u);
+    const uint odim = (tid - orow0 * (DIM / 4u)) * 4u;
+#else
     // PV output remap (PerfGPU2 H3): acc_j owns output o_j = tid +
     // j*NUM_THREADS over the QT*DIM tile outputs, i.e. (row, dim) =
     // (o_j / DIM, o_j % DIM). NUM_THREADS is a multiple of DIM (256 over
     // 64/128), so row_j = orow0 + j*(NUM_THREADS/DIM) exactly.
     const uint orow0 = tid / DIM;
     const uint odim = tid - orow0 * DIM;
+#endif
 
     // The causal mask is -inf after the active prefix.  The last query row of
     // this group has the longest prefix; if its 16 mask entries are all -inf,
@@ -245,6 +253,46 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
         }
         GroupMemoryBarrierWithGroupSync();
 
+#ifdef PV_VEC4
+#if DIM == 128
+        acc0 *= alpha[orow0];
+        acc1 *= alpha[orow0];
+        acc2 *= alpha[orow0];
+        acc3 *= alpha[orow0];
+        acc4 *= alpha[orow0 + 8u];
+        acc5 *= alpha[orow0 + 8u];
+        acc6 *= alpha[orow0 + 8u];
+        acc7 *= alpha[orow0 + 8u];
+#else
+        acc0 *= alpha[orow0];
+        acc1 *= alpha[orow0];
+        acc2 *= alpha[orow0];
+        acc3 *= alpha[orow0];
+#endif
+        [unroll]
+        for (uint s3 = 0u; s3 < KVSTEP; ++s3) {
+            const float4 vf = float4(vTile[s3][odim], vTile[s3][odim + 1u],
+                                     vTile[s3][odim + 2u], vTile[s3][odim + 3u]);
+#if DIM == 128
+            const float w0 = p[orow0][s3];
+            const float w1 = p[orow0 + 8u][s3];
+            acc0 += w0 * vf.x;
+            acc1 += w0 * vf.y;
+            acc2 += w0 * vf.z;
+            acc3 += w0 * vf.w;
+            acc4 += w1 * vf.x;
+            acc5 += w1 * vf.y;
+            acc6 += w1 * vf.z;
+            acc7 += w1 * vf.w;
+#else
+            const float w0 = p[orow0][s3];
+            acc0 += w0 * vf.x;
+            acc1 += w0 * vf.y;
+            acc2 += w0 * vf.z;
+            acc3 += w0 * vf.w;
+#endif
+        }
+#else
         acc0 *= alpha[orow0];
         acc1 *= alpha[orow0 + 1u * (NUM_THREADS / DIM)];
         acc2 *= alpha[orow0 + 2u * (NUM_THREADS / DIM)];
@@ -269,9 +317,34 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
             acc7 += p[orow0 + 7u * (NUM_THREADS / DIM)][s3] * vf;
 #endif
         }
+#endif
         GroupMemoryBarrierWithGroupSync();
     }
 
+#ifdef PV_VEC4
+    {
+        const uint ot0 = tile * QT + orow0;
+        if (ot0 < N) {
+            const float inv = lrow[orow0] > 0.0f ? (1.0f / lrow[orow0]) : 0.0f;
+            const uint base = (ot0 * n_head + head) * DIM + odim;
+            Y[base + 0u] = acc0 * inv;
+            Y[base + 1u] = acc1 * inv;
+            Y[base + 2u] = acc2 * inv;
+            Y[base + 3u] = acc3 * inv;
+        }
+#if DIM == 128
+        if (ot0 + 8u < N) {
+            const uint r = orow0 + 8u;
+            const float inv = lrow[r] > 0.0f ? (1.0f / lrow[r]) : 0.0f;
+            const uint base = ((ot0 + 8u) * n_head + head) * DIM + odim;
+            Y[base + 0u] = acc4 * inv;
+            Y[base + 1u] = acc5 * inv;
+            Y[base + 2u] = acc6 * inv;
+            Y[base + 3u] = acc7 * inv;
+        }
+#endif
+    }
+#else
     {
         const uint ot0 = tile * QT + orow0;
         if (ot0 < N) {
@@ -316,4 +389,5 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
         }
 #endif
     }
+#endif
 }

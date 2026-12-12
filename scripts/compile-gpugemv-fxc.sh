@@ -216,6 +216,14 @@ compile_one "$ROOT/shaders/ggml_d3d12_swiglu_f32.hlsl" \
 compile_one "$ROOT/shaders/ggml_d3d12_flash_attn_f16.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_flash_attn_f16_dxil.h" \
 	"shaders/ggml_d3d12_flash_attn_f16.hlsl" "kGgmlD3d12FlashAttnF16Dxil"
+compile_one "$ROOT/shaders/ggml_d3d12_flash_attn_f16.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_flash_attn_f16_pvvec4_dxil.h" \
+	"shaders/ggml_d3d12_flash_attn_f16.hlsl -D PV_VEC4=1" \
+	"kGgmlD3d12FlashAttnF16PvVec4Dxil" /D "PV_VEC4=1"
+compile_one "$ROOT/shaders/ggml_d3d12_flash_attn_f16.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_flash_attn_f16_d128_pvvec4_dxil.h" \
+	"shaders/ggml_d3d12_flash_attn_f16.hlsl -D DIM=128 -D PV_VEC4=1" \
+	"kGgmlD3d12FlashAttnF16D128PvVec4Dxil" /D "DIM=128" /D "PV_VEC4=1"
 compile_one "$ROOT/shaders/ggml_d3d12_flash_attn_f16_splitk.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_flash_attn_f16_splitk_dxil.h" \
 	"shaders/ggml_d3d12_flash_attn_f16_splitk.hlsl" "kGgmlD3d12FlashAttnF16SplitkDxil"
