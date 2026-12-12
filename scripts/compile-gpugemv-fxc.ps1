@@ -229,6 +229,18 @@ foreach ($threads in @(64, 128)) {
         -Symbol "kGgmlD3d12MmvQ6KF32xT${threads}Dxil" `
         -Defines @("/D", "NUM_THREADS=$threads")
 }
+# lm_head decode variant: 16 rows/group amortises activation loads over
+# the 32768-group shape; epilogue writes argmax partials to u3. Kept on
+# the /Od baseline like the other MMV blobs (no -FastMath).
+Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_mmv_q6_k_f32x_lmhead.hlsl") `
+    -Out (Join-Path $Generated "ggml_d3d12_mmv_q6_k_f32x_lmhead_dxil.h") `
+    -Source "shaders/ggml_d3d12_mmv_q6_k_f32x_lmhead.hlsl -D NUM_THREADS=64 -D NUM_ROWS=16" `
+    -Symbol "kGgmlD3d12MmvQ6KF32xLmheadDxil" `
+    -Defines @("/D", "NUM_THREADS=64", "/D", "NUM_ROWS=16")
+Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_argmax_partial_f32.hlsl") `
+    -Out (Join-Path $Generated "ggml_d3d12_argmax_partial_f32_dxil.h") `
+    -Source "shaders/ggml_d3d12_argmax_partial_f32.hlsl" `
+    -Symbol "kGgmlD3d12ArgmaxPartialDxil"
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q6_k_f32x.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_gemm_q6_k_f32x_dxil.h") `
     -Source "shaders/ggml_d3d12_gemm_q6_k_f32x.hlsl" -Symbol "kGgmlD3d12GemmQ6KF32xDxil" -FastMath

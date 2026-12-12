@@ -18,7 +18,11 @@
 // (run 2: lm_head K=1024 fell from 110 to 64 GB/s).
 // SV_GroupID.y is the activation column (prefill), y = 0 for decode.
 
-#define NUM_ROWS 4
+// Rows per group; the lm_head decode blob overrides this to 16 at
+// compile time (NUM_ROWS=16) to amortise activation loads.
+#ifndef NUM_ROWS
+    #define NUM_ROWS 4
+#endif
 #ifndef NUM_THREADS
 #define NUM_THREADS 64
 #endif

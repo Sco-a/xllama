@@ -1121,6 +1121,10 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
             #define XLLAMA_D3D12_HAS_ARGMAX 1
             #include "ggml_d3d12_argmax_f32_dxil.h"
         #endif
+        #if __has_include("ggml_d3d12_argmax_partial_f32_dxil.h")
+            #define XLLAMA_D3D12_HAS_ARGMAX_PARTIAL 1
+            #include "ggml_d3d12_argmax_partial_f32_dxil.h"
+        #endif
         #if __has_include("ggml_d3d12_gemm_q4_0_f32x_dxil.h") &&                                \
                           __has_include(                                                        \
                               "ggml_d3d12_mmv_q4_0_f32x_t64_dxil.h") &&                         \
@@ -1200,6 +1204,12 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
             #include "ggml_d3d12_mmv_q6_k_f32x_t128_dxil.h"
             #include "ggml_d3d12_mmv_q6_k_f32x_t64_dxil.h"
         #endif
+  // Independent guard: a missing lm_head blob must not take the whole
+        // Q6_K F32X family down with it (fallback is the t64 kernel above).
+        #if __has_include("ggml_d3d12_mmv_q6_k_f32x_lmhead_dxil.h")
+            #define XLLAMA_D3D12_HAS_LMHEAD 1
+            #include "ggml_d3d12_mmv_q6_k_f32x_lmhead_dxil.h"
+        #endif
         #include "xllama/d3d12_dyn.h"
         #include "xllama/local_knob.h"
         #include "xllama/platform.h"
@@ -1208,6 +1218,8 @@ namespace xllama {
 namespace {
 
 using d3d12c::ComPtr;
+
+inline constexpr std::uint32_t kLmheadRows = 16; // rows/group, lm_head blob (NUM_ROWS=16)
 
 enum Pso {
     kPsoQ40 = 0,
@@ -1268,6 +1280,10 @@ struct Gpu {
     ComPtr<ID3D12PipelineState> pso_gemm_q4k_n8, pso_gemm_q4k_n16, pso_gemm_q4k_n32;
     ComPtr<ID3D12PipelineState> pso_gemm_q6k_f32x, pso_mmv_q6k_f32x[2];
     ComPtr<ID3D12PipelineState> pso_gemm_q6k_n8, pso_gemm_q6k_n16, pso_gemm_q6k_n32;
+    // lm_head decode variant (d3d12-lmhead.txt): Q6_K MMV, 16 rows/group,
+    // argmax partials in lmhead_partial (u3). Baseline t64 on any failure.
+    ComPtr<ID3D12PipelineState> pso_lmhead_q6k_f32x;
+    bool lmhead = false, lmhead_ready = false;
     bool f32x_gemm_q4k_n8_ready = false, f32x_gemm_q4k_n16_ready = false;
     bool f32x_gemm_q4k_n32_ready = false;
     bool f32x_gemm_q6k_ready = false;
@@ -1371,11 +1387,12 @@ struct Gpu {
     // bit4 broadcast MUL, bit5 broadcast ADD. Default all; a cleared bit keeps
     // that op on CPU. The vision encoder needs both broadcast paths.
     unsigned elem_mask = 0x3Fu;
-    bool ssmconv = false; // d3d12-ssmconv.txt, independent opt-in
-    bool softmax = false; // d3d12-softmax.txt, independent opt-in
-    bool swiglu = false;  // d3d12-swiglu.txt, independent opt-in
-    int t1_param = -1;    // root parameter index of the optional t1 SRV
-    int t2_param = -1;    // root parameter index of the optional t2 SRV (layernorm/FA K)
+    bool ssmconv = false;   // d3d12-ssmconv.txt, independent opt-in
+    bool softmax = false;   // d3d12-softmax.txt, independent opt-in
+    bool swiglu = false;    // d3d12-swiglu.txt, independent opt-in
+    int partial_param = -1; // root parameter index of the lm_head partials UAV (u3)
+    int t1_param = -1;      // root parameter index of the optional t1 SRV
+    int t2_param = -1;      // root parameter index of the optional t2 SRV (layernorm/FA K)
     bool rmsnorm_ready = false, silu_ready = false, elem_add_ready = false;
     bool mul_ready = false, ssmconv_ready = false, softmax_ready = false;
     bool swiglu_ready = false;
@@ -1396,6 +1413,14 @@ struct Gpu {
     ComPtr<ID3D12Resource> readback;   // get_tensor on weights (kStagingBytes)
     ComPtr<ID3D12Resource> argmax_out; // GPU greedy argmax result (16 B, UAV)
     D3D12_GPU_VIRTUAL_ADDRESS argmax_out_va = 0;
+    // lm_head argmax partials: one {value-bits, row} per 16-row group,
+    // fixed 512 KiB (covers rows up to 2^20 at 16 rows/group -> 64 KiB at
+    // vocab 131072). Valid only between the lm_head dispatch that wrote
+    // them and the xllama_argmax call that consumes them.
+    ComPtr<ID3D12Resource> lmhead_partial;
+    D3D12_GPU_VIRTUAL_ADDRESS lmhead_partial_va = 0;
+    std::int32_t lmhead_partial_n = 0;
+    bool lmhead_partial_valid = false;
     std::uint8_t* staging_ptr = nullptr;
     std::uint8_t* readback_ptr = nullptr;
     // q8 activations for the next submission (CPU-written, GPU-read; grows on
@@ -1860,8 +1885,8 @@ bool attn_f32_available(const Gpu& g, const ggml_tensor* node) {
 // ADD / FA Q), `with_fa` adds SRVs t2/t3/t4 for K/V/mask. With no knobs the
 // signature is the original four-parameter one the other kernels were built on.
 ComPtr<ID3D12RootSignature> make_root_sig(ID3D12Device* device, bool with_rope, bool with_t1,
-                                          bool with_fa, std::string* err) {
-    D3D12_ROOT_PARAMETER p[9] = {};
+                                          bool with_fa, bool with_partial, std::string* err) {
+    D3D12_ROOT_PARAMETER p[10] = {};
     p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     p[0].Constants.ShaderRegister = 0;
     p[0].Constants.Num32BitValues = 16;
@@ -1894,6 +1919,14 @@ ComPtr<ID3D12RootSignature> make_root_sig(ID3D12Device* device, bool with_rope, 
             p[nparams].Descriptor.ShaderRegister = reg; // t3 V, t4 mask
             ++nparams;
         }
+    }
+    // Appended last so every pre-existing parameter index (t1/t2/FA) is
+    // unchanged; only present when the lm_head knob is on, so the
+    // baseline signature (and every baseline PSO) is untouched otherwise.
+    if (with_partial) {
+        p[nparams].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV; // u3 lm_head partials
+        p[nparams].Descriptor.ShaderRegister = 3;
+        ++nparams;
     }
     for (int i = 0; i < nparams; ++i)
         p[i].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
@@ -2050,6 +2083,7 @@ bool init_gpu(Gpu& g) {
     // piece leaves the exact current rope/set_rows path.
     g.rope_epi = d3d12_flag_enabled(read_local_text("d3d12-rope-epilogue.txt"));
     g.vision = d3d12_flag_enabled(read_local_text("d3d12-vision.txt"));
+    g.lmhead = d3d12_flag_enabled(read_local_text("d3d12-lmhead.txt"));
     g.gemm_v2 = d3d12_flag_enabled(read_local_text("d3d12-gemm-v2.txt"));
     g.attn_noflush = d3d12_flag_enabled(read_local_text("d3d12-attn-noflush.txt"));
     g.vision_norm_cpu = d3d12_flag_enabled(read_local_text("d3d12-vision-norm-cpu.txt"));
@@ -2071,7 +2105,7 @@ bool init_gpu(Gpu& g) {
     }
     const bool need_t1 = g.elementwise || g.ssmconv || g.softmax || g.swiglu || g.flash_attn ||
                          g.kv_ops || g.vision || g.gateup_swiglu || g.rope_epi;
-    g.root = make_root_sig(g.device.Get(), g.rope, need_t1, g.flash_attn, &err);
+    g.root = make_root_sig(g.device.Get(), g.rope, need_t1, g.flash_attn, g.lmhead, &err);
     if (!g.root && need_t1) {
         // Lose the optional SRVs before losing the backend altogether.
         log_output("[xllama] d3d12: elementwise/FA signature unavailable: " + err + "\n");
@@ -2084,13 +2118,13 @@ bool init_gpu(Gpu& g) {
         g.gateup_decode = false;
         g.rope_epi = false; // A6: no t1 root param -> knob must not survive
         err.clear();
-        g.root = make_root_sig(g.device.Get(), g.rope, false, false, &err);
+        g.root = make_root_sig(g.device.Get(), g.rope, false, false, g.lmhead, &err);
     }
     if (!g.root && g.rope) {
         log_output("[xllama] d3d12: ROPE unavailable: " + err + "\n");
         g.rope = false;
         err.clear();
-        g.root = make_root_sig(g.device.Get(), false, false, false, &err);
+        g.root = make_root_sig(g.device.Get(), false, false, false, g.lmhead, &err);
     }
     if (!g.root)
         return false;
@@ -2104,6 +2138,13 @@ bool init_gpu(Gpu& g) {
             g.fa_mask_param = g.t1_param + 3;
         }
     }
+    g.partial_param = g.lmhead ? (4 + (g.rope ? 1 : 0) +
+                                  ((g.elementwise || g.ssmconv || g.softmax || g.swiglu ||
+                                    g.flash_attn || g.kv_ops || g.vision)
+                                       ? 2
+                                       : 0) +
+                                  (g.flash_attn ? 2 : 0))
+                               : -1;
     const void* blobs[kPsoCount][2] = {{kGgmlD3d12MmvQ40T64Dxil, kGgmlD3d12MmvQ40T128Dxil},
                                        {kGgmlD3d12MmvQ4KT64Dxil, kGgmlD3d12MmvQ4KT128Dxil},
                                        {kGgmlD3d12MmvQ6KT64Dxil, kGgmlD3d12MmvQ6KT128Dxil},
@@ -2398,6 +2439,28 @@ bool init_gpu(Gpu& g) {
         g.f32x_gemm_q6k_n32_ready =
             make_named(kGgmlD3d12GemmQ6KF32xN32Dxil, kGgmlD3d12GemmQ6KF32xN32DxilSize,
                        "gemm_q6_k_f32x_n32", g.pso_gemm_q6k_n32);
+                #ifdef XLLAMA_D3D12_HAS_LMHEAD
+        if (g.lmhead) {
+            g.lmhead_ready =
+                make_named(kGgmlD3d12MmvQ6KF32xLmheadDxil, kGgmlD3d12MmvQ6KF32xLmheadDxilSize,
+                           "mmv_q6_k_f32x_lmhead", g.pso_lmhead_q6k_f32x);
+            if (g.lmhead_ready) {
+                std::string perr;
+                g.lmhead_partial =
+                    d3d12c::create_buffer(g.device.Get(), 512 * 1024, D3D12_HEAP_TYPE_DEFAULT,
+                                          D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                                          D3D12_RESOURCE_STATE_COMMON, "lmhead_partial", &perr);
+                if (!g.lmhead_partial) {
+                    log_output("[xllama] d3d12: lmhead partial buffer unavailable: " + perr +
+                               " - baseline kept\n");
+                    g.pso_lmhead_q6k_f32x.Reset();
+                    g.lmhead_ready = false;
+                } else {
+                    g.lmhead_partial_va = g.lmhead_partial->GetGPUVirtualAddress();
+                }
+            }
+        }
+                #endif
             #endif
             #ifdef XLLAMA_D3D12_HAS_VISION_MM
         if (g.vision) {
@@ -2516,7 +2579,8 @@ bool init_gpu(Gpu& g) {
         (g.f32x_mmv_q80_ready[1] ? "1" : "0") + " f16_gemm=" + (g.f32x_gemm_f16_ready ? "1" : "0") +
         " f16_mmv64=" + (g.f32x_mmv_f16_ready[0] ? "1" : "0") +
         " f16_mmv128=" + (g.f32x_mmv_f16_ready[1] ? "1" : "0") + " mmv_persist=" +
-        (g.mmv_persist_ready ? "1" : "0") + " elem_mask=" + std::to_string(g.elem_mask) + "\n");
+        (g.mmv_persist_ready ? "1" : "0") + " lmhead=" + (g.lmhead_ready ? "1" : "0") +
+        " elem_mask=" + std::to_string(g.elem_mask) + "\n");
         #ifdef XLLAMA_D3D12_HAS_VISION_OPS
     if (g.vision) {
         const auto make_v = [&](const void* code, std::size_t size, const char* name,
@@ -3221,17 +3285,41 @@ int32_t xllama_argmax(const float* logits, int32_t n) {
     }
     if (!pso)
         return -1;
+    // lm_head partials from the preceding decode, when present: same
+    // first-maximum result over the same stored logits (see the partial
+    // kernel), but the reduction reads ngroups pairs instead of n floats.
+    const bool use_partial = g.lmhead_partial_valid && g.lmhead_partial_n == n &&
+                             g.lmhead_partial_va != 0 && g.partial_param >= 0;
+    static ID3D12PipelineState* pso_partial = nullptr;
+        #ifdef XLLAMA_D3D12_HAS_ARGMAX_PARTIAL
+    if (use_partial && !pso_partial)
+        pso_partial =
+            create_raw_pso(g, kGgmlD3d12ArgmaxPartialDxil, kGgmlD3d12ArgmaxPartialDxilSize);
+        #endif
+    const bool fast_partial = use_partial && pso_partial != nullptr;
+    if (fast_partial)
+        g.lmhead_partial_valid = false; // consumed below, whatever the outcome
     const std::size_t off =
         static_cast<std::size_t>(reinterpret_cast<const std::uint8_t*>(logits) - host->host);
     const D3D12_GPU_VIRTUAL_ADDRESS va = host->va + off;
-    std::uint32_t c[8] = {static_cast<std::uint32_t>(n), 0, 0, 0, 0, 0, 0, 0};
+    std::uint32_t c[8] = {
+        static_cast<std::uint32_t>(fast_partial ? (n + static_cast<std::int32_t>(kLmheadRows) - 1) /
+                                                      static_cast<std::int32_t>(kLmheadRows)
+                                                : n),
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0};
     D3D12_RESOURCE_BARRIER uav = {};
     uav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
     const bool ok = run_now(g, [&](ID3D12GraphicsCommandList* cl) {
         cl->SetComputeRootSignature(g.root.Get());
-        cl->SetPipelineState(pso);
+        cl->SetPipelineState(fast_partial ? pso_partial : pso);
         cl->SetComputeRoot32BitConstants(0, 8, c, 0);
-        cl->SetComputeRootShaderResourceView(1, va);
+        cl->SetComputeRootShaderResourceView(1, fast_partial ? g.lmhead_partial_va : va);
         cl->SetComputeRootUnorderedAccessView(2, g.argmax_out_va);
         cl->Dispatch(1, 1, 1);
         cl->ResourceBarrier(1, &uav);
@@ -4499,6 +4587,7 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                 // today's idx-4 condition (Q4_K f32x, 64-col tile); knob off
                 // or PSO creation failure => shipping idx 4, no rebuild.
                 const bool variant = fx_q4k && g.gemm_regpipe && fx_cols == 64;
+                bool lmhead_sel = false; // set in the Q6_K f32x branch below
                 // a2: xf4-swizzle GEMM behind d3d12-gemm-xf4.txt (idx 11;
                 // 10 reserved for A7). Precedence: gateup (paired, above) >
                 // regpipe (idx 6) > xf4 (idx 11) > shipping (idx 4). Gate is
@@ -4611,17 +4700,28 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         }
                         cl->SetPipelineState(pso);
                     } else if (w->type == GGML_TYPE_Q6_K) {
-                        const int idx = fx_cols == 8    ? 2
-                                        : fx_cols == 16 ? 3
-                                        : fx_cols == 32 ? 5
-                                        : fx_cols == 64 ? 4
-                                                        : wide;
-                        ID3D12PipelineState* pso = nullptr;
-                        if (!raw_f32x_pso(g, GGML_TYPE_Q6_K, idx, &pso)) {
-                            missing_pso = true;
-                            return;
+                        // lm_head decode (d3d12-lmhead.txt): single column,
+                        // extreme N. 16 rows/group amortises activation
+                        // loads; partials feed the greedy argmax. Any
+                        // other Q6_K shape keeps the baseline selection.
+                        if (gpu().lmhead_ready && gpu().pso_lmhead_q6k_f32x &&
+                            gpu().partial_param >= 0 && node->ne[1] == 1 && w->ne[1] >= 16384 &&
+                            w->ne[1] <= 1048576 && !fx_gemm) {
+                            lmhead_sel = true;
+                            cl->SetPipelineState(gpu().pso_lmhead_q6k_f32x.Get());
+                        } else {
+                            const int idx = fx_cols == 8    ? 2
+                                            : fx_cols == 16 ? 3
+                                            : fx_cols == 32 ? 5
+                                            : fx_cols == 64 ? 4
+                                                            : wide;
+                            ID3D12PipelineState* pso = nullptr;
+                            if (!raw_f32x_pso(g, GGML_TYPE_Q6_K, idx, &pso)) {
+                                missing_pso = true;
+                                return;
+                            }
+                            cl->SetPipelineState(pso);
                         }
-                        cl->SetPipelineState(pso);
                     } else if (w->type == GGML_TYPE_Q8_0) {
                         const int idx = fx_cols == 8    ? 2
                                         : fx_cols == 16 ? 3
@@ -4668,6 +4768,12 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                     2, rope_epi ? op.epi_dst_va : tensor_va(op.gateup ? op.gateup_y : node));
                 cl->SetComputeRootUnorderedAccessView(3, op.staged ? xq_va + op.xq_off
                                                                    : tensor_va(node->src[1]));
+                if (lmhead_sel) {
+                    cl->SetComputeRootUnorderedAccessView(gpu().partial_param,
+                                                          gpu().lmhead_partial_va);
+                    gpu().lmhead_partial_n = static_cast<std::int32_t>(w->ne[1]);
+                    gpu().lmhead_partial_valid = true;
+                }
                 if (gemm || fx_gemm) {
                     // Q4_0/F16 have no narrow variant: fx_cols is 0 there and
                     // the 64-column tile is the one the PSO expects.
@@ -4677,8 +4783,11 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         static_cast<UINT>((w->ne[1] + kD3d12GemmTile - 1) / kD3d12GemmTile),
                         static_cast<UINT>((node->ne[1] + col_tile - 1) / col_tile), 1);
                 } else
-                    cl->Dispatch(mmv_persist.use ? mmv_persist.groups_x : d.groups_x, d.groups_y,
-                                 1);
+                    cl->Dispatch(lmhead_sel
+                                     ? static_cast<UINT>((w->ne[1] + kLmheadRows - 1) / kLmheadRows)
+                                 : mmv_persist.use ? mmv_persist.groups_x
+                                                   : d.groups_x,
+                                 d.groups_y, 1);
                 after_dispatch();
             }
             if (dt)
@@ -8087,6 +8196,11 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
         {GGML_TYPE_Q4_K, "q4_k", 3072, 9216, 256},
         {GGML_TYPE_Q6_K, "q6_k", 2048, 11008, 1},
         {GGML_TYPE_Q6_K, "q6_k", 65536, 1024, 1},
+        // lm_head decode shape (gatekeeper for d3d12-lmhead.txt): absent
+        // from the suite until now, so the 131072x3072 matmul was never
+        // isolated. Knob off measures the shipping t64 kernel; on, the
+        // 16-rows/group variant (same reference, same tolerance).
+        {GGML_TYPE_Q6_K, "q6_k", 131072, 3072, 1},
         {GGML_TYPE_Q4_0, "q4_0", 1024, 1024, 7},
         {GGML_TYPE_Q4_K, "q4_k", 1024, 1024, 7},
         {GGML_TYPE_Q6_K, "q6_k", 1024, 1024, 7},
